@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as modelApi from '../src/index.js'
 import type { ModelInfo } from '../src/index.js'
+import { parseToolArguments } from '../src/tool-arguments.js'
 
 const selected: ModelInfo = {
   id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'openai-completions',
@@ -150,7 +151,32 @@ describe('Model single SDK stream', () => {
     }
   })
 
-  it.each(['', '  ', '{}', '{"a":true,"b":[null,1]}', '[]', 'null', '"x"', '1', 'false', '{"a":"\\q"}', '{"a":"raw\nline"}', '{"a":1'])('strictly finalizes tool arguments %j', async (argumentsText) => {
+  it.each([
+    ['', {}],
+    ['  ', {}],
+    ['{}', {}],
+    ['{"a":true,"b":[null,1]}', { a: true, b: [null, 1] }],
+  ])('parses valid tool arguments %j', (argumentsText, expected) => {
+    expect(parseToolArguments(argumentsText)).toEqual({ arguments: expected })
+  })
+
+  it.each([
+    ['[]', /JSON object/],
+    ['null', /JSON object/],
+    ['"x"', /JSON object/],
+    ['1', /JSON object/],
+    ['false', /JSON object/],
+    ['{"a":"\\q"}', /valid JSON/],
+    ['{"a":"raw\nline"}', /valid JSON/],
+  ])('rejects invalid tool arguments %j', (argumentsText, expectedError) => {
+    const parsed = parseToolArguments(argumentsText)
+    expect(parsed.arguments).toEqual({})
+    expect(parsed.argumentsError).toContain(argumentsText)
+    expect(parsed.argumentsError).toMatch(expectedError)
+  })
+
+  it('finalizes truncated tool arguments without failing a normally completed SDK stream', async () => {
+    const argumentsText = '{"a":1'
     const run = modelApi.createModelStream(credentials, { fetch: async () => response([
       chunk({ tool_calls: [{ index: 0, id: 'a', type: 'function', function: { name: 'unknown', arguments: argumentsText } }] }), chunk({}, 'tool_calls'),
     ]) })
@@ -158,15 +184,12 @@ describe('Model single SDK stream', () => {
     const tool = result.content[0]
     expect(tool.type).toBe('toolCall')
     if (tool.type !== 'toolCall') throw new Error('missing tool')
-    const valid = ['', '  ', '{}', '{"a":true,"b":[null,1]}'].includes(argumentsText)
-    expect(tool.arguments).toEqual(argumentsText === '{"a":true,"b":[null,1]}' ? { a: true, b: [null, 1] } : {})
-    if (valid) expect(tool).not.toHaveProperty('argumentsError')
-    else {
-      expect(tool.argumentsError).toContain(argumentsText)
-      expect(tool.argumentsError).toMatch(/JSON|object|对象/)
-    }
+    expect(tool.arguments).toEqual({})
+    expect(tool.argumentsError).toContain(argumentsText)
+    expect(tool.argumentsError).toMatch(/JSON/)
     expect(events.some((event) => event.type === 'toolcall_end')).toBe(true)
     expect(result.stopReason).toBe('toolUse')
+    expect(events.at(-1)).toEqual({ type: 'done', reason: 'toolUse', message: result })
   })
 
   it('groups interleaved calls by index then ID, retaining and later filling empty identifiers', async () => {

@@ -87,8 +87,8 @@ test('输入组件发送按钮随空白和有效草稿切换颜色，发送后�
   await expectEmptyButton()
 })
 
-test('白色页面与消息输入区同轴，正文和标题遵守已确认尺寸', async ({ mount, page }) => {
-  await mount(<ChatPageHarness messages={['正文消息']} />)
+test('白色页面与输入区同轴，文字尺寸正确并实际使用自带字体', async ({ mount, page, context }) => {
+  await mount(<ChatPageHarness messages={['中文正文 English']} />)
   const editor = page.getByRole('textbox', { name: '消息', exact: true })
   const list = page.getByRole('region', { name: '消息列表' })
   const composer = page.locator('.message-input')
@@ -112,6 +112,24 @@ test('白色页面与消息输入区同轴，正文和标题遵守已确认尺�
   await expect(text).toHaveCSS('font-size', '14px')
   await expect(text).toHaveCSS('line-height', '24px')
   await expect(text).toHaveCSS('font-weight', '400')
+
+  await editor.fill('中文正文 English')
+  await editor.press('Enter')
+  const faces = await page.evaluate(async () => {
+    const loaded = await document.fonts.load('400 14px "Noto Sans CJK SC"', '中文正文 English')
+    return loaded.map(face => ({ family: face.family, status: face.status }))
+  })
+  expect(faces).toContainEqual({ family: 'Noto Sans CJK SC', status: 'loaded' })
+  await expect(page.locator('.message-text')).toHaveCSS('font-family', /Noto Sans CJK SC/)
+
+  const session = await context.newCDPSession(page)
+  await session.send('DOM.enable')
+  await session.send('CSS.enable')
+  const { root } = await session.send('DOM.getDocument')
+  const { nodeId } = await session.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.message-text' })
+  const { fonts } = await session.send('CSS.getPlatformFontsForNode', { nodeId })
+  expect(fonts.some(font => font.familyName === 'Noto Sans CJK SC' && font.isCustomFont && font.glyphCount > 0)).toBe(true)
+  await session.detach()
 })
 
 test('窄屏长草稿到上限后内部滚动，输入和发送操作始终可见', async ({ mount, page }) => {
@@ -177,28 +195,6 @@ test.describe('触屏操作', () => {
     await expect(send).toBeDisabled()
     await expect(page.getByRole('textbox', { name: '消息', exact: true })).toHaveText('触屏消息')
   })
-})
-
-test('正文使用随应用加载的 Noto Sans CJK SC 字体', async ({ mount, page, context }) => {
-  await mount(<ChatPageHarness messages={['中文正文 English']} />)
-  const editor = page.getByRole('textbox', { name: '消息', exact: true })
-  await editor.fill('中文正文 English')
-  await editor.press('Enter')
-  const faces = await page.evaluate(async () => {
-    const loaded = await document.fonts.load('400 14px "Noto Sans CJK SC"', '中文正文 English')
-    return loaded.map(face => ({ family: face.family, status: face.status }))
-  })
-  expect(faces).toContainEqual({ family: 'Noto Sans CJK SC', status: 'loaded' })
-  await expect(page.locator('.message-text')).toHaveCSS('font-family', /Noto Sans CJK SC/)
-
-  const session = await context.newCDPSession(page)
-  await session.send('DOM.enable')
-  await session.send('CSS.enable')
-  const { root } = await session.send('DOM.getDocument')
-  const { nodeId } = await session.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.message-text' })
-  const { fonts } = await session.send('CSS.getPlatformFontsForNode', { nodeId })
-  expect(fonts.some(font => font.familyName === 'Noto Sans CJK SC' && font.isCustomFont && font.glyphCount > 0)).toBe(true)
-  await session.detach()
 })
 
 test('输入区聚焦、切换和发送后保持弱边界，按钮焦点使用内部标记', async ({ mount, page }) => {
@@ -352,35 +348,6 @@ test('真实异步发送保留原文、清空撤销历史和焦点，WS 先到�
   await expect(send).toBeEnabled()
 })
 
-test('HTTP 回执先到时旧空闲快照不能开放发送，正式消息与结束状态到达后才开放', async ({ mount, page }) => {
-  let input: { clientMessageId: string; modelId: string; text: string } | undefined
-  await page.route('**/api/messages', async route => {
-    input = route.request().postDataJSON()
-    await route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ clientMessageId: input!.clientMessageId, userMessageId: 'user', acceptedSeq: 5 }) })
-  })
-  await mount(<ChatPageHarness modelConfigured />)
-  const editor = page.getByRole('textbox', { name: '消息', exact: true })
-  const send = page.getByRole('button', { name: '发送', exact: true })
-  await editor.fill('回执先到')
-  await send.click()
-  await expect(page.getByText('已接收，正在同步', { exact: true })).toBeVisible()
-  await editor.fill('下一条')
-  await expect(send).toBeDisabled()
-  await page.evaluate(() => {
-    window.dispatchEvent(new CustomEvent('chat-test-state', { detail: { connection: 'ready', slow: false, error: null, snapshot: { seq: 4, messages: [], running: null, activeContent: [] } } }))
-  })
-  await expect(send).toBeDisabled()
-  await expect(page.getByRole('region', { name: '消息列表' }).getByRole('listitem')).toHaveCount(1)
-  await page.evaluate(input => {
-    window.dispatchEvent(new CustomEvent('chat-test-state', { detail: { connection: 'ready', slow: false, error: null, snapshot: { seq: 6, messages: [{ id: 'user', clientMessageId: input!.clientMessageId, message: { role: 'user', content: input!.text, timestamp: 1 } }], running: null, activeContent: [] } } }))
-  }, input)
-  await expect(send).toBeEnabled()
-  await expect(page.getByRole('region', { name: '消息列表' }).getByRole('listitem')).toHaveCount(1)
-  await expect(page.getByText('已接收，正在同步', { exact: true })).toHaveCount(0)
-  await expect(editor).toHaveText('下一条')
-  await expect(editor).toBeFocused()
-})
-
 test('回复逐块增长和最终校准保留旧消息阅读位置，不滚动或抢输入焦点', async ({ mount, page }) => {
   const history = Array.from({ length: 26 }, (_, i) => `历史 ${i}：${'独立阅读位置。'.repeat(20)}`)
   await mount(<ChatPageHarness messages={history} modelConfigured />)
@@ -405,39 +372,37 @@ test('回复逐块增长和最终校准保留旧消息阅读位置，不滚动�
   }
 })
 
-for (const withHistory of [false, true]) {
-  test(`失败 A 后成功 B 的气泡和回复保持原顺序，已有历史：${withHistory}`, async ({ mount, page }) => {
-    let call = 0
-    let second: { clientMessageId: string; text: string } | undefined
-    await page.route('**/api/messages', async route => {
-      call++
-      if (call === 1) await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: '输入无效' }) })
-      else {
-        second = route.request().postDataJSON()
-        await route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ clientMessageId: second!.clientMessageId, userMessageId: 'user-b', acceptedSeq: 1 }) })
-      }
-    })
-    await mount(<ChatPageHarness messages={withHistory ? ['历史 F'] : []} modelConfigured />)
-    const editor = page.getByRole('textbox', { name: '消息', exact: true })
-    const send = page.getByRole('button', { name: '发送', exact: true })
-    await editor.fill('失败 A')
-    await send.click()
-    await expect(page.getByText('发送失败', { exact: true })).toBeVisible()
-    await editor.fill('成功 B')
-    await send.click()
-    await expect.poll(() => second?.text).toBe('成功 B')
-    await page.evaluate(({ withHistory, second }) => {
-      window.dispatchEvent(new CustomEvent('chat-test-state', { detail: {
-        connection: 'ready', slow: false, error: null,
-        snapshot: { seq: 3, running: null, activeContent: [], messages: [
-          ...(withHistory ? [{ id: 'history-0', message: { role: 'user', content: '历史 F', timestamp: 1 } }] : []),
-          { id: 'user-b', clientMessageId: second!.clientMessageId, message: { role: 'user', content: second!.text, timestamp: 2 } },
-          { id: 'answer-b', message: { role: 'assistant', api: 'openai-completions', provider: 'deepseek', model: 'deepseek-flash', timestamp: 3, content: [{ type: 'text', text: '回答 B' }], stopReason: 'stop' } },
-        ] },
-      } }))
-    }, { withHistory, second })
-    await expect(page.getByRole('region', { name: '消息列表' }).locator('.message-text,.markdown-text')).toHaveText([...(withHistory ? ['历史 F'] : []), '失败 A', '成功 B', '回答 B'])
-    await expect(editor).toHaveText('')
-    await expect(editor).toBeFocused()
+test('已有历史时，失败 A 后成功 B 的气泡和回复保持原顺序', async ({ mount, page }) => {
+  let call = 0
+  let second: { clientMessageId: string; text: string } | undefined
+  await page.route('**/api/messages', async route => {
+    call++
+    if (call === 1) await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: '输入无效' }) })
+    else {
+      second = route.request().postDataJSON()
+      await route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ clientMessageId: second!.clientMessageId, userMessageId: 'user-b', acceptedSeq: 1 }) })
+    }
   })
-}
+  await mount(<ChatPageHarness messages={['历史 F']} modelConfigured />)
+  const editor = page.getByRole('textbox', { name: '消息', exact: true })
+  const send = page.getByRole('button', { name: '发送', exact: true })
+  await editor.fill('失败 A')
+  await send.click()
+  await expect(page.getByText('发送失败', { exact: true })).toBeVisible()
+  await editor.fill('成功 B')
+  await send.click()
+  await expect.poll(() => second?.text).toBe('成功 B')
+  await page.evaluate(second => {
+    window.dispatchEvent(new CustomEvent('chat-test-state', { detail: {
+      connection: 'ready', slow: false, error: null,
+      snapshot: { seq: 3, running: null, activeContent: [], messages: [
+        { id: 'history-0', message: { role: 'user', content: '历史 F', timestamp: 1 } },
+        { id: 'user-b', clientMessageId: second!.clientMessageId, message: { role: 'user', content: second!.text, timestamp: 2 } },
+        { id: 'answer-b', message: { role: 'assistant', api: 'openai-completions', provider: 'deepseek', model: 'deepseek-flash', timestamp: 3, content: [{ type: 'text', text: '回答 B' }], stopReason: 'stop' } },
+      ] },
+    } }))
+  }, second)
+  await expect(page.getByRole('region', { name: '消息列表' }).locator('.message-text,.markdown-text')).toHaveText(['历史 F', '失败 A', '成功 B', '回答 B'])
+  await expect(editor).toHaveText('')
+  await expect(editor).toBeFocused()
+})

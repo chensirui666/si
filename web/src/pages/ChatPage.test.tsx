@@ -15,7 +15,7 @@ function controlled() {
 }
 
 describe('ChatPage', () => {
-  it('StrictMode 清理订阅，快照仅展示已有用户文字，所有连接状态均不能提交', () => {
+  it('StrictMode 清理订阅，快照仅展示已有用户文字，空快照没有演示消息', () => {
     const source = controlled()
     const view = render(<StrictMode><ChatPage subscribe={source.subscribe} /></StrictMode>)
     expect(source.cleanup).toHaveBeenCalledTimes(1)
@@ -30,27 +30,10 @@ describe('ChatPage', () => {
     expect(screen.getAllByRole('listitem').map(item => item.textContent)).toEqual(['  你好\n世界  ', '第二条原文'])
     expect(screen.getByRole('status')).toHaveTextContent('对话已同步')
     expect(screen.getByRole('button', { name: '发送' })).toBeDisabled()
+    source.emit({ connection: 'ready', snapshot: empty, slow: false, error: null })
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0)
     view.unmount()
     expect(source.cleanup).toHaveBeenCalledTimes(2)
-  })
-
-  it('连接切换、慢提示与异常保留草稿和焦点；空快照没有演示消息', async () => {
-    const source = controlled()
-    render(<ChatPage subscribe={source.subscribe} />)
-    const textbox = screen.getByRole('textbox', { name: '消息' })
-    await act(async () => {
-      textbox.focus()
-      fireEvent.paste(textbox, { clipboardData: { getData: () => '  未发送草稿  ', types: ['text/plain'], items: [], files: [] } })
-    })
-    for (const connection of ['connecting', 'awaitingSnapshot', 'disconnected', 'ready'] as const) {
-      source.emit({ connection, snapshot: connection === 'ready' ? empty : null, slow: connection === 'awaitingSnapshot', error: connection === 'disconnected' ? '连接异常，请重新打开启动链接后重试' : null })
-      expect(textbox).toHaveFocus()
-      expect(textbox.textContent).toBe('  未发送草稿  ')
-      expect(screen.getByRole('button', { name: '发送' })).toBeDisabled()
-      fireEvent.keyDown(textbox, { key: 'Enter' })
-      expect(textbox.textContent).toBe('  未发送草稿  ')
-    }
-    expect(screen.queryAllByRole('listitem')).toHaveLength(0)
   })
 })
 
@@ -136,7 +119,7 @@ async function pasteDraft(text: string) {
   return editor
 }
 
-it('有效发送立即清空，HTTP 回执等待 WS；渲染前双手势只提交一次，生成中保留新草稿', async () => {
+it('双手势只提交一次；HTTP 回执及旧空闲快照仍等待 WS，生成中保留新草稿', async () => {
   const source = controlled()
   let resolve: (value: {clientMessageId: string; userMessageId: string; acceptedSeq: number}) => void = () => {}
   const submitMessage = vi.fn().mockImplementation(() => new Promise(next => { resolve = next }))
@@ -151,12 +134,20 @@ it('有效发送立即清空，HTTP 回执等待 WS；渲染前双手势只提�
   expect(editor).toHaveFocus()
   await pasteDraft('新草稿')
   await act(async () => { resolve({ clientMessageId: input.clientMessageId, userMessageId: 'user', acceptedSeq: 1 }) })
+  expect(screen.getByText('已接收，正在同步', { exact: true })).toBeVisible()
+  source.emit({ connection: 'ready', snapshot: empty, slow: false, error: null })
   expect(screen.getByRole('button', { name: '发送' })).toBeDisabled()
+  expect(screen.getAllByRole('listitem')).toHaveLength(1)
+  expect(editor.textContent).toBe('新草稿')
   source.emit({ connection: 'ready', snapshot: { ...empty, seq: 1, messages: [{ id: 'user', clientMessageId: input.clientMessageId, message: { role: 'user', content: input.text, timestamp: 1 } }], running: { userMessageId: 'user', assistantMessageId: 'answer' } }, slow: false, error: null })
   expect(screen.getAllByRole('listitem')).toHaveLength(1)
+  expect(screen.queryByText('已接收，正在同步', { exact: true })).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: '发送' })).toBeDisabled()
   expect(editor.textContent).toBe('新草稿')
   source.emit({ connection: 'ready', snapshot: { ...empty, seq: 2, messages: [{ id: 'user', clientMessageId: input.clientMessageId, message: { role: 'user', content: input.text, timestamp: 1 } }] }, slow: false, error: null })
+  expect(screen.getAllByRole('listitem')).toHaveLength(1)
+  expect(editor.textContent).toBe('新草稿')
+  expect(editor).toHaveFocus()
   expect(screen.getByRole('button', { name: '发送' })).toBeEnabled()
 })
 

@@ -262,3 +262,20 @@ Pi 的职责划分、事件队列与同次 result 作为主要参考；本项目
 - 尝试把聊天切回主目录时，`attach_worktree` 返回 `The checkout exists but is not a managed worktree.`；该工具不能把普通 main checkout 设为当前聊天目录。
 - 已将阶段三 checkout 安全切为 detached HEAD，并删除已合并的 `codex/feature2-stage3` 分支；实现完整保留于 main。
 - **worktree 尚未删除**：`/Users/stardust/.codex/worktrees/feature2-stage3/agent learning`。没有绕过应用保护手动强删当前聊天目录。需要先在应用界面把此聊天切回主目录，之后才能继续原生归档。
+
+
+## 测试精简后复验
+
+2026-11-04，按使用者授权在codex/slim-tests分支精简测试，基线为已合并且复验通过的main ea2aa4e。完整方案与断言保留映射见[测试精简与验收](../../测试精简与验收.md)。此段是最新测试组织方式，前面的262项记录保留为历史验收，不把历史结果改写成精简后数据。
+
+- 20个测试文件保留；测试源码4021→3884行，净少137行。后端146项不变，网页单元81→77，Chromium27→21，E2E8→5，总数262→249。
+- 旧阶段一独有的授权、Host/Origin、303/token清理、Cookie及断连/重启断言迁入两种实际聊天入口；Node保留完整设置故障矩阵，Vite保留实际PUT/DELETE和双页面模型变化。聊天E2E6→3，真实模型及凭据解析仍各保留1条。
+- 纯展示/状态验证在对应单元层承担；输入法事件保护、尾换行和最后字符、系统剪贴板、Tab/ShiftTab、撤销、阅读位置、字体、窄低屏与安全Markdown继续验证。Model12种参数保留，11条直接解析、1条非法参数贯通正常SDK流；完整SDK参数搭建12→1。
+- 根全测后端build调用8→4，不重复构建四个包；单独E2E命令仍先完整构建，网页生产产物和组件专用产物都保留。产品代码与依赖未改变。
+- 独立审查通过；曾尝试合并按钮颜色/Tab共享挂载造成焦点时序失败，已撤回，继续保留两个独立场景。另补Vite第二页删除前已有模型的断言，防止最终“无模型”假通过。
+
+最终重新安装后执行包含授权真实Key的根npm test，**249/249通过，0失败、0跳过**（Credentials53、Model46、Agent19、Server28、web unit77、Chromium21、E2E5）。最后一轮Chromium/E2E均0 flaky；真实DeepSeek实际完成两轮历史、终止前增量、无效Key失败和恢复。npm run build成功、npm audit为0漏洞、git diff --check通过；独立E2E构建入口另3/3通过。
+
+日志与独立审查均位于本机忽略目录[测试精简证据](../../../web/test-results/test-slimming/summary.json)，完整测试为同目录full-test.log，构建/审计为build.log、audit.json，独立入口为standalone-e2e.log，覆盖映射为web-map.md、e2e-map.md、model-map.md。保留精简前日志与结果JSON以便比较。
+
+这次单次实跑Chromium7.140→5.597秒，含真实服务商的E2E19.335→16.563秒；运行环境与服务商延迟存在差异，不声称固定提速比例。未实测系统中文输入法/Safari；其余既有产品边界不变。本分支尚未合并或推送。

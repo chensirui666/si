@@ -1,32 +1,23 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { AssistantMessage as Message } from '@agent-learning/model'
 import { AssistantMessage } from './AssistantMessage'
 import { MarkdownText } from './markdown/MarkdownText'
-import { IncrementalMarkdownParser, parseMarkdown } from './markdown/incremental'
+import { IncrementalMarkdownParser } from './markdown/incremental'
 
 const message: Message = { role: 'assistant', api: 'openai-completions', provider: 'deepseek', model: 'deepseek-flash', timestamp: 1, stopReason: 'pending', content: [{ type: 'thinking', thinking: '想一想' }, { type: 'text', text: '**答案**' }, { type: 'toolCall', id: 'tool', name: 'search', arguments: {}, argumentsError: '无效 JSON: {' }] }
 
 describe('回复内容', () => {
-  it('thinking 默认收起，展开在流更新和终值校准后保持，工具错误仅展示', () => {
-    const view = render(<AssistantMessage message={message} activeContent={[{ messageId: 'answer', contentIndex: 0, type: 'thinking' }]} />)
-    const details = screen.getByText('思考中').closest('details')!
-    expect(details).not.toHaveAttribute('open')
-    fireEvent.click(screen.getByText('思考中'))
-    view.rerender(<AssistantMessage message={{ ...message, stopReason: 'toolUse', content: [{ type: 'thinking', thinking: '完整思考' }, ...message.content.slice(1)] }} />)
-    expect(screen.getByText('思考过程').closest('details')).toHaveAttribute('open')
-    expect(screen.getByText('答案').tagName).toBe('STRONG')
-    expect(screen.getByText('search')).toBeInTheDocument()
-    expect(screen.getByText('无效 JSON: {')).toBeInTheDocument()
-    expect(screen.getByText('模型请求了工具调用，本阶段不执行工具')).toBeInTheDocument()
-  })
-  it.each([['length', '达到长度限制，回答可能不完整'], ['aborted', '回答已中止'], ['error', '网络中断']] as const)('明确展示 %s 终止原因并保留部分正文', (stopReason, text) => {
-    render(<AssistantMessage message={{ ...message, stopReason, errorMessage: stopReason === 'error' ? '网络中断' : undefined }} />)
-    expect(screen.getByText(text)).toBeVisible()
+  it.each([['stop', ''], ['length', '达到长度限制，回答可能不完整'], ['toolUse', '模型请求了工具调用，本阶段不执行工具'], ['aborted', '回答已中止'], ['error', '网络中断']] as const)('明确展示 %s 终止原因并保留部分正文', (stopReason, text) => {
+    const view = render(<AssistantMessage message={{ ...message, stopReason, errorMessage: stopReason === 'error' ? '网络中断' : undefined }} />)
+    if (text) expect(screen.getByText(text)).toBeVisible()
+    else expect(view.container.querySelector('.message-ending')).toBeNull()
     expect(screen.getByText('答案')).toBeVisible()
   })
   it('空内容块不伪造回答或思考折叠区域', () => {
-    const view = render(<AssistantMessage message={{ ...message, content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: '' }] }} />)
+    const view = render(<AssistantMessage message={{ ...message, content: [] }} />)
+    expect(view.container.textContent).toBe('')
+    view.rerender(<AssistantMessage message={{ ...message, content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: '' }] }} />)
     expect(view.container.textContent).toBe('')
     expect(view.container.querySelector('details')).toBeNull()
   })
@@ -58,5 +49,4 @@ it('稳定前块冻结，只重解析尾部，最终完整解析校准跨块引�
   expect(view.container.querySelector('p')).toBe(first)
   view.rerender(<MarkdownText text={initial + '继续\n\n[ref]: https://example.com'} />)
   expect(screen.getByRole('link', { name: '引用' })).toHaveAttribute('href', 'https://example.com')
-  expect(parseMarkdown('~~ok~~').children[0].type).toBe('paragraph')
 })

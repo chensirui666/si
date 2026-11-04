@@ -13,7 +13,8 @@
     "test": "npm run test:unit && npm run test:browser",
     "test:unit": "vitest run",
     "test:browser": "playwright test -c playwright-ct.config.ts",
-    "test:e2e": "npm --prefix .. run build && playwright test -c playwright.config.ts"
+    "test:e2e": "npm --prefix .. run build && npm run test:e2e:run",
+    "test:e2e:run": "playwright test -c playwright.config.ts"
   },
   "dependencies": {
     "@lexical/history": "0.52.0",

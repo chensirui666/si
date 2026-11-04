@@ -5,12 +5,14 @@ import { MessageInputHarness } from '../test/MessageInputHarness'
 const original = '  第一行\n\n    第二行  \n'
 
 for (const method of ['逐字输入', '粘贴'] as const) {
-  for (const suffix of ['', '最后几个字']) {
-    test(`${method}后立即提交原文${suffix ? '，包含最后几个字' : ''}`, async ({ mount, page, context }) => {
-      const component = await mount(<MessageInputHarness />)
-      const textbox = component.getByRole('textbox', { name: '消息' })
-      await textbox.focus()
+  test(`${method}后立即提交原文，保留尾换行与最后几个字`, async ({ mount, page, context }) => {
+    const component = await mount(<MessageInputHarness />)
+    const textbox = component.getByRole('textbox', { name: '消息' })
+    const submitted: string[] = []
+    if (method === '粘贴') await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await textbox.focus()
 
+    for (const suffix of ['', '最后几个字']) {
       if (method === '逐字输入') {
         const lines = original.split('\n')
         for (let index = 0; index < lines.length; index += 1) {
@@ -18,18 +20,18 @@ for (const method of ['逐字输入', '粘贴'] as const) {
           await textbox.pressSequentially(lines[index])
         }
       } else {
-        await context.grantPermissions(['clipboard-read', 'clipboard-write'])
         await page.evaluate((text) => navigator.clipboard.writeText(text), original)
         await textbox.press('ControlOrMeta+v')
       }
       if (suffix) await textbox.pressSequentially(suffix)
       await textbox.press('Enter')
 
+      submitted.push(original + suffix)
       await expect.poll(async () => JSON.parse((await component.getByLabel('已提交原文').textContent())!))
-        .toEqual([original + suffix])
+        .toEqual(submitted)
       await expect(textbox).toHaveText('')
-    })
-  }
+    }
+  })
 }
 
 test('发送成功后隔离撤销历史', async ({ mount }) => {

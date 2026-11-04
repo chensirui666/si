@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { MessageInput } from './MessageInput'
 
-async function paste(text: string, sendingEnabled = true) {
+async function paste(text: string) {
   const textbox = screen.getByRole('textbox', { name: '消息' })
   await act(async () => {
     textbox.focus()
@@ -16,7 +16,7 @@ async function paste(text: string, sendingEnabled = true) {
       },
     })
   })
-  if (text.trim() && sendingEnabled) expect(screen.getByRole('button', { name: '发送' })).toBeEnabled()
+  if (text.trim()) expect(screen.getByRole('button', { name: '发送' })).toBeEnabled()
   return textbox
 }
 
@@ -28,22 +28,6 @@ async function undo(textbox: HTMLElement) {
 }
 
 describe('MessageInput', () => {
-  it('禁发送时仍可编辑，Enter 和按钮均不提交；恢复发送保留原文和撤销', async () => {
-    const onSend = vi.fn(() => false)
-    const { rerender } = render(<MessageInput onSend={onSend} sendDisabled />)
-    const textbox = await paste('  保留草稿\n', false)
-    await paste('下一行', false)
-    expect(screen.getByRole('button', { name: '发送' })).toBeDisabled()
-    fireEvent.keyDown(textbox, { key: 'Enter' })
-    fireEvent.click(screen.getByRole('button', { name: '发送' }))
-    expect(onSend).not.toHaveBeenCalled()
-    expect(textbox).toHaveFocus()
-    rerender(<MessageInput onSend={onSend} sendDisabled={false} />)
-    fireEvent.keyDown(textbox, { key: 'Enter' })
-    expect(onSend).toHaveBeenCalledExactlyOnceWith('  保留草稿\n下一行')
-    await undo(textbox)
-    expect(textbox.textContent).toBe('  保留草稿')
-  })
   it('空草稿禁用发送，Enter 不提交', async () => {
     const onSend = vi.fn(() => true)
     render(<MessageInput onSend={onSend} sendDisabled={false} />)
@@ -56,36 +40,6 @@ describe('MessageInput', () => {
     fireEvent.keyDown(textbox, { key: 'Enter' })
 
     expect(onSend).not.toHaveBeenCalled()
-  })
-
-  it('按接收结果保护草稿：成功后清空并恢复焦点', async () => {
-    const onSend = vi.fn(() => true)
-    render(<MessageInput onSend={onSend} sendDisabled={false} />)
-    const textbox = await paste('  草稿\n第二行  ')
-    const button = screen.getByRole('button', { name: '发送' })
-
-    button.focus()
-    fireEvent.click(button)
-
-    expect(onSend).toHaveBeenCalledExactlyOnceWith('  草稿\n第二行  ')
-    expect(textbox.textContent).toBe('')
-    expect(button).toBeDisabled()
-    expect(textbox).toHaveFocus()
-  })
-
-  it('成功后的撤销不恢复旧稿，新草稿仍能撤销', async () => {
-    const onSend = vi.fn(() => true)
-    render(<MessageInput onSend={onSend} sendDisabled={false} />)
-    const textbox = await paste('已发送内容')
-    fireEvent.click(screen.getByRole('button', { name: '发送' }))
-
-    await undo(textbox)
-    expect(textbox.textContent).toBe('')
-    await paste('新的草稿')
-    await undo(textbox)
-
-    expect(textbox.textContent).toBe('')
-    expect(onSend).toHaveBeenCalledExactlyOnceWith('已发送内容')
   })
 
   it('按接收结果保护草稿：拒绝后保留原文和撤销历史', async () => {
@@ -145,20 +99,6 @@ describe('MessageInput', () => {
     fireEvent.keyDown(textbox, { key: 'Enter', repeat: true })
 
     expect(onSend).toHaveBeenCalledExactlyOnceWith('  草稿\n第二行  ')
-  })
-
-  it('Shift+Enter 只插入换行', async () => {
-    const onSend = vi.fn(() => false)
-    render(<MessageInput onSend={onSend} sendDisabled={false} />)
-    const textbox = await paste('第一行')
-
-    await act(async () => {
-      fireEvent.keyDown(textbox, { key: 'Enter', shiftKey: true })
-    })
-    await paste('第二行')
-    fireEvent.click(screen.getByRole('button', { name: '发送' }))
-
-    expect(onSend).toHaveBeenCalledExactlyOnceWith('第一行\n第二行')
   })
 
   it.each([

@@ -7,7 +7,7 @@ import { authorize, devUrl, emptySnapshot, httpStatus, observe, ready, saveKey, 
 import { startModelServer } from './model-server'
 
 for (const mode of ['node', 'vite'] as const) {
-  test(`${mode} 阶段三 SDK 流式对话、历史与生成恢复`, async ({ page, context }, testInfo) => {
+  test(`${mode} 授权、流式对话、历史与生成恢复`, async ({ page, context }, testInfo) => {
     const temporary = await mkdtemp(join(tmpdir(), 'agent-learning-stage3-e2e-'))
     const secretPath = join(temporary, 'browser-auth.json')
     const modelPath = join(temporary, 'auth.json')
@@ -19,14 +19,74 @@ for (const mode of ['node', 'vite'] as const) {
       const port = Number(new URL(backend.result.url).port)
       if (mode === 'vite') vite = await startVite(port)
       const origin = mode === 'node' ? backend.result.url : devUrl
+      const authUrl = mode === 'node' ? backend.result.authUrl : backend.result.devAuthUrl
+
+      expect(await httpStatus(origin + (mode === 'node' ? '/' : '/auth'))).toBe(401)
+      expect(await httpStatus(origin + '/api/events')).toBe(401)
+      expect(await wsStatus(origin, { Origin: origin })).toBe(401)
+      expect(await httpStatus(authUrl, { Origin: 'https://untrusted.invalid' })).toBe(403)
+
       const observed = observe(page)
-      await authorize(page, mode === 'node' ? backend.result.authUrl : backend.result.devAuthUrl)
+      let redirects = 0
+      page.on('response', response => {
+        if (new URL(response.url()).searchParams.has('token') && response.status() === 303) redirects++
+      })
+      await authorize(page, authUrl)
       await ready(page, observed)
-      await saveKey(page, 'controlled-stage3-key')
+      expect(redirects).toBe(1)
+      const cleanUrl = new URL(page.url())
+      expect(cleanUrl.origin).toBe(origin)
+      expect(cleanUrl.pathname).toBe('/')
+      expect(cleanUrl.searchParams.has('token')).toBe(false)
+
+      const cookies = await context.cookies(origin)
+      const cookie = cookies.find(value => value.name.startsWith('agent-auth-'))
+      expect(Boolean(cookie)).toBe(true)
+      if (!cookie) throw new Error('没有收到网页授权 Cookie')
+      expect({ httpOnly: cookie.httpOnly, sameSite: cookie.sameSite, path: cookie.path }).toEqual({ httpOnly: true, sameSite: 'Strict', path: '/' })
+      const payload = JSON.parse(Buffer.from(cookie.value.split('.')[1]!, 'base64url').toString())
+      expect(payload.authority).toBe(new URL(origin).host)
+      expect(payload.expiresAt - payload.issuedAt).toBe(30 * 86400000)
+      const headers = { Cookie: `${cookie.name}=${cookie.value}`, Origin: origin }
+      expect(await httpStatus(origin + '/api/events', headers)).toBe(404)
+      const rejectedHeaders: Record<string, string>[] = [
+        { Origin: 'https://untrusted.invalid' },
+        { Origin: 'null' },
+        { Host: '127.0.0.1:1' },
+        { 'Sec-Fetch-Site': 'cross-site' },
+      ]
+      for (const extra of rejectedHeaders) {
+        expect(await httpStatus(origin + '/api/events', { ...headers, ...extra })).toBe(403)
+      }
+      expect(await wsStatus(origin, { ...headers, Origin: 'https://untrusted.invalid' })).toBe(403)
 
       const editor = page.getByRole('textbox', { name: '消息', exact: true })
       const send = page.getByRole('button', { name: '发送', exact: true })
       const messages = page.getByRole('region', { name: '消息列表' })
+      await editor.fill('未配置模型时仍可编辑的草稿')
+      await editor.press('Enter')
+      await expect(editor).toHaveText('未配置模型时仍可编辑的草稿')
+      await expect(send).toBeDisabled()
+      await expect(messages.getByRole('listitem')).toHaveCount(0)
+
+      const beforeDisconnect = observed.snapshots.length
+      const beforeClosed = observed.closed
+      const listeningAgain = waitForStart(backend.child)
+      backend.child.send({ type: 'restart-listener' })
+      await listeningAgain
+      await ready(page, observed, beforeDisconnect)
+      expect(observed.closed).toBeGreaterThan(beforeClosed)
+      await expect(editor).toHaveText('未配置模型时仍可编辑的草稿')
+      await expect(send).toBeDisabled()
+      expect(observed.snapshots.at(-1)?.subscriptionId === observed.snapshots[beforeDisconnect - 1]?.subscriptionId).toBe(false)
+      await expect(editor).toBeFocused()
+      expect(observed.submissions).toEqual([])
+
+      const saved = page.waitForResponse(response => new URL(response.url()).pathname === '/api/providers/deepseek' && response.request().method() === 'PUT')
+      await saveKey(page, 'controlled-stage3-key')
+      expect((await saved).status()).toBe(200)
+      expect(JSON.parse(await readFile(modelPath, 'utf8')).deepseek.key).toBe('controlled-stage3-key')
+
       const original = '  第一轮原文\n保留空格与换行  '
       await editor.fill(original)
       await expect(send).toBeEnabled()
@@ -57,6 +117,7 @@ for (const mode of ['node', 'vite'] as const) {
       const otherObserved = observe(second)
       await second.goto(origin)
       await ready(second, otherObserved, 0, false)
+      await expect(second.getByRole('textbox', { name: '消息', exact: true })).toHaveText('')
       await expect(second.getByRole('region', { name: '消息列表' })).toContainText('第一段已经到达。')
       await second.getByRole('textbox', { name: '消息', exact: true }).fill('另一个页面的草稿')
       await expect(second.getByRole('button', { name: '发送', exact: true })).toBeDisabled()
@@ -74,6 +135,8 @@ for (const mode of ['node', 'vite'] as const) {
       await expect(send).toBeDisabled()
       await context.setOffline(true)
       await expect(page.locator('[data-connection]')).toHaveAttribute('data-connection', 'disconnected')
+      await editor.fill('离线期间继续编辑的新草稿')
+      await expect(editor).toBeFocused()
       first.delta({ content: '离线时继续生成的第二段。' })
       const beforeOnline = observed.snapshots.length
       await context.setOffline(false)
@@ -81,7 +144,8 @@ for (const mode of ['node', 'vite'] as const) {
       await expect(messages).toContainText('第一段已经到达。离线时继续生成的第二段。')
       await expect(second.getByRole('region', { name: '消息列表' })).toContainText('离线时继续生成的第二段。')
       expect(observed.snapshots.at(-1)!.snapshot.running).toEqual(running)
-      await expect(editor).toHaveText('断线期间保留的新草稿')
+      await expect(editor).toHaveText('离线期间继续编辑的新草稿')
+      await expect(editor).toBeFocused()
       await expect(send).toBeDisabled()
       expect(provider.exchanges).toHaveLength(1)
       expect(observed.submissions).toEqual(['POST'])
@@ -108,16 +172,36 @@ for (const mode of ['node', 'vite'] as const) {
       const beforeRestart = observed.snapshots.length
       await stop(backend.child, 'SIGKILL')
       await expect(page.locator('[data-connection]')).toHaveAttribute('data-connection', 'disconnected')
+      await editor.fill('后端断线期间继续编辑的草稿')
       backend = await startBackend(secretPath, port, provider.baseURL)
       await ready(page, observed, beforeRestart)
       await expect(messages.getByRole('listitem')).toHaveCount(0)
       await expect(page.getByRole('combobox', { name: '模型', exact: true })).toHaveText('DeepSeek Flash')
-      await expect(editor).toHaveText('后端重启期间仍保留的草稿')
+      await expect(editor).toHaveText('后端断线期间继续编辑的草稿')
+      await expect(editor).toBeFocused()
       await expect(send).toBeEnabled()
+      expect(await httpStatus(origin + '/api/events', headers)).toBe(404)
+      expect((await context.cookies(origin)).find(value => value.name === cookie.name)?.value === cookie.value).toBe(true)
       expect(JSON.parse(await readFile(modelPath, 'utf8')).deepseek.key).toBe('controlled-stage3-key')
       expect(provider.exchanges).toHaveLength(2)
       expect(observed.submissions).toEqual(['POST', 'POST'])
       expect(otherObserved.submissions).toEqual([])
+      if (mode === 'vite') {
+        await expect(second.getByRole('combobox', { name: '模型', exact: true })).toHaveText('DeepSeek Flash')
+        await page.getByRole('button', { name: '设置', exact: true }).click()
+        const dialog = page.getByRole('dialog', { name: '设置', exact: true })
+        await dialog.getByRole('button', { name: '编辑', exact: true }).click()
+        const deleted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/providers/deepseek' && response.request().method() === 'DELETE')
+        await dialog.getByRole('button', { name: '删除 API Key', exact: true }).click()
+        expect((await deleted).status()).toBe(200)
+        await expect(dialog).toContainText('已删除本机配置')
+        await expect(second.getByRole('combobox', { name: '模型', exact: true })).toHaveText('无可用模型')
+        expect(JSON.parse(await readFile(modelPath, 'utf8'))).toEqual({})
+        await page.keyboard.press('Escape')
+        await expect(page.getByRole('combobox', { name: '模型', exact: true })).toHaveText('无可用模型')
+        await expect(editor).toHaveText('后端断线期间继续编辑的草稿')
+        await expect(send).toBeDisabled()
+      }
       await second.close()
     } finally {
       await Promise.allSettled([context.setOffline(false), stop(vite), stop(backend?.child), provider.close()])
@@ -126,227 +210,106 @@ for (const mode of ['node', 'vite'] as const) {
   })
 }
 
-for (const mode of ['node', 'vite'] as const) {
-  test(`${mode} 阶段二配置、重启与多页面`, async ({ page, context }, testInfo) => {
-    const temporary = await mkdtemp(join(tmpdir(), 'agent-learning-stage2-e2e-'))
-    const secretPath = join(temporary, 'browser-auth.json')
-    const modelPath = join(temporary, 'auth.json')
-    let backend: Awaited<ReturnType<typeof startBackend>> | undefined
-    let vite: ChildProcess | undefined
-    try {
-      backend = await startBackend(secretPath)
-      const port = Number(new URL(backend.result.url).port)
-      if (mode === 'vite') {
-        vite = await startVite(port)
-      }
-      const origin = mode === 'node' ? backend.result.url : devUrl
-      const observed = observe(page)
-      try { await page.goto(mode === 'node' ? backend.result.authUrl : backend.result.devAuthUrl) }
-      catch { throw new Error('阶段二授权导航失败，临时令牌已省略') }
-      await ready(page, observed)
-      const model = page.getByRole('combobox', { name: '模型', exact: true })
-      await expect(model).toHaveText('无可用模型')
-      const editor = page.getByRole('textbox', { name: '消息', exact: true })
-      await editor.fill('设置变化期间保留的草稿')
-      const second = await context.newPage()
-      const otherObserved = observe(second)
-      await second.goto(origin)
-      await ready(second, otherObserved)
-      const otherModel = second.getByRole('combobox', { name: '模型', exact: true })
-      await expect(otherModel).toHaveText('无可用模型')
+test('node 设置、重启、多页面与坏文件保护', async ({ page, context }, testInfo) => {
+  const temporary = await mkdtemp(join(tmpdir(), 'agent-learning-stage2-e2e-'))
+  const secretPath = join(temporary, 'browser-auth.json')
+  const modelPath = join(temporary, 'auth.json')
+  let backend: Awaited<ReturnType<typeof startBackend>> | undefined
+  try {
+    backend = await startBackend(secretPath)
+    const port = Number(new URL(backend.result.url).port)
+    const origin = backend.result.url
+    const observed = observe(page)
+    await authorize(page, backend.result.authUrl)
+    await ready(page, observed)
+    const model = page.getByRole('combobox', { name: '模型', exact: true })
+    await expect(model).toHaveText('无可用模型')
+    const editor = page.getByRole('textbox', { name: '消息', exact: true })
+    await editor.fill('设置变化期间保留的草稿')
+    const second = await context.newPage()
+    const otherObserved = observe(second)
+    await second.goto(origin)
+    await ready(second, otherObserved)
+    const otherModel = second.getByRole('combobox', { name: '模型', exact: true })
+    await expect(otherModel).toHaveText('无可用模型')
 
-      const settings = page.getByRole('button', { name: '设置', exact: true })
-      const dialog = page.getByRole('dialog', { name: '设置', exact: true })
-      await settings.click()
-      await dialog.getByRole('button', { name: '模型', exact: true }).click()
-      await dialog.getByRole('button', { name: '添加提供方', exact: true }).click()
-      await dialog.getByRole('button', { name: 'DeepSeek', exact: true }).click()
-      const keyInput = dialog.getByLabel('API Key', { exact: true })
-      await expect(keyInput).toHaveAttribute('type', 'password')
-      await keyInput.fill('stage2-e2e-first-fake-key')
-      await dialog.getByRole('button', { name: '保存', exact: true }).click()
-      await expect(dialog).toContainText('已保存在本机')
-      await expect(keyInput).toHaveValue('')
-      await expect(otherModel).toHaveText('DeepSeek Flash')
-      expect(JSON.parse(await readFile(modelPath, 'utf8')).deepseek.key).toBe('stage2-e2e-first-fake-key')
-      expect(await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }))).toEqual({ local: {}, session: {} })
-      await keyInput.fill('stage2-e2e-replacement-fake-key')
-      await dialog.getByRole('button', { name: '保存', exact: true }).click()
-      await expect(keyInput).toHaveValue('')
-      expect(JSON.parse(await readFile(modelPath, 'utf8')).deepseek.key).toBe('stage2-e2e-replacement-fake-key')
-      await keyInput.fill('stage2-e2e-unsaved-fake-key')
-      await page.keyboard.press('Escape')
-      await expect(dialog).not.toBeVisible()
-      await expect(settings).toBeFocused()
-      await expect(editor).toHaveText('设置变化期间保留的草稿')
-      await expect(model).toHaveText('DeepSeek Flash')
-      await expect(page.getByRole('button', { name: '发送', exact: true })).toBeEnabled()
-      await settings.click()
-      await dialog.getByRole('button', { name: '编辑', exact: true }).click()
-      await expect(keyInput).toHaveValue('')
-      await page.screenshot({ path: testInfo.outputPath(`${mode}-settings.png`), fullPage: true })
-      await page.keyboard.press('Escape')
+    const settings = page.getByRole('button', { name: '设置', exact: true })
+    const dialog = page.getByRole('dialog', { name: '设置', exact: true })
+    await settings.click()
+    await dialog.getByRole('button', { name: '模型', exact: true }).click()
+    await dialog.getByRole('button', { name: '添加提供方', exact: true }).click()
+    await dialog.getByRole('button', { name: 'DeepSeek', exact: true }).click()
+    const keyInput = dialog.getByLabel('API Key', { exact: true })
+    await expect(keyInput).toHaveAttribute('type', 'password')
+    await keyInput.fill('stage2-e2e-first-fake-key')
+    await dialog.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(dialog).toContainText('已保存在本机')
+    await expect(keyInput).toHaveValue('')
+    await expect(otherModel).toHaveText('DeepSeek Flash')
+    expect(JSON.parse(await readFile(modelPath, 'utf8')).deepseek.key).toBe('stage2-e2e-first-fake-key')
+    expect(await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }))).toEqual({ local: {}, session: {} })
+    await keyInput.fill('stage2-e2e-replacement-fake-key')
+    await dialog.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(keyInput).toHaveValue('')
+    expect(JSON.parse(await readFile(modelPath, 'utf8')).deepseek.key).toBe('stage2-e2e-replacement-fake-key')
+    await keyInput.fill('stage2-e2e-unsaved-fake-key')
+    await page.keyboard.press('Escape')
+    await expect(dialog).not.toBeVisible()
+    await expect(settings).toBeFocused()
+    await expect(editor).toHaveText('设置变化期间保留的草稿')
+    await expect(model).toHaveText('DeepSeek Flash')
+    await expect(page.getByRole('button', { name: '发送', exact: true })).toBeEnabled()
+    await settings.click()
+    await dialog.getByRole('button', { name: '编辑', exact: true }).click()
+    await expect(keyInput).toHaveValue('')
+    await page.screenshot({ path: testInfo.outputPath('node-settings.png'), fullPage: true })
+    await page.keyboard.press('Escape')
 
-      const beforeRestart = observed.snapshots.length
-      await stop(backend.child, 'SIGKILL')
-      await expect(page.locator('[data-connection]')).toHaveAttribute('data-connection', 'disconnected')
-      backend = await startBackend(secretPath, port)
-      await ready(page, observed, beforeRestart)
-      await expect(model).toHaveText('DeepSeek Flash')
-      await expect(otherModel).toHaveText('DeepSeek Flash')
-      await settings.click()
-      await dialog.getByRole('button', { name: '编辑', exact: true }).click()
-      await dialog.getByRole('button', { name: '删除 API Key', exact: true }).click()
-      await expect(dialog).toContainText('已删除本机配置')
-      await expect(otherModel).toHaveText('无可用模型')
-      expect(JSON.parse(await readFile(modelPath, 'utf8'))).toEqual({})
-      await page.keyboard.press('Escape')
-      await expect(model).toHaveText('无可用模型')
+    const beforeRestart = observed.snapshots.length
+    await stop(backend.child, 'SIGKILL')
+    await expect(page.locator('[data-connection]')).toHaveAttribute('data-connection', 'disconnected')
+    backend = await startBackend(secretPath, port)
+    await ready(page, observed, beforeRestart)
+    await expect(model).toHaveText('DeepSeek Flash')
+    await expect(otherModel).toHaveText('DeepSeek Flash')
+    await settings.click()
+    await dialog.getByRole('button', { name: '编辑', exact: true }).click()
+    await dialog.getByRole('button', { name: '删除 API Key', exact: true }).click()
+    await expect(dialog).toContainText('已删除本机配置')
+    await expect(otherModel).toHaveText('无可用模型')
+    expect(JSON.parse(await readFile(modelPath, 'utf8'))).toEqual({})
+    await page.keyboard.press('Escape')
+    await expect(model).toHaveText('无可用模型')
+    await expect(page.getByRole('button', { name: '发送', exact: true })).toBeDisabled()
 
-      await writeFile(modelPath, '{invalid-stage2-external-file', { mode: 0o600 })
-      await expect(page.getByRole('alert')).toContainText(/配置|JSON|credential/i)
-      await expect(second.getByRole('alert')).toContainText(/配置|JSON|credential/i)
-      await settings.click()
-      await expect(dialog).toBeVisible()
-      await dialog.getByRole('button', { name: '添加提供方', exact: true }).click()
-      await dialog.getByRole('button', { name: 'DeepSeek', exact: true }).click()
-      await keyInput.fill('stage2-e2e-cannot-overwrite-bad-file')
-      await dialog.getByRole('button', { name: '保存', exact: true }).click()
-      await expect(dialog.getByRole('alert').last()).toBeVisible()
-      expect(await readFile(modelPath, 'utf8')).toBe('{invalid-stage2-external-file')
-      await page.keyboard.press('Escape')
-      await writeFile(modelPath, '{}', { mode: 0o600 })
-      await expect(page.getByRole('alert')).toHaveCount(0)
-      await expect(second.getByRole('alert')).toHaveCount(0)
-      await expect(editor).toHaveText('设置变化期间保留的草稿')
-      expect(observed.snapshots.every(frame => JSON.stringify(frame.snapshot) === JSON.stringify(emptySnapshot))).toBe(true)
-      expect(observed.submissions).toEqual([])
-      expect(otherObserved.submissions).toEqual([])
-      await page.screenshot({ path: testInfo.outputPath(`${mode}-stage2-ready.png`), fullPage: true })
-      await page.setViewportSize({ width: 390, height: 700 })
-      await settings.click()
-      await expect(dialog).toBeInViewport({ ratio: 1 })
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-      await page.screenshot({ path: testInfo.outputPath(`${mode}-settings-narrow.png`), fullPage: true })
-      await second.close()
-    } finally {
-      await Promise.allSettled([stop(vite), stop(backend?.child)])
-      await rm(temporary, { recursive: true, force: true })
-    }
-  })
-}
-
-for (const mode of ['node', 'vite'] as const) {
-  test(`${mode} 实际授权、空快照与恢复`, async ({ page, context }, testInfo) => {
-    const temporary = await mkdtemp(join(tmpdir(), 'agent-learning-stage1-e2e-'))
-    const secretPath = join(temporary, 'browser-auth.json')
-    let backend: Awaited<ReturnType<typeof startBackend>> | undefined
-    let vite: ChildProcess | undefined
-    try {
-      backend = await startBackend(secretPath)
-      const port = Number(new URL(backend.result.url).port)
-      if (mode === 'vite') {
-        vite = await startVite(port)
-      }
-      const origin = mode === 'node' ? backend.result.url : devUrl
-      const authUrl = mode === 'node' ? backend.result.authUrl : backend.result.devAuthUrl
-
-      expect(await httpStatus(origin + (mode === 'node' ? '/' : '/auth'))).toBe(401)
-      expect(await httpStatus(origin + '/api/events')).toBe(401)
-      expect(await wsStatus(origin, { Origin: origin })).toBe(401)
-      expect(await httpStatus(authUrl, { Origin: 'https://untrusted.invalid' })).toBe(403)
-
-      const observed = observe(page)
-      let redirects = 0
-      page.on('response', response => {
-        if (new URL(response.url()).searchParams.has('token') && response.status() === 303) redirects++
-      })
-      try { await page.goto(authUrl) } catch { throw new Error('授权导航失败，临时令牌已省略') }
-      await ready(page, observed)
-      expect(redirects).toBe(1)
-      const cleanUrl = new URL(page.url())
-      expect(cleanUrl.origin).toBe(origin)
-      expect(cleanUrl.pathname).toBe('/')
-      expect(cleanUrl.searchParams.has('token')).toBe(false)
-
-      const cookies = await context.cookies(origin)
-      const cookie = cookies.find(value => value.name.startsWith('agent-auth-'))
-      expect(Boolean(cookie)).toBe(true)
-      if (!cookie) throw new Error('没有收到网页授权 Cookie')
-      expect({ httpOnly: cookie.httpOnly, sameSite: cookie.sameSite, path: cookie.path }).toEqual({ httpOnly: true, sameSite: 'Strict', path: '/' })
-      const payload = JSON.parse(Buffer.from(cookie.value.split('.')[1]!, 'base64url').toString())
-      expect(payload.authority).toBe(new URL(origin).host)
-      expect(payload.expiresAt - payload.issuedAt).toBe(30 * 86400000)
-      const headers = { Cookie: `${cookie.name}=${cookie.value}`, Origin: origin }
-      expect(await httpStatus(origin + '/api/events', headers)).toBe(404)
-      const rejectedHeaders: Record<string, string>[] = [
-        { Origin: 'https://untrusted.invalid' },
-        { Origin: 'null' },
-        { Host: '127.0.0.1:1' },
-        { 'Sec-Fetch-Site': 'cross-site' },
-      ]
-      for (const extra of rejectedHeaders) {
-        expect(await httpStatus(origin + '/api/events', { ...headers, ...extra })).toBe(403)
-      }
-      expect(await wsStatus(origin, { ...headers, Origin: 'https://untrusted.invalid' })).toBe(403)
-
-      const editor = page.getByRole('textbox', { name: '消息', exact: true })
-      const messages = page.getByRole('region', { name: '消息列表' })
-      await editor.fill('阶段一草稿')
-      await editor.press('Enter')
-      await expect(editor).toHaveText('阶段一草稿')
-      await expect(page.getByRole('button', { name: '发送', exact: true })).toBeDisabled()
-      await expect(messages.getByRole('listitem')).toHaveCount(0)
-
-      const second = await context.newPage()
-      const secondObserved = observe(second)
-      await second.goto(origin)
-      await ready(second, secondObserved)
-      await expect(second.getByRole('textbox', { name: '消息', exact: true })).toHaveText('')
-      await second.close()
-
-      const beforeReload = observed.snapshots.length
-      await page.reload()
-      await ready(page, observed, beforeReload)
-      await expect(editor).toHaveText('')
-      await editor.fill('联网恢复前的草稿')
-      await context.setOffline(true)
-      await expect(page.locator('[data-connection]')).toHaveAttribute('data-connection', 'disconnected')
-      await editor.fill('离线期间继续编辑的草稿')
-      await expect(editor).toBeFocused()
-      const beforeOnline = observed.snapshots.length
-      await context.setOffline(false)
-      await ready(page, observed, beforeOnline)
-      await expect(editor).toHaveText('离线期间继续编辑的草稿')
-      await expect(editor).toBeFocused()
-
-      const beforeDisconnect = observed.snapshots.length
-      const beforeClosed = observed.closed
-      const listeningAgain = waitForStart(backend.child)
-      backend.child.send({ type: 'restart-listener' })
-      await listeningAgain
-      await ready(page, observed, beforeDisconnect)
-      expect(observed.closed).toBeGreaterThan(beforeClosed)
-      await expect(editor).toHaveText('离线期间继续编辑的草稿')
-      expect(observed.snapshots.at(-1)?.subscriptionId === observed.snapshots[beforeDisconnect - 1]?.subscriptionId).toBe(false)
-
-      const beforeRestart = observed.snapshots.length
-      await stop(backend.child, 'SIGKILL')
-      await expect(page.locator('[data-connection]')).toHaveAttribute('data-connection', 'disconnected')
-      await editor.fill('后端重启期间的草稿')
-      backend = await startBackend(secretPath, port)
-      await ready(page, observed, beforeRestart)
-      await expect(editor).toHaveText('后端重启期间的草稿')
-      await expect(editor).toBeFocused()
-      expect(await httpStatus(origin + '/api/events', headers)).toBe(404)
-      expect((await context.cookies(origin)).find(value => value.name === cookie.name)?.value === cookie.value).toBe(true)
-      expect(observed.submissions).toEqual([])
-      await expect(page.getByRole('button', { name: '发送', exact: true })).toBeDisabled()
-      await expect(messages.getByRole('listitem')).toHaveCount(0)
-      await page.screenshot({ path: testInfo.outputPath(`${mode}-ready.png`), fullPage: true })
-    } finally {
-      await Promise.allSettled([context.setOffline(false), stop(vite), stop(backend?.child)])
-      await rm(temporary, { recursive: true, force: true })
-    }
-  })
-}
+    await writeFile(modelPath, '{invalid-stage2-external-file', { mode: 0o600 })
+    await expect(page.getByRole('alert')).toContainText(/配置|JSON|credential/i)
+    await expect(second.getByRole('alert')).toContainText(/配置|JSON|credential/i)
+    await settings.click()
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: '添加提供方', exact: true }).click()
+    await dialog.getByRole('button', { name: 'DeepSeek', exact: true }).click()
+    await keyInput.fill('stage2-e2e-cannot-overwrite-bad-file')
+    await dialog.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(dialog.getByRole('alert').last()).toBeVisible()
+    expect(await readFile(modelPath, 'utf8')).toBe('{invalid-stage2-external-file')
+    await page.keyboard.press('Escape')
+    await writeFile(modelPath, '{}', { mode: 0o600 })
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await expect(second.getByRole('alert')).toHaveCount(0)
+    await expect(editor).toHaveText('设置变化期间保留的草稿')
+    expect(observed.snapshots.every(frame => JSON.stringify(frame.snapshot) === JSON.stringify(emptySnapshot))).toBe(true)
+    expect(observed.submissions).toEqual([])
+    expect(otherObserved.submissions).toEqual([])
+    await page.screenshot({ path: testInfo.outputPath('node-stage2-ready.png'), fullPage: true })
+    await page.setViewportSize({ width: 390, height: 700 })
+    await settings.click()
+    await expect(dialog).toBeInViewport({ ratio: 1 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('node-settings-narrow.png'), fullPage: true })
+    await second.close()
+  } finally {
+    await Promise.allSettled([stop(backend?.child)])
+    await rm(temporary, { recursive: true, force: true })
+  }
+})

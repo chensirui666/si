@@ -44,14 +44,3 @@ test('Markdown GFM 流式尾部更新、最终引用校准与恶意内容隔离'
   await expect(component.getByRole('link', { name: '引用' })).toHaveAttribute('href', 'https://example.com/ref')
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
-
-test('五种终止保持真实原因，失败仍显示已生成正文，空块没有伪造回答', async ({ mount }) => {
-  const component = await mount(<AssistantMessage message={base} />)
-  await expect(component).toHaveText('')
-  for (const [stopReason, status] of [['stop', ''], ['length', '达到长度限制，回答可能不完整'], ['toolUse', '模型请求了工具调用，本阶段不执行工具'], ['error', '实际错误'], ['aborted', '回答已中止']] as const) {
-    await component.update(<AssistantMessage message={{ ...base, content: [{ type: 'text', text: '保留正文' }], stopReason, errorMessage: stopReason === 'error' ? '实际错误' : undefined }} />)
-    await expect(component.getByText('保留正文')).toBeVisible()
-    if (status) await expect(component.getByText(status)).toBeVisible()
-    else await expect(component.locator('.message-ending')).toHaveCount(0)
-  }
-})
