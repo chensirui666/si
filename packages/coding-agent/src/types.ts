@@ -1,3 +1,4 @@
+import type { GoalCheck, GoalRun, GoalView } from './goals.js'
 import type { AssistantMessage, JsonObject, ModelMessage, ModelUsage, ModelFailureKind, ContextEstimate, ModelSelection, ToolCall } from '@agent-learning/model'
 
 import type { ExtensionMessage } from './extensions/runtime.js'
@@ -27,6 +28,7 @@ export type ConversationMessage = {
   id: string
   clientMessageId?: string
   steering?: true
+  goalContinuation?: true
   agentSource?: AgentInputSource
   runId?: string
   toolCall?: ToolLocation
@@ -108,6 +110,7 @@ export type NestedToolCallRecord = {
 export type ConversationSnapshot = Partial<SubagentView> & {
   seq: number
   interaction?: InteractionState
+  goal?: GoalView | null
   permissionMode: PermissionMode
   plan?: PlanState | null
   messages: ConversationMessage[]
@@ -131,6 +134,7 @@ export type ConversationUpdate = {
     | { type: 'nested-tool'; record: NestedToolCallRecord }
     | { type: 'notice'; notice: ExtensionNotice }
     | { type: 'permission'; permissionMode: PermissionMode }
+    | { type: 'goal'; goal: GoalView | null; conclusion?: ConversationMessage }
     | { type: 'plan'; plan: PlanState | null }
     | { type: 'selection'; selection: ModelSelection }
     | { type: 'interaction'; interaction: InteractionState }
@@ -168,6 +172,8 @@ export type RunRecord = {
   sessionId: string
   clientMessageId: string
   scheduledRunId?: string
+  goal?: GoalRun
+  goalCheck?: GoalCheck
   modelId: string
   provider?: string
   reasoningEffort?: ModelSelection['reasoningEffort']

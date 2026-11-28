@@ -17,10 +17,11 @@ import type { CompactionRecord, ConversationMessage, NestedToolCallRecord, PlanS
 import { scheduleSchema, ScheduleStore, type ScheduledSubmission } from './schedule-store.js'
 import { readSubagent, subagentSchema, SubagentStore } from './subagent-store.js'
 import type { DelegatedItemWrite, Delegation } from './subagent-types.js'
+import type { GoalRecord, GoalRun, GoalWork } from './goals.js'
 
 export type StoredRun = Omit<RunRecord, 'restored'> & {
   text: string; finalText?: string; acceptedSeq: number; firstPermissionMode?: PermissionMode; approvedPlanId?: string
-  attachmentIds?: string[]; referenceSessionIds?: string[]; firstTitle?: string; mode?: SubmissionInput['mode']
+  attachmentIds?: string[]; referenceSessionIds?: string[]; firstTitle?: string; mode?: SubmissionInput['mode']; goal?: GoalRun
 }
 export type SessionHistory = {
   summary: SessionSummary
@@ -34,6 +35,8 @@ export type SessionHistory = {
   pending?: PendingSubmission[]
   questions?: UserQuestionBatch[]
   modelSelection?: ModelSelection
+  goal?: GoalRecord
+  goalWork?: GoalWork
 }
 export type SessionPersistence = {
   store: SessionStore
@@ -61,6 +64,8 @@ type SessionWrite = {
   defaultSelection?: ModelSelection
   scheduledSubmission?: ScheduledSubmission
   delegatedItem?: DelegatedItemWrite
+  goal?: GoalRecord
+  goalWork?: GoalWork | null
 }
 type Row = Record<string, SQLOutputValue>
 
@@ -113,6 +118,15 @@ const schema = `
     UNIQUE(session_id, id), UNIQUE(session_id, client_id)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS runs_session_seq ON runs(session_id, seq);
+  CREATE TABLE IF NOT EXISTS session_goals (
+    seq INTEGER PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), id TEXT NOT NULL,
+    data TEXT NOT NULL CHECK(json_valid(data)), UNIQUE(session_id, id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS session_goals_session_seq ON session_goals(session_id, seq);
+  CREATE TABLE IF NOT EXISTS session_goal_work (
+    session_id TEXT PRIMARY KEY, goal_id TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)),
+    FOREIGN KEY(session_id, goal_id) REFERENCES session_goals(session_id, id)
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS messages (
     seq INTEGER PRIMARY KEY, session_id TEXT NOT NULL, run_id TEXT NOT NULL,
     id TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)),
@@ -210,6 +224,44 @@ function summaryFrom(row: Row): SessionSummary {
   return { id, workspaceId, name, createdAt, ...(row.hasScheduledTask === 1 && { hasScheduledTask: true }), ...(subagent && { subagent }) }
 }
 
+function hasText(value: unknown): value is string { return typeof value === 'string' && Boolean(value.trim()) }
+
+function isCount(value: number): boolean { return Number.isSafeInteger(value) && value >= 0 }
+
+function validGoal(goal: GoalRecord, sessionId: string, id: SQLOutputValue): boolean {
+  return goal?.sessionId === sessionId && goal.id === id && hasText(goal.id) && hasText(goal.objective)
+    && isCount(goal.revision) && goal.revision > 0 && isCount(goal.turnsUsed)
+    && isCount(goal.parseFailures) && isCount(goal.requestFailures)
+    && ['active', 'paused', 'done', 'cleared'].includes(goal.status)
+    && (goal.reason === undefined || typeof goal.reason === 'string')
+    && (goal.lastVerdict === undefined || ['done', 'continue', 'blocked'].includes(goal.lastVerdict))
+    && (goal.evidence === undefined || Array.isArray(goal.evidence) && goal.evidence.every(hasText))
+}
+
+function validGoalRun(link: GoalRun, goal: GoalRecord | undefined): boolean {
+  return !!link && !!goal && link.id === goal.id && isCount(link.revision) && link.revision > 0 && link.revision <= goal.revision
+    && ['create', 'message', 'continue', 'resume', 'recover'].includes(link.source)
+    && (link.sourceRunId === undefined || hasText(link.sourceRunId))
+}
+
+function validGoalCheck(run: StoredRun): boolean {
+  const check: unknown = run.goalCheck
+  return check === undefined || run.kind === 'task' && run.status === 'completed' && !!run.goal && object(check)
+    && (check.outcome === 'continue' || check.outcome === 'done' || check.outcome === 'paused')
+    && hasText(check.reason) && Array.isArray(check.evidence) && check.evidence.length <= 20 && check.evidence.every(hasText)
+    && (check.pauseReason === undefined || check.outcome === 'paused' && hasText(check.pauseReason))
+}
+
+function validGoalWork(work: GoalWork, goal: GoalRecord | undefined, source: StoredRun | undefined): boolean {
+  return !!goal && goal.status === 'active' && work?.goalId === goal.id && work.goalRevision === goal.revision && hasText(work.id)
+    && (work.reason === undefined || typeof work.reason === 'string')
+    && ['start', 'continue', 'resume', 'recover', 'judge', 'running'].includes(work.kind)
+    && (work.sourceRunId === undefined || source?.id === work.sourceRunId && source?.goal?.id === goal.id)
+    && (work.kind !== 'judge' || source?.status === 'completed' && source.goal?.revision === goal.revision)
+    && (work.kind !== 'running' || source?.status === 'running' && source.goal?.revision === goal.revision)
+    && (work.kind !== 'recover' || source?.status === 'interrupted')
+}
+
 export class SessionStore {
   private uncertain = false
   readonly schedules: ScheduleStore
@@ -276,7 +328,7 @@ export class SessionStore {
       WHERE session_id = ? AND assistant_message_id = ? AND content_index = ? AND id = ?`).run(encoded, ...key)
   }
 
-  save(sessionId: string, { summary, name, attachments, run, runId = run?.id, messages, nestedToolCall, pending, questions, mcpToolLoads, compaction, modelSelection, defaultSelection, permissionMode, plan, planCommand, scheduledSubmission, delegatedItem }: SessionWrite) {
+  save(sessionId: string, { summary, name, attachments, run, runId = run?.id, messages, nestedToolCall, pending, questions, mcpToolLoads, compaction, modelSelection, defaultSelection, permissionMode, plan, planCommand, scheduledSubmission, delegatedItem, goal, goalWork }: SessionWrite) {
     return this.write(() => {
       if (summary) {
         this.db.prepare('INSERT INTO sessions (id, workspaceId, name, createdAt) VALUES (?, ?, ?, ?)')
@@ -294,7 +346,10 @@ export class SessionStore {
           .run(sessionId, planCommand.clientMessageId, JSON.stringify(planCommand))
       }
       if (plan === null) this.db.prepare('DELETE FROM session_plan_state WHERE session_id = ?').run(sessionId)
+      if (goal) this.saveGoal(sessionId, goal)
       if (run) {
+        if (!validGoalCheck(run)) throw new Error('Invalid goal check')
+        if (run.goal) this.checkGoalRun(sessionId, run)
         const current = this.db.prepare(`SELECT json_extract(data, '$.status') AS status FROM pending_submissions
           WHERE session_id = ? AND client_id = ? AND NOT EXISTS (SELECT 1 FROM runs WHERE session_id = ? AND id = ?)`)
           .get(sessionId, run.clientMessageId, sessionId, run.id)
@@ -359,8 +414,61 @@ export class SessionStore {
         if (modelSelection) upsert.run(sessionId, sessionId, JSON.stringify(modelSelection))
         if (defaultSelection) upsert.run('', null, JSON.stringify(defaultSelection))
       }
+      if (goal || goalWork !== undefined || run?.goal) this.saveGoalWork(sessionId, goalWork)
       return renamed === true
     })
+  }
+
+  private currentGoal(sessionId: string): GoalRecord | undefined {
+    const row = this.db.prepare('SELECT id, data FROM session_goals WHERE session_id = ? ORDER BY seq DESC LIMIT 1').get(sessionId)
+    return row && parse<GoalRecord>(row)
+  }
+
+  private saveGoal(sessionId: string, goal: GoalRecord) {
+    if (!validGoal(goal, sessionId, goal.id)) throw new Error('Invalid goal')
+    const current = this.currentGoal(sessionId)
+    if (current?.id !== goal.id) {
+      if (current?.status === 'active' || current?.status === 'paused') throw new Error('An unfinished goal already exists')
+      this.db.prepare('INSERT INTO session_goals (session_id, id, data) VALUES (?, ?, ?)').run(sessionId, goal.id, JSON.stringify(goal))
+      return
+    }
+    if (goal.revision < current.revision || goal.objective !== current.objective
+      || ((current.status === 'done' || current.status === 'cleared') && current.status !== goal.status)) throw new Error('Goal identity changed')
+    this.db.prepare('UPDATE session_goals SET data = ? WHERE session_id = ? AND id = ?').run(JSON.stringify(goal), sessionId, goal.id)
+  }
+
+  private storedRun(sessionId: string, id: string): StoredRun | undefined {
+    const row = this.db.prepare('SELECT id, data FROM runs WHERE session_id = ? AND id = ?').get(sessionId, id)
+    return row && parse<StoredRun>(row)
+  }
+
+  private checkGoalRun(sessionId: string, run: StoredRun) {
+    const link = run.goal!
+    const previous = this.storedRun(sessionId, run.id)
+    if (previous) {
+      if (previous.goal?.id !== link.id || previous.goal.revision !== link.revision || previous.goal.source !== link.source
+        || previous.goal.sourceRunId !== link.sourceRunId) throw new Error('Run goal changed')
+      return
+    }
+    const goal = this.currentGoal(sessionId)
+    if (run.kind !== 'task' || run.scheduledRunId || !validGoalRun(link, goal) || goal?.status !== 'active'
+      || goal.revision !== link.revision || (link.sourceRunId && this.storedRun(sessionId, link.sourceRunId)?.goal?.id !== goal.id)) {
+      throw new Error('Invalid run goal')
+    }
+  }
+
+  private saveGoalWork(sessionId: string, change: GoalWork | null | undefined) {
+    if (change === null) {
+      this.db.prepare('DELETE FROM session_goal_work WHERE session_id = ?').run(sessionId)
+      return
+    }
+    const row = change === undefined && this.db.prepare('SELECT data FROM session_goal_work WHERE session_id = ?').get(sessionId)
+    const work = change ?? (row ? JSON.parse(String(row.data)) as GoalWork : undefined)
+    if (!work) return
+    const source = work.sourceRunId ? this.storedRun(sessionId, work.sourceRunId) : undefined
+    if (!validGoalWork(work, this.currentGoal(sessionId), source)) throw new Error('Invalid goal work')
+    if (change) this.db.prepare(`INSERT INTO session_goal_work (session_id, goal_id, data) VALUES (?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET goal_id = excluded.goal_id, data = excluded.data`).run(sessionId, work.goalId, JSON.stringify(work))
   }
 
   private savePending(sessionId: string, pending: PendingSubmission[]) {
@@ -492,6 +600,19 @@ export class SessionStore {
     } catch (error) { throw new SessionReadError('无法读取会话列表，请重试', { cause: error }) }
   }
 
+  listGoalRecoverySessions(): string[] {
+    try {
+      if (this.uncertain) throw new Error('Commit state unknown')
+      return this.db.prepare(`SELECT w.session_id FROM session_goal_work w
+        JOIN session_goals g ON g.session_id = w.session_id AND g.id = w.goal_id
+        WHERE json_extract(g.data, '$.status') = 'active'
+          AND json_extract(g.data, '$.revision') = json_extract(w.data, '$.goalRevision')
+          AND g.seq = (SELECT MAX(seq) FROM session_goals WHERE session_id = w.session_id)
+          AND NOT EXISTS (SELECT 1 FROM subagent_sessions WHERE session_id = w.session_id)
+        ORDER BY g.seq`).all().map(row => String(row.session_id))
+    } catch (error) { throw new SessionReadError('无法读取待接续的目标会话，请重试', { cause: error }) }
+  }
+
   readSessionSummary(id: string): SessionSummary | undefined {
     try {
       if (this.uncertain) throw new Error('Commit state unknown')
@@ -593,8 +714,8 @@ export class SessionStore {
     if (!history) return
     const capturedThroughSeq = this.db.prepare('SELECT MAX(seq) AS seq FROM messages WHERE session_id = ?').get(id)?.seq
     return { summary: history.summary, capturedThroughSeq: Number(capturedThroughSeq ?? 0),
-      messages: history.messages.flatMap<ReferenceSource['messages'][number]>(({ message, extension }) => {
-        if (extension || (message.role !== 'user' && message.role !== 'assistant')) return []
+      messages: history.messages.flatMap<ReferenceSource['messages'][number]>(({ message, extension, goalContinuation }) => {
+        if (extension || goalContinuation || (message.role !== 'user' && message.role !== 'assistant')) return []
         const text = typeof message.content === 'string' ? message.content
           : message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
         return text.trim() ? [{ role: message.role, text }] : []
@@ -603,6 +724,14 @@ export class SessionStore {
   }
 
   private readHistory(summary: SessionSummary): SessionHistory {
+    const goals = this.db.prepare('SELECT id, data FROM session_goals WHERE session_id = ? ORDER BY seq').all(summary.id)
+      .map(row => {
+        const goal = parse<GoalRecord>(row)
+        if (!validGoal(goal, summary.id, row.id!)) throw new Error('Invalid stored goal')
+        return goal
+      })
+    const goal = goals.at(-1)
+    const goalsById = new Map(goals.map(goal => [goal.id, goal]))
     const runs = this.db.prepare('SELECT id, client_id, data FROM runs WHERE session_id = ? ORDER BY seq').all(summary.id)
       .map(row => {
         const run = parse<StoredRun>(row)
@@ -614,12 +743,22 @@ export class SessionStore {
           || (run.firstPermissionMode !== undefined && !isPermissionMode(run.firstPermissionMode))
           || typeof run.modelId !== 'string' || !['task', 'compaction'].includes(run.kind)
           || (run.scheduledRunId !== undefined && (run.kind !== 'task' || run.scheduledRunId !== run.clientMessageId))
-          || !['running', 'completed', 'failed', 'aborted', ...(run.scheduledRunId ? ['interrupted'] : [])].includes(run.status)
+          || (run.goal !== undefined && (run.kind !== 'task' || run.scheduledRunId || !validGoalRun(run.goal, goalsById.get(run.goal?.id))))
+          || !validGoalCheck(run)
+          || !['running', 'completed', 'failed', 'aborted', ...(run.scheduledRunId || run.goal ? ['interrupted'] : [])].includes(run.status)
           || !Number.isFinite(run.startedAt) || (run.status !== 'running' && !Number.isFinite(run.finishedAt))
           || !Number.isSafeInteger(run.acceptedSeq) || run.acceptedSeq < 1) throw new Error('Invalid run')
         return run
       })
     const byRun = new Map(runs.map(run => [run.id, run]))
+    for (const run of runs) {
+      const sourceId = run.goal?.sourceRunId
+      if (sourceId && (sourceId === run.id || byRun.get(sourceId)?.goal?.id !== run.goal?.id)) throw new Error('Invalid goal run source')
+    }
+    const workRow = this.db.prepare('SELECT goal_id, data FROM session_goal_work WHERE session_id = ?').get(summary.id)
+    const goalWork: GoalWork | undefined = workRow && JSON.parse(String(workRow.data))
+    if (workRow && (!goalWork || goalWork.goalId !== workRow.goal_id
+      || !validGoalWork(goalWork, goal, goalWork.sourceRunId ? byRun.get(goalWork.sourceRunId) : undefined))) throw new Error('Invalid stored goal work')
     const seen = new Map<string, { entry: ConversationMessage; runId: string; index: number }>()
     const resultPositions = new Map<string, number>()
     let lastId = '', currentRunId = '', remainingCalls = 0
@@ -631,6 +770,9 @@ export class SessionStore {
         if (!run || run.kind !== 'task' || !message || !Number.isFinite(message.timestamp)) throw new Error('Invalid message owner')
         if ((entry.runId !== undefined && entry.runId !== run.id) || (entry.steering !== undefined
           && (entry.steering !== true || entry.runId !== run.id || message.role !== 'user' || entry.extension !== undefined))) throw new Error('Invalid message owner')
+        if (entry.goalContinuation !== undefined && (entry.goalContinuation !== true || message.role !== 'user'
+          || entry.id !== run.id || entry.steering || entry.extension || entry.agentSource || !run.goal
+          || !['continue', 'resume', 'recover'].includes(run.goal.source))) throw new Error('Invalid goal continuation')
         if (!validAgentInputSource(entry.agentSource) || (entry.agentSource && message.role !== 'user')) throw new Error('Invalid agent input source')
         if (entry.imageOmitted !== undefined && (entry.imageOmitted !== true || message.role !== 'toolResult')) throw new Error('Invalid image marker')
         const invocation = entry.skillInvocation
@@ -687,6 +829,15 @@ export class SessionStore {
         lastId = entry.id
         return restored
       })
+    for (const run of runs) {
+      if (!run.goalCheck) continue
+      const origin = seen.get(run.id)
+      for (const id of run.goalCheck.evidence) {
+        const source = seen.get(id)
+        if (!origin || source?.entry.message.role !== 'toolResult' || byRun.get(source.runId)?.goal?.id !== run.goal?.id
+          || source.runId !== run.id && source.index > origin.index) throw new Error('Invalid goal check evidence')
+      }
+    }
     const nestedToolCalls = this.db.prepare('SELECT * FROM nested_tool_calls WHERE session_id = ? ORDER BY seq')
       .all(summary.id).map(row => {
         const record = parse<NestedToolCallRecord>(row)
@@ -774,6 +925,7 @@ export class SessionStore {
         return batch
       })
     return { summary, runs, messages, compactions, permissionMode, ...(nestedToolCalls.length && { nestedToolCalls }), ...(planCommands.length && { planCommands }),
-      ...(modelSelection && { modelSelection }), ...(plan && { plan }), ...(pending.length && { pending }), ...(questions.length && { questions }) }
+      ...(modelSelection && { modelSelection }), ...(plan && { plan }), ...(pending.length && { pending }), ...(questions.length && { questions }),
+      ...(goal && { goal }), ...(goalWork && { goalWork }) }
   }
 }

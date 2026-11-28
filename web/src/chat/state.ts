@@ -1,5 +1,5 @@
 import { isPermissionMode } from '@agent-learning/server/protocol'
-import type { ActiveContent, CompactionRecord, ConversationMessage, ConversationSnapshot, ExtensionNotice, InteractionState, NestedToolCallRecord, PlanState, RunRecord, SaveFailure, ServerFrame, SkillSource } from '@agent-learning/server/protocol'
+import type { ActiveContent, CompactionRecord, ConversationMessage, ConversationSnapshot, ExtensionNotice, GoalView, InteractionState, NestedToolCallRecord, PlanState, RunRecord, SaveFailure, ServerFrame, SkillSource } from '@agent-learning/server/protocol'
 import type { AssistantMessage, ModelFailureKind, ModelMessage, ModelSelection, ReasoningEffort } from '@agent-learning/model'
 import type { LocalSubmission } from '../types'
 import { retryReasons, terminalOnly } from './model-retry'
@@ -180,6 +180,16 @@ function planState(value: unknown): value is PlanState | null {
     && Array.isArray(value.steps) && value.steps.length > 0 && value.steps.every(step => typeof step === 'string' && !!step.trim()))
 }
 
+export function goalView(value: unknown): value is GoalView | null {
+  return value === null || record(value) && typeof value.id === 'string' && !!value.id
+    && sequence(value.revision) && typeof value.objective === 'string' && !!value.objective.trim()
+    && (value.status === 'active' || value.status === 'paused' || value.status === 'done')
+    && (value.phase === 'waiting' || value.phase === 'working' || value.phase === 'judging')
+    && sequence(value.turnsUsed)
+    && (value.reason === undefined || typeof value.reason === 'string')
+    && (value.evidence === undefined || Array.isArray(value.evidence) && value.evidence.every(id => typeof id === 'string'))
+}
+
 function conversationMessage(value: unknown): value is ConversationMessage {
   return record(value) && typeof value.id === 'string' && (value.clientMessageId === undefined || typeof value.clientMessageId === 'string') && modelMessage(value.message)
     && (value.message.role === 'toolResult' ? toolPosition(value.toolCall) : value.toolCall === undefined)
@@ -188,6 +198,7 @@ function conversationMessage(value: unknown): value is ConversationMessage {
     && (value.references === undefined || value.message.role === 'user' && Array.isArray(value.references) && value.references.every(sessionReference))
     && (value.runId === undefined || typeof value.runId === 'string')
     && (value.steering === undefined || value.steering === true && value.message.role === 'user' && typeof value.runId === 'string')
+    && (value.goalContinuation === undefined || value.goalContinuation === true && value.message.role === 'user')
     && fileOperation(value.fileOperation, value.message) && skillInvocation(value.skillInvocation, value.message)
 }
 
@@ -245,6 +256,14 @@ function runRecord(value: unknown): value is RunRecord {
     && ['running', 'completed', 'failed', 'aborted', 'interrupted'].includes(value.status as string)
     && finite(value.startedAt) && (value.finishedAt === undefined || finite(value.finishedAt))
     && (value.restored === undefined || value.restored === true)
+    && (value.goalCheck === undefined || value.kind === 'task' && value.status === 'completed' && goalCheck(value.goalCheck))
+}
+
+function goalCheck(value: unknown) {
+  return record(value) && ['continue', 'paused', 'done'].includes(value.outcome as string)
+    && typeof value.reason === 'string' && !!value.reason.trim()
+    && Array.isArray(value.evidence) && value.evidence.every(id => typeof id === 'string' && !!id.trim())
+    && (value.pauseReason === undefined || value.outcome === 'paused' && typeof value.pauseReason === 'string' && !!value.pauseReason.trim())
 }
 
 function saveFailure(value: unknown): value is SaveFailure {
@@ -285,6 +304,7 @@ function validSnapshot(value: unknown): value is ConversationSnapshot {
   return record(value) && sequence(value.seq) && isPermissionMode(value.permissionMode) && Array.isArray(value.messages) && value.messages.every(conversationMessage)
     && (value.modelSelection === undefined || modelSelection(value.modelSelection))
     && (value.plan === undefined || planState(value.plan))
+    && (value.goal === undefined || goalView(value.goal))
     && (value.interaction === undefined || interactionState(value.interaction))
     && (value.nestedToolCalls === undefined || Array.isArray(value.nestedToolCalls)
       && value.nestedToolCalls.every(item => nestedToolCall(item, value.messages as ConversationMessage[])))
@@ -361,6 +381,17 @@ export function applyFrame(state: ChatState, frame: unknown, subscriptionId: str
     if (!planState(change.plan)) return { state, resubscribe: true }
     return { state: { ...state, snapshot: {
       ...state.snapshot, ...metadata, seq: frame.update.seq, plan: change.plan, contextUsage: capacity,
+    } }, resubscribe: false }
+  }
+  if (change.type === 'goal') {
+    const { goal, conclusion } = change
+    if (!goalView(goal) || conclusion !== undefined && (!conversationMessage(conclusion) || conclusion.message.role !== 'assistant')) {
+      return { state, resubscribe: true }
+    }
+    const existing = state.snapshot.messages
+    const messages = conclusion && !existing.some(message => message.id === conclusion.id) ? [...existing, conclusion] : existing
+    return { state: { ...state, snapshot: {
+      ...state.snapshot, ...metadata, seq: frame.update.seq, goal, messages, contextUsage: capacity,
     } }, resubscribe: false }
   }
   if (change.type === 'interaction') {

@@ -25,11 +25,11 @@ import { BrowserAuth, trustedRequest } from './browser-auth.js'
 import { finishMcpOAuth, handleMcpSettings, isMcpOAuthCallback, isMcpSettingsPath, mcpClientMetadataDocuments } from './mcp.js'
 import { MemorySettings } from './memory.js'
 import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, UserMemoryView } from './protocol.js'
-import type { BashJobsView, StopBashJobResult, ClientFrame, ConversationMessage as BrowserMessage, LanguageSettings, PermissionSettings, SessionPermission, ServerFrame, StartSessionResult, StartSessionRequest, WorkspaceSkills } from './protocol.js'
+import type { BashJobsView, StopBashJobResult, GoalControlInput, ClientFrame, ConversationMessage as BrowserMessage, LanguageSettings, PermissionSettings, SessionPermission, ServerFrame, StartSessionResult, StartSessionRequest, WorkspaceSkills } from './protocol.js'
 
 type SessionTarget = {
   subscribe(signal: AbortSignal): AsyncIterable<SessionSubscriptionEvent>
-} & Partial<Pick<AgentSession, 'submit' | 'abort' | 'close' | 'initialize' | 'selectModel' | 'selectPermissionMode' | 'reviewPlan' | 'getScheduledSettings' | 'submitScheduled' | 'updateQueue' | 'replyToQuestion' | 'freezeQueue'>>
+} & Partial<Pick<AgentSession, 'submit' | 'abort' | 'close' | 'initialize' | 'selectModel' | 'selectPermissionMode' | 'reviewPlan' | 'getScheduledSettings' | 'submitScheduled' | 'updateQueue' | 'replyToQuestion' | 'freezeQueue' | 'controlGoal'>>
 
 type Notification = Exclude<ServerFrame, { subscriptionId: string }>['type']
 
@@ -71,6 +71,10 @@ function browserEvent(event: SessionSubscriptionEvent): BrowserEvent {
   if (change.type === 'task') {
     return { ...event, update: { ...event.update, change: change.message
       ? { ...change, message: browserMessage(change.message) } : change } }
+  }
+  if (change.type === 'goal') {
+    return { ...event, update: { ...event.update, change: change.conclusion
+      ? { ...change, conclusion: browserMessage(change.conclusion) } : change } }
   }
   if (change.type !== 'model') return { ...event, update: { ...event.update, change } }
   const frame = change.event
@@ -333,6 +337,8 @@ export class WebServer {
         }
       }, 2000)
       this.heartbeat.unref()
+      this.sessions.subagents?.recover()
+      this.sessions.recoverGoals()
       if (this.store) {
         this.scheduleRunner = new ScheduleRunner({
           store: this.store.schedules, now: this.options.now ?? Date.now,
@@ -343,7 +349,6 @@ export class WebServer {
         await this.scheduleRunner.start()
       }
       if (this.server !== server) throw new Error('服务启动已取消')
-      this.sessions.subagents?.recover()
       return { url, authUrl: this.auth.authenticatedUrl(url), ...(this.options.devOrigin ? { devAuthUrl: this.auth.authenticatedUrl(this.options.devOrigin + '/auth') } : {}) }
     } catch (error) {
       if (this.server === server) await this.close()
@@ -583,6 +588,23 @@ export class WebServer {
         if (!target.replyToQuestion) throw new InputError(503, '当前会话不支持回答问题')
         this.json(res, 200, await target.replyToQuestion(questionId, value.replyId, value.answers))
       } catch (error) { this.sessionError(res, error, '无法提交回答，请重试。') }
+      return
+    }
+    const goalRoute = /^\/api\/sessions\/([^/]+)\/goal\/control$/.exec(url.pathname)
+    if (goalRoute && req.method === 'POST') {
+      try {
+        const sessionId = checkedPathId(goalRoute[1]!)
+        const value = await readJson(req)
+        if (!isSettingsObject(value) || Object.keys(value).length !== 3 || !validId(value.goalId)
+          || (value.action !== 'pause' && value.action !== 'resume' && value.action !== 'clear')
+          || typeof value.expectedRevision !== 'number' || !Number.isSafeInteger(value.expectedRevision) || value.expectedRevision < 1) {
+          throw new InputError(400, '请提交有效的目标编号、版本和操作。')
+        }
+        const target = this.target(sessionId)
+        if (!target.controlGoal) throw new InputError(503, '当前会话不支持控制目标。')
+        const input: GoalControlInput = { action: value.action, goalId: value.goalId, expectedRevision: value.expectedRevision }
+        this.json(res, 200, { goal: target.controlGoal(input) })
+      } catch (error) { this.sessionError(res, error, '无法更新目标，请重试。') }
       return
     }
     const permissionSession = /^\/api\/sessions\/([^/]+)\/permission$/.exec(url.pathname)?.[1]

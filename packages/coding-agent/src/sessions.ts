@@ -224,6 +224,16 @@ export class Sessions<T extends { freezeQueue?: () => void; close?: () => Promis
     return session
   }
 
+  recoverGoals() {
+    for (const id of this.options.store?.listGoalRecoverySessions() ?? []) {
+      if (this.closing) return
+      try {
+        const session = this.getPublic(id)
+        if (session instanceof AgentSession) session.recoverGoalWork()
+      } catch (error) { console.error('未能恢复会话目标', id, error) }
+    }
+  }
+
   freezeQueues() {
     for (const { session } of this.sessions.values()) session.freezeQueue?.()
   }

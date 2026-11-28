@@ -610,6 +610,8 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .tool-detail-label { margin-top: 8px; font: var(--type-support); font-weight: 500; }
 .nested-tool-calls { margin-inline-start: 20px; }
 .tool-block pre { margin: 8px 0 0; }
+.goal-check .tool-details p { margin: 4px 0; }
+.goal-check-evidence pre { max-block-size: 16rem; }
 .message-error, .message-ending, .submission-status { margin: 8px 0 0; color: var(--secondary-text); font: var(--type-detail); }
 .message-error, .message-ending[role="alert"], .submission-status[data-state="failed"], .submission-status p { font: var(--type-support); }
 .message-error, .message-ending[role="alert"], .submission-status[data-state="failed"] { color: #b42318; }

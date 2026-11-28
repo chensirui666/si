@@ -2,10 +2,11 @@ import type { ModelDiscovery } from '@agent-learning/model'
 import { isPermissionMode } from '@agent-learning/server/protocol'
 import type { BashJobsView, StopBashJobResult, WorkspaceSkills, PermissionMode, PermissionSettings, SessionPermission, SaveModelSelectionRequest, AbortRequest, AbortResult, ClientFrame, InterfaceLanguage, McpOAuthStartView, McpServerView, SaveMcpServerRequest, SessionList, SessionSummary, StartSessionResult, StartSessionRequest, SubmitMessageAccepted, SubmitMessageRequest, SubmitMessageResult, WebSettingsView, WorkspacePick, WorkspaceView } from '@agent-learning/server/protocol'
 import type { QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult } from '@agent-learning/server/protocol'
+import type { GoalControlInput, GoalView } from '@agent-learning/server/protocol'
 import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, ProjectMemoryView, SchedulePatch, ScheduleView, UserMemoryView } from '@agent-learning/server/protocol'
 import { RequestError } from '../i18n/messages'
 import type { CopyKey } from '../i18n/en'
-import { applyFrame, messageAttachment, extensionNotice, initialState, isSkillSource, modelSelection, reasoningEffort, type ChatState, type Subscribe } from './state'
+import { applyFrame, goalView, messageAttachment, extensionNotice, initialState, isSkillSource, modelSelection, reasoningEffort, type ChatState, type Subscribe } from './state'
 
 export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChanged, onWebSettingsChanged, onSessionsChanged, onPermissionSettingsChanged, onExtensionNotice, onMcpSettingsChanged) => {
   let state: ChatState = initialState
@@ -513,6 +514,12 @@ export function updateQueuedMessage(sessionId: string, messageId: string, action
   return requestView(`/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(messageId)}`, 'queue.label',
     (value): value is QueueResult => record(value) && statuses.some(status => status === value.status),
     { ...(action.action === 'delete' ? { method: 'DELETE' } : { ...putJson(action), method: 'PATCH' }), signal: AbortSignal.timeout(10_000) })
+}
+
+export function controlGoal(sessionId: string, input: GoalControlInput) {
+  return requestView(`/api/sessions/${encodeURIComponent(sessionId)}/goal/control`, 'goal.label',
+    (value): value is { goal: GoalView | null } => record(value) && goalView(value.goal),
+    { ...putJson(input), method: 'POST', signal: AbortSignal.timeout(10_000) })
 }
 
 export function replyToQuestions(sessionId: string, batchId: string, replyId: string, answers: QuestionAnswer[]) {

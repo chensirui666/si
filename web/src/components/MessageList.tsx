@@ -11,7 +11,7 @@ import { SaveFailureNotice } from './SaveFailureNotice'
 import { QuoteSelection } from './QuoteSelection'
 
 type MessageRow =
-  | { type: 'user'; id: string; text: string; local?: LocalSubmission; pendingSteering?: true; runId?: string; clientMessageId?: string; skill?: SkillInvocationView; attachments?: ConversationMessage['attachments']; references?: ConversationMessage['references'] }
+  | { type: 'user'; id: string; text: string; local?: LocalSubmission; pendingSteering?: true; goalContinuation?: true; runId?: string; clientMessageId?: string; skill?: SkillInvocationView; attachments?: ConversationMessage['attachments']; references?: ConversationMessage['references'] }
   | { type: 'assistant'; id: string; userId: string; messages: AssistantEntry[] }
 
 export function MessageList({ messages, activeContent = [], running = null, showRetry = true, runs = [], saveFailures = [], delegationOutputs = [], nestedToolCalls, steering = [], questions = [], onOpenQuestion, onQuote }: {
@@ -32,6 +32,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
   const list = useRef<HTMLElement>(null)
   const rows: MessageRow[] = []
   const toolResults = new Map<string, Map<number, ConversationMessage>>()
+  const toolResultsById = new Map<string, ConversationMessage>()
   const nestedByAssistant = new Map<string, NestedToolCallRecord[]>()
   for (const call of nestedToolCalls ?? []) {
     const id = call.parent.assistantMessageId
@@ -63,12 +64,14 @@ export function MessageList({ messages, activeContent = [], running = null, show
       userId = item.runId ?? id
       if (item.clientMessageId) recorded.add(item.clientMessageId)
       rows.push({ type: 'user', id, runId: userId, clientMessageId: item.clientMessageId, skill: item.skillInvocation, attachments: item.attachments, references: item.references,
-        text: typeof message.content === 'string' ? message.content : message.content.filter(block => block.type === 'text').map(block => block.text).join('') })
+        goalContinuation: item.goalContinuation,
+        text: item.goalContinuation ? '' : typeof message.content === 'string' ? message.content : message.content.filter(block => block.type === 'text').map(block => block.text).join('') })
     } else if (message.role === 'assistant') {
       const previous = rows.at(-1)
       if (previous?.type === 'assistant' && previous.userId === userId) previous.messages.push({ id, message })
       else rows.push({ type: 'assistant', id, userId, messages: [{ id, message }] })
     } else if (message.role === 'toolResult' && toolCall) {
+      toolResultsById.set(id, item)
       const results = toolResults.get(toolCall.assistantMessageId) ?? new Map()
       results.set(toolCall.contentIndex, item)
       toolResults.set(toolCall.assistantMessageId, results)
@@ -94,7 +97,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
         <ol className="message-items">
           {rows.flatMap(row => row.type === 'user' && (taskRuns.has(row.id) || running?.kind === 'task' && running.runId === row.id && running.retry) && !answered.has(row.id)
             ? [row, { type: 'assistant' as const, id: `pending:${row.id}`, userId: row.id, messages: [] }]
-            : [row]).map((row, index, displayedRows) => {
+            : [row]).filter(row => row.type === 'assistant' || !row.goalContinuation).map((row, index, displayedRows) => {
             const runId = row.type === 'assistant' ? row.userId : row.runId ?? row.id
             const isLatest = row.type === 'assistant' && (lastAssistant.get(runId) === row.id || !row.messages.length)
             const isRunning = running?.kind === 'task' && isLatest && row.userId === running.runId
@@ -103,6 +106,10 @@ export function MessageList({ messages, activeContent = [], running = null, show
             const next = displayedRows[index + 1]
             const endsTurn = row.type === 'assistant' ? isLatest : !answered.has(runId) && (next?.type !== 'assistant' || next.userId !== runId)
             const activity = isLatest ? taskRuns.get(runId) : undefined
+            const goalEvidence = activity?.goalCheck?.evidence.flatMap(id => {
+              const result = toolResultsById.get(id)
+              return result ? [result] : []
+            })
             const first = row.type === 'assistant' && taskRuns.has(runId) && !shown.has(runId)
             const lateReply = row.type === 'user' && row.clientMessageId ? lateReplies.get(row.clientMessageId) : undefined
             const local = row.type === 'user' ? row.local : undefined
@@ -110,10 +117,11 @@ export function MessageList({ messages, activeContent = [], running = null, show
             const submitting = local?.mode === 'steer' && local.state === 'pending' && !local.accepted
             const steeringStatus = waiting ? t('chat.steeringWaiting') : submitting ? t('chat.steerSending') : undefined
             if (first) shown.add(runId)
-            return <li className={`message-item${row.type === 'assistant' ? ' message-item-assistant' : ''}`} key={first ? `run:${runId}` : row.type === 'user' ? row.clientMessageId ?? row.id : row.id} data-message-id={row.id} data-run-status={run?.status}>
+            const layout = row.type === 'assistant' ? ' message-item-assistant' : ''
+            return <li className={`message-item${layout}`} key={first ? `run:${runId}` : row.type === 'user' ? row.clientMessageId ?? row.id : row.id} data-message-id={row.id} data-run-status={run?.status}>
             {row.type === 'assistant'
               ? <AssistantMessage showRetry={showRetry} messages={row.messages} activeContent={activeContent} toolResults={toolResults} nestedToolCalls={row.messages.flatMap(entry => nestedByAssistant.get(entry.id) ?? [])} completedOutputs={completedOutputs} restored={run?.restored} saveFailure={failure} run={activity}
-                running={isRunning ? running : null} toolQuestions={questionsByAssistant} onOpenQuestion={onOpenQuestion} />
+                running={isRunning ? running : null} goalEvidence={goalEvidence} toolQuestions={questionsByAssistant} onOpenQuestion={onOpenQuestion} />
               : <>
                 {lateReply ? <QuestionReply batch={lateReply} />
                   : row.text && <div className="message-text">{row.clientMessageId?.startsWith('question:') ? t('question.lateReply') : row.text}<br /></div>}

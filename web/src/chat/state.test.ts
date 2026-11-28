@@ -7,6 +7,24 @@ const empty = { seq: 0, permissionMode: 'normal' as const, messages: [], running
 const ready = () => applyFrame(initialState, { type: 'snapshot', sessionId, subscriptionId: 'current', snapshot: empty }, 'current').state
 
 describe('conversation state', () => {
+  it('目标更新使用订阅序号，结束结论只追加一次，空值移除目标', () => {
+    const goal = { id: 'goal-a', revision: 1, objective: '运行测试', status: 'active', phase: 'working', turnsUsed: 0 }
+    const frame = { type: 'update', sessionId, subscriptionId: 'current' }
+    const first = applyFrame(ready(), { ...frame, update: { seq: 1, change: { type: 'goal', goal } } }, 'current')
+    expect(first).toMatchObject({ resubscribe: false, state: { snapshot: { seq: 1, goal } } })
+    const invalid = { type: 'goal', goal: { ...goal, revision: '1' } }
+    expect(applyFrame(first.state, { ...frame, update: { seq: 2, change: invalid } }, 'current').resubscribe).toBe(true)
+
+    const conclusion = { id: 'summary', message: { role: 'assistant', api: 'openai-completions', provider: 'deepseek',
+      model: 'deepseek-flash', timestamp: 1, stopReason: 'stop', content: [{ type: 'text', text: '测试通过' }] } }
+    const done = { type: 'goal', goal: { ...goal, status: 'done', phase: 'waiting', revision: 2, turnsUsed: 1 }, conclusion }
+    const second = applyFrame(first.state, { ...frame, update: { seq: 2, change: done } }, 'current')
+    const third = applyFrame(second.state, { ...frame, update: { seq: 3, change: done } }, 'current')
+    expect(third.state.snapshot?.messages).toEqual([conclusion])
+    const cleared = applyFrame(third.state, { ...frame, update: { seq: 4, change: { type: 'goal', goal: null } } }, 'current')
+    expect(cleared.state.snapshot).toMatchObject({ seq: 4, goal: null, messages: [conclusion] })
+  })
+
   it.each([
     { seq: -1, messages: [], running: null, compactions: [], contextUsage: null, activeContent: [] },
     { seq: 0.5, messages: [], running: null, compactions: [], contextUsage: null, activeContent: [] },

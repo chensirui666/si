@@ -39,3 +39,5 @@ export { McpSettingsError } from './mcp/settings.js'
 export { MemoryStore, MemoryStoreError, type ProjectMemory } from './memory-store.js'
 
 export type { InteractionState, PendingMessage, QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult, SubmissionPending, UserQuestion, UserQuestionBatch } from './collaboration.js'
+
+export type { GoalCheck, GoalControlInput, GoalView } from './goals.js'

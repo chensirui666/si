@@ -8,7 +8,7 @@ import type { ScheduledPlan, ScheduledRunView as StoredScheduledRun } from '@age
 
 export type {
   ExtensionNotice, NestedToolCallRecord, ActiveContent, CompactionRecord, ContextUsage, ModelFrame, ModelRetryState, PermissionMode, RunRecord, RunningState, SaveFailure,
-  SessionSummary, SkillSource, SubmissionAccepted, MessageAttachment, PlanState, InteractionState, PendingMessage, QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult, UserQuestion, UserQuestionBatch,
+  GoalCheck, GoalControlInput, GoalView, SessionSummary, SkillSource, SubmissionAccepted, MessageAttachment, PlanState, InteractionState, PendingMessage, QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult, UserQuestion, UserQuestionBatch,
 } from '@agent-learning/coding-agent'
 export { isPermissionMode } from '@agent-learning/coding-agent/permissions'
 export type { WorkspaceView } from '../workspaces.js'
@@ -34,8 +34,10 @@ export type ConversationMessage = Omit<StoredMessage, 'skillInvocation' | 'refer
 export type ConversationSnapshot = Omit<StoredSnapshot, 'messages'> & { messages: ConversationMessage[] }
 type Change = StoredUpdate['change']
 type Accepted = Extract<Change, { type: 'accepted' }>
+type GoalChange = Extract<Change, { type: 'goal' }>
 export type ConversationUpdate = Omit<StoredUpdate, 'change'> & {
-  change: Exclude<Change, { type: 'accepted' | 'task' }>
+  change: Exclude<Change, { type: 'accepted' | 'task' | 'goal' }>
+    | (Omit<GoalChange, 'conclusion'> & { conclusion?: ConversationMessage })
     | (Omit<Accepted, 'user' | 'steering'> & { user: ConversationMessage; steering?: ConversationMessage[] })
     | ({ type: 'task'; running: StoredSnapshot['running'] }
       & ({ message: ConversationMessage; messageIndex: number } | { message?: never; messageIndex?: never }))

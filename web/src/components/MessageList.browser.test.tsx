@@ -3,6 +3,64 @@ import type { RunRecord } from '@agent-learning/server/protocol';
 import type { ConversationMessage } from '../types';
 import { MessageList } from './MessageList';
 
+test('自动续跑保留本轮运行状态，省略内部提示消息', async ({ mount }) => {
+  const work: ConversationMessage = { id: 'goal-round', goalContinuation: true, message: {
+    role: 'user', content: '内部续跑说明', timestamp: 1,
+  } };
+  const run: RunRecord = { id: work.id, sessionId: 'session-a', clientMessageId: 'goal:round', modelId: 'deepseek-flash',
+    kind: 'task', status: 'running', startedAt: 1 };
+  const component = await mount(<MessageList messages={[work]} runs={[run]}
+    running={{ kind: 'task', runId: work.id, assistantMessageId: 'answer', phase: 'model', activeTools: [] }} />);
+  await expect(component.getByText('内部续跑说明')).toHaveCount(0);
+  await expect(component.getByText('继续执行目标', { exact: true })).toHaveCount(0);
+  await expect(component.getByRole('listitem')).toHaveCount(1);
+  await expect(component.locator('.run-status')).toContainText('正在执行');
+});
+
+test('执行过程末尾的目标检查可展开查看判定理由和所引用的工具结果', async ({ mount }) => {
+  const user: ConversationMessage = { id: 'user', message: { role: 'user', content: '/goal 验证页面', timestamp: 1 } };
+  const work: ConversationMessage = { id: 'followup', goalContinuation: true,
+    message: { role: 'user', content: '内部续跑说明', timestamp: 5 } };
+  const assistant = (id: string, command: string): ConversationMessage => ({ id, message: {
+    role: 'assistant', api: 'openai-completions', provider: 'deepseek', model: 'deepseek-flash', timestamp: 2,
+    stopReason: 'toolUse', content: [{ type: 'toolCall', id: `call-${id}`, name: 'bash', arguments: { command } }],
+  } });
+  const result = (id: string, assistantId: string, text: string, isError: boolean): ConversationMessage => ({
+    id, toolCall: { assistantMessageId: assistantId, contentIndex: 0 }, message: {
+      role: 'toolResult', toolCallId: `call-${assistantId}`, toolName: 'bash', timestamp: 3, isError,
+      content: [{ type: 'text', text }],
+    },
+  });
+  const reply: ConversationMessage = { id: 'reply', message: { role: 'assistant', api: 'openai-completions',
+    provider: 'deepseek', model: 'deepseek-flash', timestamp: 9, stopReason: 'stop',
+    content: [{ type: 'text', text: '已经检查页面。' }] } };
+  const check = { outcome: 'paused' as const, reason: '浏览器验证仍缺少依赖。', pauseReason: '已达到轮数上限。',
+    evidence: ['syntax-result', 'browser-result'] };
+  const run = { id: work.id, sessionId: 'session-a', clientMessageId: 'goal:round', modelId: 'deepseek-flash',
+    kind: 'task' as const, status: 'completed' as const, startedAt: 5, finishedAt: 9005, goalCheck: check };
+  const component = await mount(<MessageList runs={[run]} messages={[
+    user, assistant('syntax', 'npm run lint'), result('syntax-result', 'syntax', '语法检查已通过', false),
+    work, assistant('browser', 'npm run browser'), result('browser-result', 'browser', '浏览器依赖缺失', true), reply,
+  ]} />);
+  await expect(component.getByText('/goal 验证页面', { exact: true })).toBeVisible();
+  await expect(component.getByText('内部续跑说明')).toHaveCount(0);
+  await expect(component.getByText('继续执行目标', { exact: true })).toHaveCount(0);
+  await expect(component.getByText('已经检查页面。')).toBeVisible();
+  const followup = component.getByRole('listitem').filter({ hasText: '已经检查页面。' });
+  const process = followup.locator('details.process-group');
+  await expect(process).toHaveCount(1);
+  await process.locator(':scope > summary').press('Enter');
+  const checkRow = process.locator('.process-steps > details').last();
+  await expect(checkRow.locator('summary')).toContainText('检查目标');
+  await expect(checkRow.locator('summary')).toContainText('已暂停');
+  await expect(checkRow.getByText(check.reason, { exact: true })).toBeHidden();
+  await checkRow.locator('summary').press('Enter');
+  await expect(checkRow.getByText(check.reason, { exact: true })).toBeVisible();
+  await expect(checkRow.getByText(check.pauseReason, { exact: true })).toBeVisible();
+  await expect(checkRow.getByText('语法检查已通过', { exact: true })).toBeVisible();
+  await expect(checkRow.getByText('浏览器依赖缺失', { exact: true })).toBeVisible();
+});
+
 test('原文展示、长内容换行与复制', async ({ mount, page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const original = '  第一行\n\n    第二行  \n';

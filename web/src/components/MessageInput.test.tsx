@@ -251,6 +251,21 @@ it('Enter 确认压缩命令时直接提交', async () => {
   expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
 })
 
+it('新会话补全目标命令，填写目标前不会发送', async () => {
+  const onSend = vi.fn(() => true)
+  render(<MessageInput onSend={onSend} sendDisabled={false} commandsEnabled={false} goalCommandEnabled />)
+  const textbox = await paste('/go')
+  expect(screen.getByRole('option', { name: /\/goal/ })).toBeVisible()
+  await act(async () => { fireEvent.keyDown(textbox, { key: 'Enter' }) })
+  expect(textbox.textContent).toBe('/goal ')
+  expect(screen.getByRole('button', { name: '发送' })).toBeDisabled()
+  await act(async () => { fireEvent.keyDown(textbox, { key: 'Enter' }) })
+  expect(onSend).not.toHaveBeenCalled()
+  await paste('修复搜索并运行测试')
+  await act(async () => { fireEvent.keyDown(textbox, { key: 'Enter' }) })
+  expect(onSend).toHaveBeenCalledExactlyOnceWith('/goal 修复搜索并运行测试', expect.any(Function))
+})
+
 it('命令菜单遵守选字及刚结束选字的保护，Tab 和 Enter 都不补全或发送', async () => {
   const onSend = vi.fn(() => true)
   render(<MessageInput onSend={onSend} sendDisabled={false} />)

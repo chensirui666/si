@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { NoticeText } from '../i18n/messages'
-import { useRef, useState, type ReactNode } from 'react'
-import type { ActiveContent, ConversationMessage, NestedToolCallRecord, RunRecord, RunningState, SaveFailure, UserQuestionBatch } from '@agent-learning/server/protocol'
+import { useRef, useState, type ReactElement, type ReactNode } from 'react'
+import type { ActiveContent, ConversationMessage, GoalCheck, NestedToolCallRecord, RunRecord, RunningState, SaveFailure, UserQuestionBatch } from '@agent-learning/server/protocol'
 import type { AssistantMessage as Message, ToolCall } from '@agent-learning/model'
 import { MarkdownText } from './markdown/MarkdownText'
 import { CopyMarkdownButton } from './markdown/CopyMarkdownButton'
@@ -14,6 +14,7 @@ export type ToolResults = ReadonlyMap<string, ReadonlyMap<number, ConversationMe
 type ToolQuestions = ReadonlyMap<string, ReadonlyMap<string, UserQuestionBatch>>
 
 type ToolState = 'preparing' | 'running' | 'ok' | 'error' | 'stopped' | 'denied' | 'unknown'
+type ProcessSection = { key: string; run?: RunRecord; steps: ReactNode[] }
 
 const nestedStates: Record<NestedToolCallRecord['status'], ToolState> = {
   running: 'running', succeeded: 'ok', failed: 'error', 'not-executed': 'denied', stopped: 'stopped', unknown: 'unknown',
@@ -94,13 +95,40 @@ function ToolBlock({ block, argumentsText, running, executing, result, completed
   </details>
 }
 
-export function AssistantMessage({ messages, activeContent = [], running = null, run, showRetry = true, toolResults, nestedToolCalls = [], completedOutputs, toolQuestions, onOpenQuestion, restored, saveFailure }: {
+function GoalCheckRow({ check, evidence }: { check: GoalCheck; evidence: readonly ConversationMessage[] }) {
+  const { t } = useTranslation()
+  return <details className="tool-block goal-check">
+    <summary>
+      <span className="process-preview">{t('goal.check')}</span>
+      <span className="tool-status" data-result={check.outcome === 'done' ? 'success' : undefined}>{t(`goal.check.${check.outcome}`)}</span>
+    </summary>
+    <div className="tool-details">
+      <p>{check.reason}</p>
+      {check.pauseReason && <p>{check.pauseReason}</p>}
+      {evidence.length > 0 && <div className="tool-detail-label">{t('goal.check.evidence')}</div>}
+      {evidence.map(({ id, message }) => {
+        if (message.role !== 'toolResult') return null
+        const title = Object.hasOwn(toolTargets, message.toolName) ? t(`tool.${message.toolName}`) : message.toolName
+        const output = message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
+        return <div key={id} className="goal-check-evidence">
+          <div className="tool-detail-label">
+            {title} · {t(message.isError ? 'tool.status.error' : 'tool.status.ok')}
+          </div>
+          {output ? <pre>{output}</pre> : <p>{t('goal.check.noText')}</p>}
+        </div>
+      })}
+    </div>
+  </details>
+}
+
+export function AssistantMessage({ messages, activeContent = [], running = null, run, showRetry = true, toolResults, goalEvidence = [], nestedToolCalls = [], completedOutputs, toolQuestions, onOpenQuestion, restored, saveFailure }: {
   messages: readonly AssistantEntry[]
   activeContent?: readonly ActiveContent[]
   running?: Extract<RunningState, { kind: 'task' }> | null
   run?: RunRecord
   showRetry?: boolean
   toolResults?: ToolResults
+  goalEvidence?: readonly ConversationMessage[]
   nestedToolCalls?: readonly NestedToolCallRecord[]
   completedOutputs?: ReadonlyMap<string, ReadonlyMap<number, string>>
   toolQuestions?: ToolQuestions
@@ -111,10 +139,11 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
   const { t } = useTranslation()
   const response = useRef<HTMLDivElement>(null)
   const terminal = [...messages].reverse().find(entry => entry.message.stopReason === 'aborted' || entry.message.stopReason === 'error')?.message
-  const rows: ReactNode[] = []
+  const rows: (ReactElement | ProcessSection)[] = []
   const reply: string[] = []
   let process: ReactNode[] = []
   let processKey = ''
+  let lastProcess: ProcessSection | undefined
   const retry = showRetry ? running?.retry : undefined
   const last = messages.at(-1)?.message
   const detailMessage = last && (last.stopReason === 'length' || last.stopReason === 'aborted'
@@ -123,7 +152,8 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
   let activityRun = separateSummary ? undefined : run
   function flushProcess() {
     if (!process.length) return
-    rows.push(<ProcessGroup key={processKey} running={running !== null} run={activityRun}>{process}</ProcessGroup>)
+    lastProcess = { key: processKey, run: activityRun, steps: process }
+    rows.push(lastProcess)
     activityRun = undefined
     process = []
   }
@@ -192,12 +222,23 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
     }
   }
   flushProcess()
+  if (run?.goalCheck) {
+    const key = `goal-check:${run.id}`
+    const check = <GoalCheckRow key={key} check={run.goalCheck} evidence={goalEvidence} />
+    if (lastProcess) lastProcess.steps.push(check)
+    else {
+      processKey = key
+      process.push(check)
+      flushProcess()
+    }
+  }
   const summaryRun = separateSummary ? run : activityRun
   const markdown = reply.join('\n\n')
   return <div className="assistant-message" ref={response}>
     {summaryRun && <p className="run-status-line"><RunStatus run={summaryRun} /></p>}
     <ModelRequestDetail retry={retry} ending={detailMessage} />
-    {rows}
+    {rows.map(row => 'steps' in row
+      ? <ProcessGroup key={row.key} running={running !== null} run={row.run}>{row.steps}</ProcessGroup> : row)}
     {!running && markdown.trim() && <div className="response-actions">
       <CopyMarkdownButton label={t('markdown.copyResponse')} markdown={markdown}
         getElements={() => response.current?.querySelectorAll(':scope > [data-response-text]') ?? []} />

@@ -76,3 +76,21 @@
 }
 
 .message-input[hidden], .message-input button[hidden] { display: none; }
+
+.goal-bar {
+  min-width: 0;
+  padding: 3px 8px 3px 12px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  color: var(--secondary-text);
+  font: var(--type-support);
+}
+.goal-bar-line { display: flex; align-items: center; gap: 8px; min-height: 34px; }
+.goal-bar-line > :is(svg, .goal-bar-actions) { flex: none; }
+.goal-bar-objective { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.goal-bar-actions { display: flex; gap: 2px; }
+.goal-bar :is(.goal-bar-reason, .configuration-error) { margin: 0; padding: 0 6px 5px 24px; overflow-wrap: anywhere; }
+
+@media (max-width: 600px), (pointer: coarse) {
+  .goal-bar-actions > button { width: 44px; height: 44px; }
+}

@@ -9,6 +9,7 @@ import { MessageInput } from '../components/MessageInput'
 import { ChatFileDrop } from '../components/ChatFileDrop'
 import { DraftAttachments } from '../components/MessageAttachments'
 import { PlanReview } from '../components/PlanReview'
+import { GoalBar } from '../components/GoalBar'
 import { useAttachmentDrafts } from '../chat/attachment-drafts'
 import { PermissionPicker } from '../components/PermissionPicker'
 import { ModelPicker } from '../components/ModelPicker'
@@ -251,6 +252,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
   const openedQuestion = questionBatches.find(batch => selectedQuestion?.sessionId === sessionId && selectedQuestion.batchId === batch.id)
     ?? questionBatches.find(batch => batch.status === 'waiting' && (hiddenQuestion?.sessionId !== sessionId || hiddenQuestion.batchId !== batch.id))
   const plan = state.snapshot?.plan
+  const goal = state.snapshot?.goal
   const planId = plan?.state === 'review' ? plan.assistantMessageId : null
   const referenceWorkspace = isNew ? draftWorkspace?.id : workspace?.id
   const referenceSessions = sessions?.filter(item => item.id !== sessionId).sort((a, b) =>
@@ -1308,6 +1310,8 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
                 setSelectedQuestion(current => current?.sessionId === sessionId && current.batchId === batch.id ? undefined : current)
               }}
               onSync={() => syncConversation(sessionId)} />)}
+          {sessionId && goal && <GoalBar key={`${sessionId}:${goal.id}`} goal={goal} sessionId={sessionId}
+            disabled={state.connection !== 'ready'} onSync={() => syncConversation(sessionId)} />}
           <MessageInput key={draftId} editorRef={editor} draft={draft} onDraftChange={saveCurrentDraft} hidden={!!openedQuestion}
             attachments={<DraftAttachments items={attachments} remove={id => {
               removeAttachments(draftId, item => item.key === id)
@@ -1343,6 +1347,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
                 onSelect={mode => { if (sessionId) void changeSessionPermission(sessionId, mode); else changeDraftPermission(mode) }} />}
             footerControl={modelSelect}
             skillWorkspaceId={quote ? undefined : (isNew ? draftWorkspace?.id : workspace?.id)}
+            goalCommandEnabled={!quote && !target && goal?.phase !== 'judging'}
             commandsEnabled={!isNew && !quote && !target} onPlan={target ? undefined : text => { void activatePlan(text) }}
             onSend={text => send(text)} onSteer={state.snapshot?.running?.kind === 'task' ? text => send(text, false, 'steer') : undefined}
             activeRunId={target} sendDisabled={isNew ? !canStart() : !canSubmit(true)}

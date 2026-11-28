@@ -1,0 +1,142 @@
+{
+  "status": "passed",
+  "durationMs": 73173,
+  "revision": "602ab0f-dirty",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "goal": {
+    "status": "done",
+    "turnsUsed": 4,
+    "citesPassingTest": true
+  },
+  "runs": [
+    {
+      "id": "844471fe-c284-4870-9906-a428878fba4c",
+      "source": "create",
+      "status": "completed"
+    },
+    {
+      "id": "a267078c-3923-4e36-9f25-e5989138ad80",
+      "source": "continue",
+      "sourceRunId": "844471fe-c284-4870-9906-a428878fba4c",
+      "status": "completed"
+    },
+    {
+      "id": "695db2f0-6e39-4906-b05f-33f517c8be13",
+      "source": "continue",
+      "sourceRunId": "a267078c-3923-4e36-9f25-e5989138ad80",
+      "status": "completed"
+    },
+    {
+      "id": "7ac29344-fdba-44ae-b668-f3895512d90e",
+      "source": "continue",
+      "sourceRunId": "695db2f0-6e39-4906-b05f-33f517c8be13",
+      "status": "completed"
+    }
+  ],
+  "judgments": [
+    {
+      "model": "deepseek-flash",
+      "containsFailure": true,
+      "status": 200
+    },
+    {
+      "model": "deepseek-flash",
+      "containsFailure": true,
+      "status": 200
+    },
+    {
+      "model": "deepseek-flash",
+      "containsFailure": false,
+      "status": 200
+    },
+    {
+      "model": "deepseek-flash",
+      "containsFailure": true,
+      "status": 200
+    }
+  ],
+  "firstRoundKeptImplementation": true,
+  "toolTests": [
+    {
+      "id": "6f09bb26-64bd-480a-9521-ec639649abfc",
+      "runId": "844471fe-c284-4870-9906-a428878fba4c",
+      "command": "npm test",
+      "failed": true,
+      "tests": 3,
+      "pass": 2,
+      "fail": 1,
+      "exit": 1,
+      "assertion": true
+    },
+    {
+      "id": "7eae53de-5eed-4dad-8d7e-e786ff991399",
+      "runId": "a267078c-3923-4e36-9f25-e5989138ad80",
+      "command": "npm test",
+      "failed": false,
+      "tests": 6,
+      "pass": 6,
+      "fail": 0,
+      "exit": 0,
+      "assertion": false
+    },
+    {
+      "id": "e6a8a2b0-77e6-44af-ab35-b739abb615e6",
+      "runId": "695db2f0-6e39-4906-b05f-33f517c8be13",
+      "command": "npm test",
+      "failed": true,
+      "tests": 6,
+      "pass": 3,
+      "fail": 3,
+      "exit": 1,
+      "assertion": true
+    },
+    {
+      "id": "2ad48259-d369-40bc-8f28-f9d17e4baef5",
+      "runId": "695db2f0-6e39-4906-b05f-33f517c8be13",
+      "command": "npm test",
+      "failed": false,
+      "tests": 6,
+      "pass": 6,
+      "fail": 0,
+      "exit": 0,
+      "assertion": false
+    },
+    {
+      "id": "de8cae2a-6730-45f9-898d-221565d45339",
+      "runId": "7ac29344-fdba-44ae-b668-f3895512d90e",
+      "command": "npm test",
+      "failed": true,
+      "tests": 6,
+      "pass": 3,
+      "fail": 3,
+      "exit": 1,
+      "assertion": true
+    },
+    {
+      "id": "c03d67e2-aa07-41e3-a0d6-97001ae80235",
+      "runId": "7ac29344-fdba-44ae-b668-f3895512d90e",
+      "command": "npm test",
+      "failed": false,
+      "tests": 6,
+      "pass": 6,
+      "fail": 0,
+      "exit": 0,
+      "assertion": false
+    }
+  ],
+  "independentTests": {
+    "tests": 6,
+    "pass": 6,
+    "fail": 0
+  },
+  "chromium": [
+    "原版复现",
+    "乱序响应",
+    "清空后迟到响应",
+    "当前错误后恢复",
+    "迟到错误",
+    "普通搜索",
+    "无结果"
+  ]
+}

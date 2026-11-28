@@ -1,3 +1,4 @@
+import { applyGoalVerdict, goalArgument, goalCheck, goalView, judgeGoal, type GoalControlInput, type GoalRecord, type GoalRun, type GoalWork } from './goals.js'
 import { Check } from 'typebox/value'
 import { CODEMODE_TOOL, createCodeModeTool } from './codemode.js'
 import { summarizeNestedTool } from './nested-tool-record.js'
@@ -84,6 +85,10 @@ export class AgentSession {
   private readonly pending = new Map<string, PendingSubmission>()
   private readonly questions = new Map<string, UserQuestionBatch>()
   private readonly questionWaiters = new Map<string, QuestionWaiter>()
+  private goal?: GoalRecord
+  private goalWork?: GoalWork
+  private goalJudging?: { controller: AbortController; task: Promise<void> }
+  private goalJudgeSaveFailure?: string
   private queueFrozen = false
   private groupStopping = false
   private roleCatalog: readonly SubagentRoleSummary[] = []
@@ -155,6 +160,9 @@ export class AgentSession {
     const history = options.persistence?.history
     this.state.permissionMode = history?.permissionMode ?? options.permissionMode ?? 'normal'
     if (history) {
+      this.goal = history.goal
+      this.goalWork = history.goalWork
+      if (this.goal) this.state.goal = goalView(this.goal, this.goalWork?.kind === 'running' ? undefined : this.goalWork)
       const last = history.runs.at(-1)
       if (history.plan) this.state.plan = history.plan
       this.state.modelSelection = history.modelSelection ?? (last && runSelection(last))
@@ -402,7 +410,7 @@ export class AgentSession {
       throw new SessionSubmitError('invalid', '此方案已不是当前待审方案，请重新同步会话。')
     }
     if (action === 'discuss') {
-      if (this.submitting || this.state.running) throw new SessionSubmitError('busy', '正在接收或生成，请等待本次回答结束')
+      if (this.submitting || this.goalJudging || this.state.running) throw new SessionSubmitError('busy', '正在接收或生成，请等待本次回答结束')
       const planning = { state: 'planning' } as const
       this.changePlan(planning)
       return { plan: planning }
@@ -418,7 +426,7 @@ export class AgentSession {
   async submit(input: SubmissionInput): Promise<SubmissionResult | SubmissionPending> {
     if (this.closed || this.queueFrozen) throw new SessionSubmitError('closed', '服务正在关闭')
     if (this.groupStopping) throw new SessionSubmitError('busy', '会话正在停止')
-    if (typeof input?.clientMessageId === 'string' && (input.clientMessageId.startsWith('plan:') || input.clientMessageId.startsWith('question:') || input.clientMessageId.startsWith('agent:'))) {
+    if (typeof input?.clientMessageId === 'string' && (input.clientMessageId.startsWith('plan:') || input.clientMessageId.startsWith('question:') || input.clientMessageId.startsWith('agent:') || input.clientMessageId.startsWith('goal:'))) {
       throw new SessionSubmitError('invalid', '提交编号无效')
     }
     return this.submitUserInput(input)
@@ -431,7 +439,7 @@ export class AgentSession {
       this.checkReplay(previous.input, input, runSelection(input))
       return Promise.resolve(this.pendingReceipt(previous))
     }
-    const command = typeof input?.text === 'string' && (planCommandArgument(input.text) !== undefined || input.text.trim() === '/compact')
+    const command = typeof input?.text === 'string' && (planCommandArgument(input.text) !== undefined || input.text.trim() === '/compact' || goalArgument(input.text) !== undefined)
     if (input?.mode === 'steer' && command) throw new SessionSubmitError('invalid', '控制命令不能作为插话发送')
     if (!this.options.persistence || this.options.persistence.first && !this.storedRuns.size || command
       || this.submitting && this.submitting.input.clientMessageId === id) return this.submitMessage(input)
@@ -439,14 +447,14 @@ export class AgentSession {
     if (duplicate) return Promise.resolve(duplicate)
     const running = this.state.running
     const queued = this.queued().length > 0
-    if (!question && !this.submitting && !running && !queued && this.state.plan?.state !== 'review') {
+    if (!question && !this.submitting && !this.goalJudging && !running && !queued && this.state.plan?.state !== 'review') {
       return this.submitMessage(input)
     }
     const canSteer = this.canSteer()
     const steer = input.mode === 'steer' && (canSteer || !running && queued || question && this.state.plan?.state === 'review')
     const item = this.enqueue(input, steer ? 'steering' : 'queued', question)
     if (!steer && input.mode === 'steer' && this.controller?.signal.aborted) this.resumeAfterAbort = true
-    if (!running && !this.submitting) void this.drainQueue(true)
+    if (!running && !this.submitting && !this.goalJudging) void this.drainQueue(true)
     return Promise.resolve(this.pendingReceipt(item))
   }
 
@@ -548,11 +556,183 @@ export class AgentSession {
     return { status: updated.status }
   }
 
+  controlGoal(input: GoalControlInput) {
+    if (this.closed || this.queueFrozen) throw new SessionSubmitError('closed', '服务正在关闭')
+    const goal = this.goal
+    if (!goal || input.goalId !== goal.id || input.expectedRevision !== goal.revision
+      || !['active', 'paused'].includes(goal.status)
+      || (input.action === 'resume' ? goal.status !== 'paused' : input.action === 'pause' && goal.status !== 'active')) {
+      throw new SessionSubmitError('busy', '目标状态已更新，请同步后再操作。')
+    }
+    const status = { pause: 'paused', resume: 'active', clear: 'cleared' } as const
+    const updated: GoalRecord = { ...goal, status: status[input.action], revision: goal.revision + 1,
+      ...(input.action === 'pause' && { reason: '用户已暂停。' }),
+      ...(input.action === 'resume' && { turnsUsed: 0, parseFailures: 0, requestFailures: 0, reason: undefined }) }
+    const work: GoalWork | undefined = input.action === 'resume' ? {
+      id: randomUUID(), goalId: goal.id, goalRevision: updated.revision, kind: 'resume',
+    } : undefined
+    this.save({ goal: updated, goalWork: work ?? null })
+    this.goal = updated
+    this.goalWork = work
+    this.cancelGoalJudge()
+    this.publishGoal()
+    void this.drainQueue()
+    return this.state.goal ?? null
+  }
+
+  recoverGoalWork() {
+    const work = this.goalWork
+    if (this.closed || this.queueFrozen || !work || !this.matchesGoalWork(work)) return
+    if (work.kind === 'running') {
+      if (this.state.running?.runId === work.sourceRunId) return
+      const run = this.goalRun(work.sourceRunId)
+      if (!run || run.status !== 'running') return
+      const recovered = this.goalRecovery(work, run)
+      const interrupted = this.endedRun(run, 'interrupted')
+      this.save({ run: interrupted, goalWork: recovered })
+      this.goalWork = recovered
+    }
+    this.publishGoal()
+    void this.drainQueue()
+  }
+
+  private goalRecovery(work: GoalWork, run: StoredRun): GoalWork {
+    return { id: randomUUID(), goalId: work.goalId, goalRevision: work.goalRevision,
+      kind: 'recover', sourceRunId: run.id }
+  }
+
+  private matchesGoalWork(work: GoalWork): boolean {
+    return this.goal?.status === 'active' && this.goal.id === work.goalId && this.goal.revision === work.goalRevision
+      && this.goalWork?.id === work.id
+  }
+
+  private goalRun(id?: string) {
+    return [...this.storedRuns.values()].find(run => run.id === id)
+  }
+
+  private cancelGoalJudge() {
+    const judge = this.goalJudging
+    this.goalJudging = undefined
+    judge?.controller.abort()
+  }
+
+  private publishGoal(conclusion?: ConversationMessage, run?: RunRecord) {
+    const work = this.goalWork
+    const unavailable = work?.id === this.goalJudgeSaveFailure
+      || work?.kind === 'running' && work.sourceRunId !== this.state.running?.runId
+    this.state.goal = goalView(this.goal, unavailable ? undefined : work)
+    this.publish({ type: 'goal', goal: this.state.goal, ...(conclusion && { conclusion }) }, run)
+  }
+
+  private async startGoalWork() {
+    const work = this.goalWork
+    if (!work || work.kind === 'running' || work.kind === 'judge' || !this.matchesGoalWork(work)) return
+    const selection = this.state.modelSelection
+    if (!selection) return
+    const recovery = '服务之前中断。先核对磁盘、运行记录和此前工具的实际结果。已有调用但结果未知时先核对状态，避免重复写入或产生重复外部操作。关键结果无法确认时请使用提问工具等待用户。'
+    const text = work.kind === 'recover' ? recovery : work.reason
+      ? '根据已保存的本轮判断继续目标：' + work.reason
+      : '根据现有会话和工作区状态继续目标，先核对已有进展。'
+    this.startingPendingId = work.id
+    try {
+      await this.submitMessage({ ...selection, clientMessageId: 'goal:' + work.id, text },
+        undefined, false, undefined, undefined, undefined, work)
+    } catch (error) {
+      if (!this.closed && !this.queueFrozen && this.matchesGoalWork(work) && !this.queued().length) {
+        const reason = error instanceof Error ? error.message : '未能启动目标工作。'
+        const goal = { ...this.goal!, reason }
+        try {
+          this.save({ goal, goalWork: null })
+          this.goal = goal
+          this.goalWork = undefined
+          this.publishGoal()
+        } catch (saveError) { console.error('未能保存目标接续状态', saveError) }
+      }
+    } finally {
+      this.startingPendingId = undefined
+    }
+    if (!this.matchesGoalWork(work) || this.queued().length) void this.drainQueue()
+  }
+
+  private evaluateGoalWork(work: GoalWork) {
+    if (this.goalJudging || !this.matchesGoalWork(work)) return
+    const goal = this.goal!
+    const run = this.goalRun(work.sourceRunId)
+    if (!run || run.status !== 'completed') return
+    const controller = new AbortController()
+    const task = Promise.resolve().then(async () => {
+      if (controller.signal.aborted) return
+      const model = this.submissionModel(runSelection(run))
+      const runs = new Map([...this.storedRuns.values()].map(item => [item.id, item]))
+      const history: ConversationMessage[] = []
+      let owner: StoredRun | undefined
+      let summary = ''
+      for (const entry of this.historyMessages()) {
+        if (entry.message.role === 'user' && runs.has(entry.id)) owner = runs.get(entry.id)
+        if (owner?.goal?.id === goal.id) history.push(entry)
+        if (owner?.id === run.id && entry.message.role === 'assistant' && ['stop', 'length'].includes(entry.message.stopReason)) {
+          summary = assistantOutcome(entry).output ?? summary
+        }
+      }
+      const verdict = await judgeGoal(this.options.stream ?? stream, model, goal, summary, history, controller.signal)
+      if (controller.signal.aborted || this.closed || this.queueFrozen || !this.matchesGoalWork(work)) return
+      const current = applyGoalVerdict(this.goal!, verdict)
+      const next: GoalWork | undefined = current.status === 'active' ? {
+        id: randomUUID(), goalId: current.id, goalRevision: current.revision, kind: 'continue',
+        sourceRunId: run.id, reason: current.reason,
+      } : undefined
+      let conclusion: ConversationMessage | undefined
+      if (current.status === 'done') {
+        const evidence = history.filter(entry => current.evidence?.includes(entry.id)).map(entry => {
+          const message = entry.message
+          if (message.role !== 'toolResult') return ''
+          const output = message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join(' ').trim()
+          return '- ' + message.toolName + (output ? ' · ' + output.slice(0, 240) : '') + '（' + entry.id + '）'
+        }).filter(Boolean)
+        const text = '目标已完成。' + (current.reason ? '\n\n' + current.reason : '')
+          + (evidence.length ? '\n\n验证记录\n\n' + evidence.join('\n') : '')
+        conclusion = { id: randomUUID(), runId: run.id, message: {
+          role: 'assistant', api: model.api, provider: model.provider, model: model.id,
+          content: [{ type: 'text', text }], stopReason: 'stop', timestamp: Date.now(),
+        } }
+      }
+      const checkedRun = { ...run, goalCheck: goalCheck(current, verdict) }
+      this.save({ run: checkedRun, goal: current, goalWork: next ?? null, ...(conclusion && { messages: [conclusion] }) })
+      this.goal = current
+      this.goalWork = next
+      if (conclusion) this.state.messages.push(conclusion)
+      this.publishGoal(conclusion, this.publicRun(checkedRun))
+    }).catch(error => {
+      if (!this.matchesGoalWork(work) || controller.signal.aborted) return
+      this.goalJudgeSaveFailure = work.id
+      this.publishGoal()
+      this.publishNotice({ level: 'error', message: '目标判定未能保存，请同步会话后再继续。' })
+      console.error('未能保存目标判定', error)
+    }).finally(() => {
+      if (this.goalJudging?.controller !== controller) return
+      this.goalJudging = undefined
+      void this.drainQueue()
+    })
+    this.goalJudging = { controller, task }
+  }
+
   private async drainQueue(resume = false) {
-    if (this.closed || this.queueFrozen || this.groupStopping || this.startingPendingId || this.submitting || this.state.running || this.state.plan?.state === 'review'
-      || this.queuePaused && !resume) return
+    if (this.closed || this.queueFrozen || this.groupStopping || this.startingPendingId || this.submitting || this.goalJudging
+      || this.state.running || this.state.plan?.state === 'review') return
     const item = this.queued()[0]
-    if (!item) return
+    if (this.queuePaused && (!resume || !item)) return
+    if (this.goalWork?.kind === 'judge' && this.goalWork.id !== this.goalJudgeSaveFailure) {
+      if (this.queuePaused) {
+        this.queuePaused = null
+        this.publishInteraction()
+      }
+      this.evaluateGoalWork(this.goalWork)
+      return
+    }
+    if (!item) {
+      await this.startGoalWork()
+      return
+    }
     this.startingPendingId = item.input.clientMessageId
     if (this.queuePaused) {
       this.queuePaused = null
@@ -669,7 +849,7 @@ export class AgentSession {
     return this.submitMessage(input, undefined, true, signal)
   }
 
-  private async submitMessage(input: SubmissionInput, approvedPlanId?: string, scheduled = false, admissionSignal?: AbortSignal, queued?: PendingSubmission, delegated?: DelegatedInput): Promise<SubmissionResult> {
+  private async submitMessage(input: SubmissionInput, approvedPlanId?: string, scheduled = false, admissionSignal?: AbortSignal, queued?: PendingSubmission, delegated?: DelegatedInput, goalWork?: GoalWork): Promise<SubmissionResult> {
     if (this.closed) throw new SessionSubmitError('closed', '服务正在关闭')
     if (this.groupStopping) throw new SessionSubmitError('busy', '会话正在停止')
     if (typeof input?.modelId !== 'string' || !input.provider && input.modelId !== 'deepseek-flash'
@@ -677,7 +857,8 @@ export class AgentSession {
       || typeof input.clientMessageId !== 'string' || !input.clientMessageId.trim() || input.clientMessageId.length > 128) {
       throw new SessionSubmitError('invalid', '请提交有效原文、支持的模型和临时编号')
     }
-    const internal = Boolean(delegated || queued?.agentSource)
+    const internal = Boolean(delegated || queued?.agentSource || goalWork)
+    const objective = !scheduled && !internal ? goalArgument(input.text) : undefined
     const planArgument = scheduled || internal ? undefined : planCommandArgument(input.text)
     const manualCompaction = !scheduled && !internal && input.text.trim() === '/compact'
     const planControl = planArgument === '' || planArgument === 'off'
@@ -715,7 +896,18 @@ export class AgentSession {
       const accepted = this.replay(input, selection, scheduled)
       if (accepted) return accepted
     }
-    if (this.submitting || this.state.running) throw new SessionSubmitError('busy', '正在接收或生成，请等待本次回答结束')
+    if (objective !== undefined) {
+      if (!objective || !this.options.persistence || this.options.persistence.summary.subagent) {
+        throw new SessionSubmitError('invalid', '请在公开会话用 /goal 填写目标和完成条件。')
+      }
+      if (this.goal?.status === 'active' || this.goal?.status === 'paused') {
+        throw new SessionSubmitError('busy', '请先完成或删除当前目标。')
+      }
+      if (this.queued().length || this.pendingSteering().length || this.state.plan) {
+        throw new SessionSubmitError('busy', '请先处理当前计划或待发消息。')
+      }
+    }
+    if (this.submitting || this.goalJudging || this.state.running) throw new SessionSubmitError('busy', '正在接收或生成，请等待本次回答结束')
     if (this.state.plan?.state === 'review' && !approvedPlanId && !manualCompaction) {
       throw new SessionSubmitError('busy', '请先确认当前方案，或选择去聊天里说。')
     }
@@ -727,7 +919,7 @@ export class AgentSession {
       this.initializing?.abort()
     }
     admissionSignal?.addEventListener('abort', stopPreparing, { once: true })
-    const promise = this.accept(input, selection, model, controller, { approvedPlanId, planArgument, scheduled, manualCompaction, queued, delegated })
+    const promise = this.accept(input, selection, model, controller, { approvedPlanId, planArgument, scheduled, manualCompaction, queued, delegated, objective, goalWork })
     this.submitting = { input, scheduled, settled: promise }
     try {
       return await promise
@@ -740,8 +932,8 @@ export class AgentSession {
   }
 
   private async accept(input: SubmissionInput, selection: ModelSelection, model: ModelInfo, controller: AbortController,
-    { approvedPlanId, planArgument, scheduled, manualCompaction: manual, queued, delegated }:
-      { approvedPlanId?: string; planArgument?: string; scheduled: boolean; manualCompaction: boolean; queued?: PendingSubmission; delegated?: DelegatedInput },
+    { approvedPlanId, planArgument, scheduled, manualCompaction: manual, queued, delegated, objective, goalWork }:
+      { approvedPlanId?: string; planArgument?: string; scheduled: boolean; manualCompaction: boolean; queued?: PendingSubmission; delegated?: DelegatedInput; objective?: string; goalWork?: GoalWork },
   ): Promise<SubmissionResult> {
     const { signal } = controller
     const agentSource = delegated?.source ?? queued?.agentSource
@@ -760,7 +952,7 @@ export class AgentSession {
     this.checkPreparing(signal)
     const submittedText = planArgument ?? input.text
     let text = submittedText
-    if (!manual && !scheduled && !approvedPlanId && !agentSource && this.runtime?.has('input')) {
+    if (!manual && !scheduled && !approvedPlanId && !agentSource && objective === undefined && !goalWork && this.runtime?.has('input')) {
       const notices: ExtensionNotice[] = []
       const result = await this.runtime.input(text, this.extensionContext(cwd, model, signal, notices))
       this.checkPreparing(signal)
@@ -776,7 +968,7 @@ export class AgentSession {
     const namedSkill = agentSource ? undefined : skillCommand.exec(text)?.[1]
     const selectedSkill = namedSkill ? skills.find(skill => skill.name === namedSkill) : undefined
     const skillInvocation = selectedSkill ? await loadSkill(selectedSkill) : undefined
-    const userId = randomUUID()
+    const userId = goalWork?.id ?? randomUUID()
     const tools = (this.options.tools?.(cwd) ?? []).filter(tool => tool.name !== ASK_USER_QUESTION_TOOL_NAME && tool.name !== CODEMODE_TOOL)
     const storage = this.options.persistence
     const subagents = storage && this.options.subagents?.()
@@ -834,6 +1026,7 @@ export class AgentSession {
     const user: ConversationMessage = {
       id: userId, clientMessageId: input.clientMessageId,
       ...(agentSource && { agentSource }),
+      ...(goalWork && { goalContinuation: true as const }),
       message: { role: 'user', content: text, timestamp: Date.now() },
       ...(skillInvocation && { skillInvocation }),
       ...(prepared.attachments.length && { attachments: prepared.attachments }),
@@ -846,6 +1039,7 @@ export class AgentSession {
     const title = first && !storage?.summary.subagent ? temporarySessionTitle(submittedText.trim() ? submittedText : prepared.attachments[0]?.name ?? '') : ''
     const planChange = approvedPlanId ? null : planArgument !== undefined && !this.state.plan ? { state: 'planning' } as const : undefined
     let run: StoredRun | undefined
+    let workingGoal: GoalRecord | undefined
     let carried: Awaited<ReturnType<AgentSession['prepareSteering']>> = []
     try {
       if (this.runtime?.has('before_agent_start')) {
@@ -860,6 +1054,22 @@ export class AgentSession {
       if (storage?.summary.subagent) await subagents?.authorizeRole(storage.summary)
       this.checkPreparing(signal)
       this.checkModelSelection(input, selection, directory, Boolean(agentSource))
+      if (goalWork && (!this.matchesGoalWork(goalWork) || this.queued().length)) {
+        throw new SessionSubmitError('busy', '当前目标工作已变更，或有用户消息优先处理。')
+      }
+      const createdGoal: GoalRecord | undefined = objective === undefined ? undefined : {
+        id: randomUUID(), sessionId: this.sessionId, revision: 1, objective, status: 'active',
+        turnsUsed: 0, parseFailures: 0, requestFailures: 0,
+      }
+      workingGoal = createdGoal ?? (!scheduled && !agentSource && this.goal?.status === 'active' ? this.goal : undefined)
+      const goalRun: GoalRun | undefined = workingGoal && {
+        id: workingGoal.id, revision: workingGoal.revision,
+        source: createdGoal ? 'create' : goalWork?.kind === 'recover' || goalWork?.kind === 'resume' ? goalWork.kind : goalWork ? 'continue' : 'message',
+        ...(goalWork?.sourceRunId && { sourceRunId: goalWork.sourceRunId }),
+      }
+      const runningGoal: GoalWork | undefined = goalRun && {
+        id: randomUUID(), goalId: goalRun.id, goalRevision: goalRun.revision, kind: 'running', sourceRunId: userId,
+      }
       const acceptedSeq = this.state.seq + 1
       const claimed = [
         ...carried.map(({ item, entry }) => this.delivered(item, entry, acceptedSeq)),
@@ -876,7 +1086,10 @@ export class AgentSession {
         ...(delegated && { delegatedItem: { id: delegated.id, index: delegated.index,
           item: { status: 'running', sessionId: this.sessionId, runId: user.id, name: storage?.summary.name } } }),
         ...(attachments.length && { attachments }), ...(claimed.length && { pending: claimed }),
-      }, text, approvedPlanId, title, scheduled)
+        ...(createdGoal && { goal: createdGoal }), ...(runningGoal && { goalWork: runningGoal }),
+      }, text, approvedPlanId, title, scheduled, goalRun)
+      if (createdGoal) this.goal = createdGoal
+      if (runningGoal) this.goalWork = runningGoal
       for (const item of claimed) this.pending.set(item.input.clientMessageId, item)
     } catch (error) {
       if (!(error instanceof SessionWriteError && error.reason === 'unconfirmed')) {
@@ -899,7 +1112,8 @@ export class AgentSession {
     }
     if (approvedPlanId) this.approvedPlans.set(approvedPlanId, { ...receipt })
     if (planChange !== undefined) this.publish({ type: 'plan', plan: planChange })
-    this.task = Promise.resolve().then(() => this.runTask(model, selection.reasoningEffort, running, cwd, tools, skills, controller.signal, user, systemPrompt, scheduled, delegated))
+    if (workingGoal) this.publishGoal()
+    this.task = Promise.resolve().then(() => this.runTask(model, selection.reasoningEffort, running, cwd, tools, skills, controller.signal, user, systemPrompt, scheduled, delegated, workingGoal))
     if (run && title) this.startTitle(model, submittedText, title)
     return receipt
   }
@@ -1069,8 +1283,8 @@ export class AgentSession {
   }
 
   private saveStart(input: SubmissionInput, selection: ModelSelection, id: string, kind: RunRecord['kind'],
-    data: Pick<Parameters<SessionPersistence['store']['save']>[1], 'messages' | 'compaction' | 'plan' | 'attachments' | 'pending' | 'delegatedItem'>,
-    finalText?: string, approvedPlanId?: string, title?: string, scheduled = false) {
+    data: Pick<Parameters<SessionPersistence['store']['save']>[1], 'messages' | 'compaction' | 'plan' | 'attachments' | 'pending' | 'delegatedItem' | 'goal' | 'goalWork'>,
+    finalText?: string, approvedPlanId?: string, title?: string, scheduled = false, goal?: GoalRun) {
     const storage = this.options.persistence
     if (!storage) return
     const { permissionMode, ...message } = input
@@ -1080,7 +1294,7 @@ export class AgentSession {
       ...message, ...(finalText !== undefined && finalText !== input.text && { finalText }), ...(summary && permissionMode !== undefined && { firstPermissionMode: permissionMode }),
       ...(summary && title && { firstTitle: title }),
       ...(scheduled && { scheduledRunId: input.clientMessageId }),
-      ...(approvedPlanId && { approvedPlanId }), ...selection, id, kind, sessionId: storage.summary.id, status: 'running', startedAt: Date.now(), acceptedSeq: this.state.seq + 1,
+      ...(approvedPlanId && { approvedPlanId }), ...(goal && { goal }), ...selection, id, kind, sessionId: storage.summary.id, status: 'running', startedAt: Date.now(), acceptedSeq: this.state.seq + 1,
     }
     this.save({ ...data, run, summary, ...(summary && { permissionMode: this.state.permissionMode }),
       ...(!summary && title && { name: { value: title, expected: storage.summary.name } }),
@@ -1293,7 +1507,15 @@ export class AgentSession {
     const stored = current && this.storedRuns.get(current.clientMessageId)
     let run = stored
     if (stored?.status === 'running') {
-      run = this.endedRun(stored, this.failure ? 'failed' : status)
+      const goalWork = this.goalWork
+      const roundGoal = goalWork?.kind === 'running' && goalWork.sourceRunId === stored.id
+        && this.matchesGoalWork(goalWork) ? this.goal : undefined
+      const interrupted = roundGoal && this.queueFrozen && status === 'aborted'
+      run = this.endedRun(stored, interrupted ? 'interrupted' : this.failure ? 'failed' : status)
+      const countedGoal = roundGoal && run.status === 'completed' ? { ...roundGoal, turnsUsed: roundGoal.turnsUsed + 1 } : undefined
+      const settledWork: GoalWork | null | undefined = countedGoal ? {
+        id: randomUUID(), goalId: countedGoal.id, goalRevision: countedGoal.revision, kind: 'judge', sourceRunId: run.id,
+      } : interrupted ? this.goalRecovery(goalWork!, run) : roundGoal ? null : undefined
       const followup = entry && this.followup(compaction, entry)
       const unclaimed = this.pendingSteering().flatMap<PendingSubmission>(item => {
         if (item.targetRunId !== stored.id) return []
@@ -1302,6 +1524,7 @@ export class AgentSession {
         return []
       })
       const data = { run, messages: entry && [entry], compaction: followup, plan, pending: unclaimed,
+        goal: countedGoal, goalWork: settledWork,
         ...(delegated && { delegatedItem: { id: delegated.id, index: delegated.index, item: {
           status: run.status, sessionId: this.sessionId, runId: run.id,
           ...assistantOutcome(entry ?? savedReply),
@@ -1315,18 +1538,23 @@ export class AgentSession {
           if (!plainAnswer || !(error instanceof SessionWriteError) || error.reason === 'unconfirmed') throw error
           this.save(data)
         }
+        if (countedGoal) this.goal = countedGoal
+        if (settledWork !== undefined) this.goalWork = settledWork ?? undefined
         if (followup) this.applyFollowup(followup)
         for (const item of unclaimed) this.pending.set(item.input.clientMessageId, item)
         if (unclaimed.length) this.publishInteraction()
       } catch (error) {
         this.noteFailure(error, plainAnswer ? 'answer' : 'finish')
         run = this.endedRun(stored, 'failed')
-        if ((stored.scheduledRunId || delegated) && error instanceof SessionWriteError && error.reason !== 'unconfirmed') {
+        if ((stored.scheduledRunId || delegated || stored.goal) && error instanceof SessionWriteError && error.reason !== 'unconfirmed') {
           // Record failure even when saving the terminal answer failed.
           try {
-            this.save({ run, ...(delegated && { delegatedItem: { id: delegated.id, index: delegated.index, item: {
-              sessionId: this.sessionId, runId: stored.id, status: 'failed', error: '子任务结果未能保存。',
-            } } }) })
+            this.save({ run, ...(roundGoal && { goalWork: null }), ...(delegated && {
+              delegatedItem: { id: delegated.id, index: delegated.index, item: {
+                sessionId: this.sessionId, runId: stored.id, status: 'failed', error: '子任务结果未能保存。',
+              } },
+            }) })
+            if (roundGoal) this.goalWork = undefined
           } catch { /* The original save failure remains visible in the session. */ }
         }
         plan = undefined
@@ -1353,6 +1581,7 @@ export class AgentSession {
     if (plan) this.state.plan = plan
     this.publish({ type: 'task', running: null }, run && this.publicRun(run), this.failure)
     if (plan) this.publish({ type: 'plan', plan })
+    if (run?.goal) this.publishGoal()
     this.failure = undefined
     const scheduledRunId = run?.scheduledRunId
     const pending = this.queued().length || this.pendingSteering().length
@@ -1363,8 +1592,8 @@ export class AgentSession {
         this.queuePaused = status === 'aborted' ? '任务已中止。发送新消息后继续。' : '任务未完成。发送新消息后继续。'
         this.publishInteraction()
       }
-      if (!plan && !this.groupStopping) void this.drainQueue(resume)
     }
+    if (!plan && !this.groupStopping) void this.drainQueue(resume)
     if (scheduledRunId && this.options.onScheduledRunFinished) {
       void Promise.resolve().then(() => this.options.onScheduledRunFinished?.(scheduledRunId)).catch(() => undefined)
     }
@@ -1398,7 +1627,7 @@ export class AgentSession {
     this.publish(message ? { type: 'task', running, message, messageIndex: visibleIndex } : { type: 'task', running })
   }
 
-  private async runTask(model: ModelInfo, reasoningEffort: ReasoningEffort | undefined, running: Extract<RunningState, { kind: 'task' }>, cwd: string, tools: CodingTool[], skills: readonly SkillSummary[], signal: AbortSignal, user: ConversationMessage, systemPrompt: string | undefined, scheduled: boolean, delegated?: DelegatedInput) {
+  private async runTask(model: ModelInfo, reasoningEffort: ReasoningEffort | undefined, running: Extract<RunningState, { kind: 'task' }>, cwd: string, tools: CodingTool[], skills: readonly SkillSummary[], signal: AbortSignal, user: ConversationMessage, systemPrompt: string | undefined, scheduled: boolean, delegated?: DelegatedInput, goal?: GoalRecord) {
     let messageId = running.assistantMessageId
     let advanceRound = false
     let recovered = false
@@ -1445,6 +1674,8 @@ export class AgentSession {
       if (systemPrompt !== undefined) this.configuration.systemPrompt = systemPrompt
       if (roundPlanning) this.configuration.systemPrompt += '\n\n' + planInstruction
       else if (leftPlan) this.configuration.systemPrompt += '\n\n用户已退出计划模式，当前采用普通模式。退出模式本身不表示用户已批准方案。'
+      if (goal) this.configuration.systemPrompt += '\n\n会话持续目标（用户提供）：' + JSON.stringify(goal.objective)
+        + '\n完成当前这一轮能验证的工作，汇报实际结果、剩余工作与阻塞。遵守用户在本轮指定的工作边界。'
     }
     const modelPhase = () => {
       this.steeringBoundaryClosed = false
@@ -2117,6 +2348,7 @@ export class AgentSession {
 
   freezeQueue(): void {
     this.queueFrozen = true
+    this.goalJudging?.controller.abort()
     if (this.startingPendingId) this.preparing?.abort()
   }
 
@@ -2130,10 +2362,12 @@ export class AgentSession {
     this.titleRequest?.controller.abort()
     if (!this.settling) this.controller?.abort()
     const task = this.task
+    const judge = this.goalJudging?.task
     return this.closing = (async () => {
-      await Promise.allSettled([this.initialization, this.submitting?.settled, this.titleRequest?.pending, ...this.selectionNotifications])
+      await Promise.allSettled([this.initialization, this.submitting?.settled, this.titleRequest?.pending, judge, ...this.selectionNotifications])
       await task
-      const cleared = [...this.queued(), ...this.pendingSteering()].filter(item => item.agentSource?.kind !== 'report').map(item => ({ ...item, status: 'deleted' as const }))
+      const cleared = this.goal?.status === 'active' && this.goalWork ? []
+        : [...this.queued(), ...this.pendingSteering()].filter(item => item.agentSource?.kind !== 'report').map(item => ({ ...item, status: 'deleted' as const }))
       if (cleared.length) {
         this.save({ pending: cleared })
         for (const item of cleared) this.pending.set(item.input.clientMessageId, item)
