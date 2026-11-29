@@ -57,6 +57,7 @@ export const zh = {
   'goal.check.done': '已完成',
   'goal.check.evidence': '相关工具结果',
   'goal.check.noText': '无文本输出',
+  'goal.conclusion': '目标已完成。',
   'goal.pause': '暂停目标',
   'goal.resume': '继续目标',
   'goal.clear': '删除目标',

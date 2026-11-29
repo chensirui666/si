@@ -121,13 +121,14 @@ function GoalCheckRow({ check, evidence }: { check: GoalCheck; evidence: readonl
   </details>
 }
 
-export function AssistantMessage({ messages, activeContent = [], running = null, run, showRetry = true, toolResults, goalEvidence = [], nestedToolCalls = [], completedOutputs, toolQuestions, onOpenQuestion, restored, saveFailure }: {
+export function AssistantMessage({ messages, activeContent = [], running = null, run, showRetry = true, toolResults, goalRound = false, goalEvidence = [], nestedToolCalls = [], completedOutputs, toolQuestions, onOpenQuestion, restored, saveFailure }: {
   messages: readonly AssistantEntry[]
   activeContent?: readonly ActiveContent[]
   running?: Extract<RunningState, { kind: 'task' }> | null
   run?: RunRecord
   showRetry?: boolean
   toolResults?: ToolResults
+  goalRound?: boolean
   goalEvidence?: readonly ConversationMessage[]
   nestedToolCalls?: readonly NestedToolCallRecord[]
   completedOutputs?: ReadonlyMap<string, ReadonlyMap<number, string>>
@@ -138,9 +139,14 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
 }) {
   const { t } = useTranslation()
   const response = useRef<HTMLDivElement>(null)
-  const terminal = [...messages].reverse().find(entry => entry.message.stopReason === 'aborted' || entry.message.stopReason === 'error')?.message
+  const newestFirst = [...messages].reverse()
+  const terminal = newestFirst.find(entry => entry.message.stopReason === 'aborted' || entry.message.stopReason === 'error')?.message
   const rows: (ReactElement | ProcessSection)[] = []
   const reply: string[] = []
+  const goalAnswer: ReactElement[] = []
+  const goalDone = run?.goalCheck?.outcome === 'done'
+  const goalAnswerId = goalRound && goalDone ? newestFirst.find(entry =>
+    entry.message.stopReason === 'stop' || entry.message.stopReason === 'length')?.id : undefined
   let process: ReactNode[] = []
   let processKey = ''
   let lastProcess: ProcessSection | undefined
@@ -165,9 +171,19 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
       const active = activeContent.find(item => item.messageId === id && item.contentIndex === index)
       if (block.type === 'text') {
         if (!block.text) return
+        const streaming = active?.type === 'text'
+        if (goalRound && id !== goalAnswerId) {
+          if (!process.length) processKey = key
+          process.push(<MarkdownText key={key} text={block.text} streaming={streaming} />)
+          return
+        }
         reply.push(block.text)
-        flushProcess()
-        rows.push(<MarkdownText key={key} text={block.text} streaming={active?.type === 'text'} response />)
+        const text = <MarkdownText key={key} text={block.text} streaming={streaming} response />
+        if (goalRound) goalAnswer.push(text)
+        else {
+          flushProcess()
+          rows.push(text)
+        }
         return
       }
       const question = block.type === 'toolCall' && block.name === 'ask_user_question' ? questions?.get(block.id) : undefined
@@ -232,6 +248,11 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
       flushProcess()
     }
   }
+  if (goalDone) {
+    const text = t('goal.conclusion')
+    goalAnswer.push(<MarkdownText key="goal-conclusion" text={text} response />)
+    reply.push(text)
+  }
   const summaryRun = separateSummary ? run : activityRun
   const markdown = reply.join('\n\n')
   return <div className="assistant-message" ref={response}>
@@ -239,6 +260,7 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
     <ModelRequestDetail retry={retry} ending={detailMessage} />
     {rows.map(row => 'steps' in row
       ? <ProcessGroup key={row.key} running={running !== null} run={row.run}>{row.steps}</ProcessGroup> : row)}
+    {goalAnswer}
     {!running && markdown.trim() && <div className="response-actions">
       <CopyMarkdownButton label={t('markdown.copyResponse')} markdown={markdown}
         getElements={() => response.current?.querySelectorAll(':scope > [data-response-text]') ?? []} />

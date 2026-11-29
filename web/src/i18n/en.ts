@@ -55,6 +55,7 @@ export const en = {
   'goal.check.done': 'Completed',
   'goal.check.evidence': 'Related tool results',
   'goal.check.noText': 'No text output',
+  'goal.conclusion': 'Goal completed.',
   'goal.pause': 'Pause goal',
   'goal.resume': 'Resume goal',
   'goal.clear': 'Delete goal',

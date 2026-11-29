@@ -185,57 +185,106 @@ test('目标 21：用满 20 轮后点击 Run，沿用原目标并从零计数', 
   await expect.poll(latestGoal).toMatchObject({ status: 'done', turnsUsed: 1 })
   await expect(bar).toHaveCount(0)
   const messages = page.getByRole('region', { name: '消息列表' })
-  const conclusion = messages.locator('.markdown-text').filter({ hasText: '目标已完成。' })
-  await expect(conclusion).toContainText('验证记录')
-  await expect(conclusion).toContainText(evidence!)
+  const conclusion = messages.getByText('目标已完成。', { exact: true })
+  const finalCheck = messages.locator('details.process-group .goal-check').filter({ hasText: '所有检查完成' })
+  await expect(conclusion).toBeVisible()
+  await expect(finalCheck).toContainText('goal-verification')
   await expect(messages.getByText('继续执行目标', { exact: true })).toHaveCount(0)
-  await expect(messages.locator('.message-text').filter({ hasText: '继续检查余项' })).toHaveCount(0)
   await page.reload()
-  await expect(conclusion).toContainText(evidence!)
+  await expect(conclusion).toBeVisible()
+  await expect(finalCheck).toContainText('goal-verification')
   await expect(bar).toHaveCount(0)
 })
 
-test('目标检查在执行过程内展示真实工具依据，自动续跑不添加消息行', async ({ page, harness }) => {
+test('自动续跑的阶段总结与判定留在执行过程，完成后只复制最终答复和结论', async ({ page, context, harness }) => {
   const { exchange } = harness
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const firstSummary = '工作区已经核对。'
+  const secondSummary = '浏览器已启动，准备检查渲染。'
+  const finalAnswer = '浏览器渲染正常，检查已经完成。'
+  const completion = '目标已完成。'
+  const initialReason = '工作区已核对，还需要检查浏览器。'
+  const secondReason = '还需要确认渲染结果。'
+  const finalReason = '工作区与渲染记录满足目标条件。'
   await send(page, '/goal 核对工作区并完成剩余检查')
   const first = await exchange(0)
   first.delta({ tool_calls: [{ index: 0, id: 'verify-workspace', type: 'function', function: {
     name: 'bash', arguments: JSON.stringify({ command: 'printf "%s" workspace-confirmed' }),
   } }] })
   first.finish('tool_calls')
-  respond(await exchange(1), '工作区已经核对。')
+  respond(await exchange(1), firstSummary)
   const judge = await exchange(2)
   const { results } = JSON.parse(String(judge.body.messages.at(-1)?.content)) as { results: { id: string; output: string }[] }
   const evidence = results.find(result => result.output.includes('workspace-confirmed'))?.id
   expect(evidence).toBeTruthy()
-  const reason = '工作区已核对，还需要检查浏览器。'
-  respond(judge, JSON.stringify({ verdict: 'continue', reason, evidence: [evidence] }))
-  const next = await exchange(3)
+  respond(judge, JSON.stringify({ verdict: 'continue', reason: initialReason, evidence: [evidence] }))
+  respond(await exchange(3), secondSummary)
+  respond(await exchange(4), JSON.stringify({ verdict: 'continue', reason: secondReason, evidence: [] }))
+  const finalWork = await exchange(5)
   const messages = page.getByRole('region', { name: '消息列表' })
+  const copy = () => messages.getByRole('button', { name: '复制整条回复', exact: true })
+  const processes = messages.locator('details.process-group')
   await expect(messages.getByText('继续执行目标', { exact: true })).toHaveCount(0)
-  await expect(messages.locator('.message-text')).toHaveCount(1)
-  const check = messages.locator('details.process-group .goal-check').filter({ hasText: '继续执行' })
+  await expect(copy()).toHaveCount(0)
 
-  async function verifyCheck() {
-    await expect(check).toHaveCount(1)
-    const process = messages.locator('details.process-group').filter({
-      has: page.locator('.goal-check').filter({ hasText: '继续执行' }),
-    })
+  async function openProcess(process: ReturnType<Page['locator']>) {
+    await expect(process).toHaveCount(1)
     if (await process.getAttribute('open') === null) await process.locator(':scope > summary').click()
+  }
+
+  async function verifyStage(text: string) {
+    const process = processes.filter({ hasText: text })
+    await openProcess(process)
+    await expect(process.getByText(text, { exact: true })).toBeVisible()
+    await expect(messages.getByText(text, { exact: true })).toHaveCount(1)
+  }
+
+  async function verifyCheck(reason: string, output?: string) {
+    const check = processes.locator('.goal-check').filter({ hasText: reason })
+    await openProcess(processes.filter({ has: page.locator('.goal-check').filter({ hasText: reason }) }))
     const summary = check.locator(':scope > summary')
     await expect(summary).toContainText('检查目标')
     await expect(summary).toBeVisible()
     await expect(check.getByText(reason, { exact: true })).toBeHidden()
     await summary.click()
     await expect(check.getByText(reason, { exact: true })).toBeVisible()
-    await expect(check.locator('pre').filter({ hasText: 'workspace-confirmed' })).toBeVisible()
+    if (output) await expect(check.locator('pre').filter({ hasText: output })).toBeVisible()
   }
 
-  await verifyCheck()
-  respond(next, '浏览器检查完成。')
-  respond(await exchange(4), JSON.stringify({ verdict: 'done', reason: '全部检查完成。', evidence: [evidence] }))
-  await expect(messages.locator('.markdown-text').filter({ hasText: '目标已完成。' })).toBeVisible()
+  await verifyStage(firstSummary)
+  await verifyStage(secondSummary)
+  await verifyCheck(initialReason, 'workspace-confirmed')
+  await verifyCheck(secondReason)
+  await expect(copy()).toHaveCount(0)
+
+  respond(finalWork, finalAnswer)
+  const finalJudge = await exchange(6)
+  await expect(copy()).toHaveCount(0)
+  respond(finalJudge, JSON.stringify({ verdict: 'done', reason: finalReason, evidence: [evidence] }))
+  await expect(messages.getByText(finalAnswer, { exact: true })).toBeVisible()
+  await expect(messages.getByText(completion, { exact: true })).toBeVisible()
+  await expect(copy()).toHaveCount(1)
+  await copy().click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`${finalAnswer}\n\n${completion}`)
+  await verifyCheck(finalReason, 'workspace-confirmed')
+
+  const followUp = '这是用户主动发送的普通问题。'
+  const followUpAnswer = '这是新的普通回复。'
+  await send(page, followUp)
+  const ordinary = await exchange(7)
+  expect(ordinary.body.messages.at(-1)).toMatchObject({ role: 'user', content: followUp })
+  respond(ordinary, followUpAnswer)
+  await expect(messages.getByText(followUpAnswer, { exact: true })).toBeVisible()
+  await copy().last().click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(followUpAnswer)
+
   await page.reload()
-  await verifyCheck()
+  await expect(copy()).toHaveCount(2)
+  await expect(messages.getByText(finalAnswer, { exact: true })).toBeVisible()
+  await expect(messages.getByText(followUpAnswer, { exact: true })).toBeVisible()
+  await verifyStage(firstSummary)
+  await verifyStage(secondSummary)
+  await verifyCheck(initialReason, 'workspace-confirmed')
+  await verifyCheck(finalReason, 'workspace-confirmed')
   await expect(messages.getByText('继续执行目标', { exact: true })).toHaveCount(0)
 })

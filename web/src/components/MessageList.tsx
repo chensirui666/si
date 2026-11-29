@@ -12,7 +12,7 @@ import { QuoteSelection } from './QuoteSelection'
 
 type MessageRow =
   | { type: 'user'; id: string; text: string; local?: LocalSubmission; pendingSteering?: true; goalContinuation?: true; runId?: string; clientMessageId?: string; skill?: SkillInvocationView; attachments?: ConversationMessage['attachments']; references?: ConversationMessage['references'] }
-  | { type: 'assistant'; id: string; userId: string; messages: AssistantEntry[] }
+  | { type: 'assistant'; id: string; userId: string; goalRound: boolean; messages: AssistantEntry[] }
 
 export function MessageList({ messages, activeContent = [], running = null, showRetry = true, runs = [], saveFailures = [], delegationOutputs = [], nestedToolCalls, steering = [], questions = [], onOpenQuestion, onQuote }: {
   messages: readonly (ConversationMessage | LocalSubmission)[]
@@ -48,6 +48,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
   }
   const taskRuns = new Map(runs.filter(run => run.kind === 'task').map(run => [run.id, run]))
   let userId = ''
+  let goalRound = false
   const optimisticSteering: MessageRow[] = []
   const recorded = new Set<string>()
   const lateReplies = new Map(questions.filter(batch => batch.replyKind === 'late').map(batch => [`question:${batch.id}`, batch]))
@@ -62,14 +63,20 @@ export function MessageList({ messages, activeContent = [], running = null, show
     const { id, message, toolCall } = item
     if (message.role === 'user') {
       userId = item.runId ?? id
+      const source = taskRuns.get(userId)?.goal?.source
+      goalRound = !item.steering && (item.goalContinuation === true || source === 'create')
       if (item.clientMessageId) recorded.add(item.clientMessageId)
       rows.push({ type: 'user', id, runId: userId, clientMessageId: item.clientMessageId, skill: item.skillInvocation, attachments: item.attachments, references: item.references,
         goalContinuation: item.goalContinuation,
         text: item.goalContinuation ? '' : typeof message.content === 'string' ? message.content : message.content.filter(block => block.type === 'text').map(block => block.text).join('') })
     } else if (message.role === 'assistant') {
+      // The server's completion message carries the run ID. Render the conclusion
+      // from the run so a pending user submission cannot split it from the answer.
+      if (item.runId && taskRuns.get(item.runId)?.goalCheck?.outcome === 'done') continue
       const previous = rows.at(-1)
-      if (previous?.type === 'assistant' && previous.userId === userId) previous.messages.push({ id, message })
-      else rows.push({ type: 'assistant', id, userId, messages: [{ id, message }] })
+      const entry = { id, message }
+      if (previous?.type === 'assistant' && previous.userId === userId) previous.messages.push(entry)
+      else rows.push({ type: 'assistant', id, userId, goalRound, messages: [entry] })
     } else if (message.role === 'toolResult' && toolCall) {
       toolResultsById.set(id, item)
       const results = toolResults.get(toolCall.assistantMessageId) ?? new Map()
@@ -96,7 +103,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
     <section ref={list} className="message-list" role="region" aria-label={t('chat.messages')} tabIndex={0}>
         <ol className="message-items">
           {rows.flatMap(row => row.type === 'user' && (taskRuns.has(row.id) || running?.kind === 'task' && running.runId === row.id && running.retry) && !answered.has(row.id)
-            ? [row, { type: 'assistant' as const, id: `pending:${row.id}`, userId: row.id, messages: [] }]
+            ? [row, { type: 'assistant' as const, id: `pending:${row.id}`, userId: row.id, goalRound: false, messages: [] }]
             : [row]).filter(row => row.type === 'assistant' || !row.goalContinuation).map((row, index, displayedRows) => {
             const runId = row.type === 'assistant' ? row.userId : row.runId ?? row.id
             const isLatest = row.type === 'assistant' && (lastAssistant.get(runId) === row.id || !row.messages.length)
@@ -121,7 +128,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
             return <li className={`message-item${layout}`} key={first ? `run:${runId}` : row.type === 'user' ? row.clientMessageId ?? row.id : row.id} data-message-id={row.id} data-run-status={run?.status}>
             {row.type === 'assistant'
               ? <AssistantMessage showRetry={showRetry} messages={row.messages} activeContent={activeContent} toolResults={toolResults} nestedToolCalls={row.messages.flatMap(entry => nestedByAssistant.get(entry.id) ?? [])} completedOutputs={completedOutputs} restored={run?.restored} saveFailure={failure} run={activity}
-                running={isRunning ? running : null} goalEvidence={goalEvidence} toolQuestions={questionsByAssistant} onOpenQuestion={onOpenQuestion} />
+                running={isRunning ? running : null} goalRound={row.goalRound} goalEvidence={goalEvidence} toolQuestions={questionsByAssistant} onOpenQuestion={onOpenQuestion} />
               : <>
                 {lateReply ? <QuestionReply batch={lateReply} />
                   : row.text && <div className="message-text">{row.clientMessageId?.startsWith('question:') ? t('question.lateReply') : row.text}<br /></div>}

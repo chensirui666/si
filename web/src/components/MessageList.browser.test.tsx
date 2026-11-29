@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/experimental-ct-react';
 import type { RunRecord } from '@agent-learning/server/protocol';
-import type { ConversationMessage } from '../types';
+import type { ConversationMessage, LocalSubmission } from '../types';
 import { MessageList } from './MessageList';
 
 test('自动续跑保留本轮运行状态，省略内部提示消息', async ({ mount }) => {
@@ -45,11 +45,12 @@ test('执行过程末尾的目标检查可展开查看判定理由和所引用�
   await expect(component.getByText('/goal 验证页面', { exact: true })).toBeVisible();
   await expect(component.getByText('内部续跑说明')).toHaveCount(0);
   await expect(component.getByText('继续执行目标', { exact: true })).toHaveCount(0);
-  await expect(component.getByText('已经检查页面。')).toBeVisible();
-  const followup = component.getByRole('listitem').filter({ hasText: '已经检查页面。' });
-  const process = followup.locator('details.process-group');
+  await expect(component.getByText('已经检查页面。')).toBeHidden();
+  await expect(component.getByRole('button', { name: '复制整条回复' })).toHaveCount(0);
+  const process = component.locator('details.process-group').filter({ hasText: '已经检查页面。' });
   await expect(process).toHaveCount(1);
   await process.locator(':scope > summary').press('Enter');
+  await expect(process.getByText('已经检查页面。')).toBeVisible();
   const checkRow = process.locator('.process-steps > details').last();
   await expect(checkRow.locator('summary')).toContainText('检查目标');
   await expect(checkRow.locator('summary')).toContainText('已暂停');
@@ -59,6 +60,27 @@ test('执行过程末尾的目标检查可展开查看判定理由和所引用�
   await expect(checkRow.getByText(check.pauseReason, { exact: true })).toBeVisible();
   await expect(checkRow.getByText('语法检查已通过', { exact: true })).toBeVisible();
   await expect(checkRow.getByText('浏览器依赖缺失', { exact: true })).toBeVisible();
+});
+
+test('判定期间提交的新消息留在最终答复及其复制按钮之后', async ({ mount, page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const user: ConversationMessage = { id: 'goal', message: { role: 'user', content: '/goal 验证页面', timestamp: 1 } };
+  const run: RunRecord = { id: user.id, sessionId: 'session-a', clientMessageId: 'command', modelId: 'deepseek-flash',
+    kind: 'task', status: 'completed', startedAt: 1, finishedAt: 2, goal: { id: 'goal-a', revision: 1, source: 'create' },
+    goalCheck: { outcome: 'done', reason: '已取得工具依据。', evidence: [] } };
+  const reply: ConversationMessage = { id: 'answer', message: { role: 'assistant', api: 'openai-completions', provider: 'deepseek',
+    model: run.modelId, timestamp: 2, stopReason: 'stop', content: [{ type: 'text', text: '页面验证通过。' }] } };
+  const followup: LocalSubmission = { kind: 'message', sessionId: run.sessionId, clientMessageId: 'next', modelId: run.modelId,
+    state: 'failed', afterMessageId: reply.id, text: '再检查移动端。' };
+  const conclusion: ConversationMessage = { id: 'done', runId: run.id, message: { ...reply.message, timestamp: 3,
+    content: [{ type: 'text', text: '目标已完成。\n\n已取得工具依据。\n\n验证记录\n\n- 旧工具日志' }] } };
+  const component = await mount(<MessageList messages={[user, reply, followup, conclusion]} runs={[run]} />);
+  const final = component.getByRole('listitem').filter({ hasText: '目标已完成。' });
+  await expect(final.getByText('页面验证通过。', { exact: true })).toBeVisible();
+  await expect(final).not.toContainText('旧工具日志');
+  await expect(component.getByRole('listitem').last()).toContainText(followup.text);
+  await final.getByRole('button', { name: '复制整条回复' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('页面验证通过。\n\n目标已完成。');
 });
 
 test('原文展示、长内容换行与复制', async ({ mount, page, context }) => {
