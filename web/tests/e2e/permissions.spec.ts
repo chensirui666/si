@@ -103,7 +103,7 @@ test('权限 17/23/24/29：草稿独立保存，同会话同步，服务重启�
     latest.delta({ content: '原草稿使用只读' })
     latest.finish()
     await expect(page.locator('.message-list')).toContainText('原草稿使用只读')
-    await page.locator('.sidebar-new-session').click()
+    await page.locator('.chat-sidebar').getByLabel('新会话', { exact: true }).click()
     await expect(permission(page)).toHaveText('普通')
   } finally {
     await Promise.allSettled([server.close(), provider.close(), restarted?.close()])

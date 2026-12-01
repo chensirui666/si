@@ -39,7 +39,7 @@ test('21/22 临时标题和聊天并行，正式标题更新侧栏和当前引�
     provider.exchanges[0]!.finish()
     await expect(page.getByText('请先查看服务启动日志。', { exact: true })).toBeVisible()
     await expect.poll(() => observed.updates.at(-1)?.update.run?.status).toBe('completed')
-    await page.locator('.sidebar-new-session').click()
+    await page.locator('.chat-sidebar').getByLabel('新会话', { exact: true }).click()
     await editor.fill('@')
     const reference = page.getByRole('option', { name: 'Session · ' + firstPrompt, exact: true })
     await expect(reference).toBeVisible()

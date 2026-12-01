@@ -84,7 +84,7 @@ const empty = { seq: 0, permissionMode: 'normal' as const, messages: [], running
 const emptyWithSubagents = { ...empty, subagents: [], delegationOutputs: [] }
 
 describe('MCP 设置入口', () => {
-  it('保存后保持关闭，通过启用请求连接，只向已授权网页返回状态并发送脱敏通知', async () => {
+  it('保存后自动连接，只向已授权网页返回状态并发送脱敏通知', async () => {
     const app = await setup()
     const endpoint = app.url + '/api/mcp/servers'
     const auth = await cookie(app.authUrl)
@@ -95,17 +95,14 @@ describe('MCP 设置入口', () => {
     expect(JSON.parse((await http(endpoint, headers)).text)).toEqual({ servers: [] })
     const socket = await connect(app.url, auth)
     const notification = once(socket, 'message')
+    const initialize = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 401 }))
     const response = await http(endpoint, headers, 'POST', body)
     expect(response.status).toBe(201)
     expect(response.text).not.toContain('secret-mcp-token')
     const saved = JSON.parse(response.text)
-    expect(saved).toMatchObject({ name: 'test-mcp', hasCredential: true, enabled: false, status: 'disabled', tools: [] })
+    expect(saved).toMatchObject({ name: 'test-mcp', transport: 'http', hasCredential: true, enabled: true, status: 'connecting', tools: [] })
     expect(JSON.parse(String((await notification)[0]))).toEqual({ type: 'mcp_settings_changed' })
-    expect(JSON.parse((await http(endpoint, headers)).text)).toEqual({ servers: [saved] })
     expect((await http(`${endpoint}/${saved.id}/enabled`, headers, 'PUT', '{"enabled":false,"extra":true}')).status).toBe(400)
-    const initialize = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 401 }))
-    const enabling = await http(`${endpoint}/${saved.id}/enabled`, headers, 'PUT', '{"enabled":true}')
-    expect(enabling.status).toBe(200)
     await vi.waitFor(async () => {
       const response = await http(endpoint, headers)
       expect(JSON.parse(response.text).servers[0]).toMatchObject({ enabled: false, status: 'connection_failed', tools: [] })
@@ -216,6 +213,319 @@ describe('MCP 设置入口', () => {
     expect(response.status).toBe(200)
     expect(response.text).not.toMatch(/private-state|private-code/)
     expect(finish).toHaveBeenCalledOnce()
+  })
+})
+
+describe('官方 HTTP 插件', () => {
+  const origin = 'https://mcp.notion.com'
+  const oauth = 'https://oauth.fixture.test'
+  const fixtureTools = [{ name: 'page_read', description: 'Read a fixture page', inputSchema: { type: 'object' } }]
+
+  function notionFixture({
+    listTools = async () => fixtureTools,
+    probe,
+    beforeRegister,
+  }: {
+    listTools?: () => Promise<Response | unknown[]>
+    probe?: () => Response | undefined
+    beforeRegister?: () => Promise<void>
+  } = {}) {
+    const exchanges = vi.fn()
+    const connections = vi.fn()
+    const closes = vi.fn()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input))
+      if (url.origin === origin && url.pathname === '/.well-known/oauth-protected-resource') {
+        return Response.json({ resource: origin + '/mcp', authorization_servers: [oauth] })
+      }
+      if (url.origin === oauth && url.pathname === '/.well-known/oauth-authorization-server') {
+        return Response.json({
+          issuer: oauth, authorization_endpoint: oauth + '/authorize', token_endpoint: oauth + '/token',
+          registration_endpoint: oauth + '/register', response_types_supported: ['code'],
+          token_endpoint_auth_methods_supported: ['none'], code_challenge_methods_supported: ['S256'],
+          authorization_response_iss_parameter_supported: true,
+        })
+      }
+      if (url.href === oauth + '/register') {
+        await beforeRegister?.()
+        return Response.json({ ...JSON.parse(String(init?.body)), client_id: 'test-client' })
+      }
+      if (url.href === oauth + '/token') {
+        exchanges(new URLSearchParams(String(init?.body)).get('code'))
+        return Response.json({ access_token: 'fixture-access-token', token_type: 'Bearer' })
+      }
+      if (url.href !== origin + '/mcp') return new Response(null, { status: 404 })
+      if (new Headers(init?.headers).get('authorization') !== 'Bearer fixture-access-token') {
+        return probe?.() ?? new Response(null, { status: 401,
+          headers: { 'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"` } })
+      }
+      if (init?.method === 'DELETE') {
+        closes()
+        return new Response(null, { status: 200 })
+      }
+      if (init?.method !== 'POST') return new Response(null, { status: 405 })
+      const message = JSON.parse(String(init.body))
+      const response = (result: unknown, headers?: HeadersInit) => Response.json({ jsonrpc: '2.0', id: message.id, result }, { headers })
+      if (message.method === 'initialize') {
+        connections()
+        return response({
+          protocolVersion: '2025-11-25', serverInfo: { name: 'notion-fixture', version: '1' }, capabilities: { tools: {} },
+        }, { 'mcp-session-id': String(connections.mock.calls.length) })
+      }
+      if (message.method === 'tools/list') {
+        const tools = await listTools()
+        return tools instanceof Response ? tools : response({ tools })
+      }
+      return new Response(null, { status: 202 })
+    })
+    return { exchanges, connections, closes }
+  }
+
+  async function startNotionInstall() {
+    const app = await setup()
+    const headers = { Cookie: await cookie(app.authUrl), 'Content-Type': 'application/json' }
+    const plugins = app.url + '/api/plugins'
+    const servers = app.url + '/api/mcp/servers'
+    const directory = dirname(app.config.modelAuthPath!)
+    const catalog = async () => JSON.parse((await http(plugins, headers)).text).plugins
+    const notion = async () => (await catalog()).find((plugin: { id: string }) => plugin.id === 'notion')
+    const readServers = async () => JSON.parse((await http(servers, headers)).text).servers
+    const install = async () => {
+      const result = await http(plugins + '/notion/install', headers, 'POST')
+      expect(result.status).toBe(202)
+      return JSON.parse(result.text).plugin.installation.attemptId
+    }
+    const authorization = async () => {
+      const result = await http(plugins + '/notion/oauth', headers, 'POST')
+      expect(result.status).toBe(200)
+      const { authorizationUrl } = JSON.parse(result.text)
+      const query = new URL(authorizationUrl).searchParams
+      const callback = new URL(query.get('redirect_uri')!)
+      callback.search = new URLSearchParams({ state: query.get('state')!, code: 'fixture-code', iss: oauth }).toString()
+      return { callback: callback.href, challenge: query.get('code_challenge'), scope: query.get('scope') }
+    }
+    const waitFor = (status: string) => vi.waitFor(async () => expect((await notion()).installation?.status).toBe(status), 4000)
+    const expectUnregistered = async () => {
+      expect(await readServers()).toEqual([])
+      await expect(readFile(join(directory, 'mcp.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(readFile(join(directory, 'mcp-auth.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    const changeInstall = (attemptId: string, method: 'POST' | 'DELETE') => http(plugins + '/notion/install/' + attemptId, headers, method)
+    const waitForInstalled = () => vi.waitFor(async () => expect((await notion()).installedServerId).toEqual(expect.any(String)), 4000)
+    const remove = () => http(plugins + '/notion', headers, 'DELETE')
+    return { app, headers, plugins, servers, directory, catalog, notion, readServers, install, authorization, waitFor, expectUnregistered, changeInstall, waitForInstalled, remove }
+  }
+
+  it('只在授权并发现工具后提交官方登记，支持暂停、恢复、重连和删除', async () => {
+    const fixture = notionFixture()
+    const web = await startNotionInstall()
+    expect((await http(web.plugins)).status).toBe(401)
+    expect((await web.catalog()).map((plugin: { id: string }) => plugin.id)).toEqual([
+      'browser', 'notion', 'vercel', 'linear', 'sentry', 'supabase', 'clickup', 'gitlab', 'atlassian', 'cloudflare', 'stripe',
+    ])
+    const attempt = await web.install()
+    expect(await web.install()).toBe(attempt)
+    await web.waitFor('authorization_required')
+    await web.expectUnregistered()
+    const { callback } = await web.authorization()
+    await web.expectUnregistered()
+    expect((await http(callback)).status).toBe(200)
+    expect((await http(callback)).status).toBe(400)
+    expect(fixture.exchanges).toHaveBeenCalledExactlyOnceWith('fixture-code')
+    await web.waitForInstalled()
+    expect((await web.changeInstall(attempt, 'DELETE')).status).toBe(204)
+    const [server] = await web.readServers()
+    expect(server).toMatchObject({ name: 'Notion', enabled: true, pluginId: 'notion', status: 'connected',
+      tools: [{ name: expect.stringContaining('page_read'), description: 'Read a fixture page' }] })
+    const config = JSON.parse(await readFile(join(web.directory, 'mcp.json'), 'utf8'))
+    expect(config.servers).toEqual([expect.objectContaining({ id: server.id, pluginId: 'notion', enabled: true })])
+    const auth = await readFile(join(web.directory, 'mcp-auth.json'), 'utf8')
+    expect(auth).toContain('fixture-access-token')
+    expect(auth).not.toMatch(/codeVerifier|oauthState/)
+    expect(JSON.stringify(await web.catalog())).not.toContain('fixture-access-token')
+
+    const path = web.servers + '/' + server.id
+    const toggle = (enabled: boolean) => http(path + '/enabled', web.headers, 'PUT', JSON.stringify({ enabled }))
+    expect(JSON.parse((await toggle(false)).text)).toMatchObject({ id: server.id, enabled: false, tools: [] })
+    expect((await web.notion()).installedServerId).toBe(server.id)
+    expect((await toggle(true)).status).toBe(200)
+    await vi.waitFor(async () => expect((await web.readServers())[0].status).toBe('connected'))
+    expect((await http(path + '/reconnect', web.headers, 'POST')).status).toBe(200)
+    await vi.waitFor(async () => expect(fixture.connections).toHaveBeenCalledTimes(3))
+    expect(fixture.exchanges).toHaveBeenCalledOnce()
+    expect((await web.remove()).status).toBe(200)
+    expect((await web.notion()).installedServerId).toBeUndefined()
+    expect(await web.readServers()).toEqual([])
+    expect(JSON.parse(await readFile(join(web.directory, 'mcp-auth.json'), 'utf8')).records).toEqual([])
+  })
+
+  it('取消或拒绝授权后拒收迟到回调并允许重试', async () => {
+    const fixture = notionFixture()
+    const web = await startNotionInstall()
+    const attempt = await web.install()
+    await web.waitFor('authorization_required')
+    const { callback } = await web.authorization()
+    expect((await web.changeInstall(attempt, 'DELETE')).status).toBe(204)
+    expect((await web.notion()).installation).toBeUndefined()
+    expect((await http(callback)).status).toBe(400)
+    expect(fixture.exchanges).not.toHaveBeenCalled()
+    await web.expectUnregistered()
+
+    expect(await web.install()).not.toBe(attempt)
+    await web.waitFor('authorization_required')
+    const denied = new URL((await web.authorization()).callback)
+    denied.searchParams.delete('code')
+    denied.searchParams.set('error', 'access_denied')
+    expect((await http(denied.href)).status).toBe(400)
+    await web.waitFor('failed')
+    expect((await web.notion()).installation).toMatchObject({ status: 'failed', failure: 'authorization', reason: 'denied' })
+    expect(fixture.exchanges).not.toHaveBeenCalled()
+    await web.expectUnregistered()
+  })
+
+  it('登录链接发出后才开始等待 10 分钟，到期后同一登录入口可生成新链接', async () => {
+    const authorizationWaitMs = 10 * 60 * 1_000
+    const registering = Promise.withResolvers<void>()
+    const finishRegistering = Promise.withResolvers<void>()
+    const fixture = notionFixture({ beforeRegister: () => {
+      registering.resolve()
+      return finishRegistering.promise
+    } })
+    const web = await startNotionInstall()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      await web.install()
+      await web.waitFor('authorization_required')
+      await vi.advanceTimersByTimeAsync(authorizationWaitMs + 1)
+      expect((await web.notion()).installation?.status).toBe('authorization_required')
+      const authorizing = web.authorization()
+      await registering.promise
+      await vi.advanceTimersByTimeAsync(4000)
+      finishRegistering.resolve()
+      const { callback, challenge } = await authorizing
+      expect(challenge).toEqual(expect.any(String))
+      await vi.advanceTimersByTimeAsync(authorizationWaitMs - 1)
+      expect((await web.notion()).installation?.status).toBe('authorizing')
+      await vi.advanceTimersByTimeAsync(1)
+      expect((await web.notion()).installation).toMatchObject({ status: 'failed', failure: 'authorization', reason: 'expired' })
+      expect((await http(callback)).status).toBe(400)
+      expect(fixture.exchanges).not.toHaveBeenCalled()
+      await web.expectUnregistered()
+      const { callback: freshCallback, challenge: freshChallenge } = await web.authorization()
+      expect(freshChallenge).toEqual(expect.any(String))
+      expect(freshChallenge).not.toBe(challenge)
+      expect(new URL(freshCallback).searchParams.get('state')).not.toBe(new URL(callback).searchParams.get('state'))
+      expect((await http(callback)).status).toBe(400)
+      await vi.advanceTimersByTimeAsync(authorizationWaitMs - 1)
+      expect((await http(freshCallback)).status).toBe(200)
+      expect((await http(freshCallback)).status).toBe(400)
+      expect(fixture.exchanges).toHaveBeenCalledExactlyOnceWith('fixture-code')
+      await web.waitForInstalled()
+      expect((await web.remove()).status).toBe(200)
+    } finally {
+      finishRegistering.resolve()
+      vi.useRealTimers()
+    }
+  })
+
+  it('前置检查遇到临时故障可重试，收到授权挑战后等待用户登录', async () => {
+    const probeResult = vi.fn<() => Response | undefined>()
+      .mockReturnValueOnce(new Response(null, { status: 503 }))
+      .mockReturnValueOnce(new Response(null, { status: 502 }))
+    const fixture = notionFixture({ probe: probeResult })
+    const web = await startNotionInstall()
+    await web.install()
+    await web.waitFor('authorization_required')
+    expect(probeResult).toHaveBeenCalledTimes(3)
+    expect(fixture.exchanges).not.toHaveBeenCalled()
+    await web.expectUnregistered()
+  })
+
+  it('授权后自动重试临时故障，成功时只交换一次授权码', async () => {
+    const listTools = vi.fn(async (): Promise<Response | unknown[]> => fixtureTools)
+      .mockResolvedValueOnce(new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    const fixture = notionFixture({ listTools })
+    const web = await startNotionInstall()
+    await web.install()
+    await web.waitFor('authorization_required')
+    const { callback } = await web.authorization()
+    expect((await http(callback)).status).toBe(200)
+    await web.waitForInstalled()
+    expect(listTools).toHaveBeenCalledTimes(3)
+    expect(fixture.exchanges).toHaveBeenCalledExactlyOnceWith('fixture-code')
+    expect((await web.remove()).status).toBe(200)
+  })
+
+  it('授权权限不足时停止自动重试，用户再次登录可请求缺少的权限', async () => {
+    const listTools = vi.fn(async () => new Response(null, {
+      status: 403,
+      headers: { 'www-authenticate': 'Bearer error="insufficient_scope", scope="tools:read"' },
+    }))
+    const fixture = notionFixture({ listTools })
+    const web = await startNotionInstall()
+    await web.install()
+    await web.waitFor('authorization_required')
+    const { callback } = await web.authorization()
+    expect((await http(callback)).status).toBe(200)
+    await web.waitFor('failed')
+    expect((await web.notion()).installation).toMatchObject({ failure: 'authorization', reason: 'insufficient_scope' })
+    expect(listTools).toHaveBeenCalledOnce()
+    expect(fixture.exchanges).toHaveBeenCalledExactlyOnceWith('fixture-code')
+    await web.expectUnregistered()
+    expect((await web.authorization()).scope).toBe('tools:read')
+  })
+
+  it.each(['error', 'empty'])('授权后遇到 %s 工具清单时只重试连接并复用临时授权', async kind => {
+    const listTools = vi.fn(async (): Promise<Response | unknown[]> => kind === 'empty' ? [] : new Response(null, { status: 500 }))
+    const fixture = notionFixture({ listTools })
+    const web = await startNotionInstall()
+    const attempt = await web.install()
+    await web.waitFor('authorization_required')
+    const { callback } = await web.authorization()
+    expect((await http(callback)).status).toBe(200)
+    await web.waitFor('failed')
+    const failed = await web.notion()
+    expect(failed.installation).toMatchObject({ attemptId: attempt, status: 'failed', failure: 'connection' })
+    const expectedAttempts = kind === 'empty' ? 1 : 3
+    expect(listTools).toHaveBeenCalledTimes(expectedAttempts)
+    expect(fixture.closes).toHaveBeenCalledTimes(expectedAttempts)
+    expect(fixture.exchanges).toHaveBeenCalledExactlyOnceWith('fixture-code')
+    await web.expectUnregistered()
+    listTools.mockResolvedValue(fixtureTools)
+    expect((await web.changeInstall(attempt, 'POST')).status).toBe(202)
+    await web.waitForInstalled()
+    expect(listTools).toHaveBeenCalledTimes(expectedAttempts + 1)
+    expect(fixture.exchanges).toHaveBeenCalledExactlyOnceWith('fixture-code')
+    expect((await web.remove()).status).toBe(200)
+  })
+
+  it('回调已接收但工具清单仍在加载时取消，迟到的结果不能登记插件', async () => {
+    const reading = Promise.withResolvers<void>()
+    const finishReading = Promise.withResolvers<void>()
+    const fixture = notionFixture({ listTools: async () => {
+      reading.resolve()
+      await finishReading.promise
+      return fixtureTools
+    } })
+    const web = await startNotionInstall()
+    const attempt = await web.install()
+    await web.waitFor('authorization_required')
+    const { callback } = await web.authorization()
+    expect((await http(callback)).status).toBe(200)
+    await reading.promise
+    try {
+      expect((await web.notion()).installation?.status).toBe('connecting')
+      expect((await web.changeInstall(attempt, 'DELETE')).status).toBe(204)
+      expect((await web.notion()).installation).toBeUndefined()
+    } finally {
+      finishReading.resolve()
+    }
+    await vi.waitFor(() => expect(fixture.closes).toHaveBeenCalledOnce())
+    expect((await http(callback)).status).toBe(400)
+    expect(fixture.exchanges).toHaveBeenCalledExactlyOnceWith('fixture-code')
+    expect((await web.notion()).installedServerId).toBeUndefined()
+    await web.expectUnregistered()
   })
 })
 
@@ -536,6 +846,43 @@ describe('目标来源拒绝与握手授权', () => {
 })
 
 describe('会话订阅转发与清理', () => {
+  it('waits for old session cleanup and restores two viewers on their original subscriptions', async () => {
+    const entered = Promise.withResolvers<void>()
+    const exited = Promise.withResolvers<void>()
+    const release = vi.spyOn(McpManager.prototype, 'releaseSession').mockImplementationOnce(async () => {
+      entered.resolve()
+      await exited.promise
+    })
+    const app = await setup({ sessionIdleMs: 200 })
+    const auth = await cookie(app.authUrl)
+    const sessionId = await pickSession(app.url, auth)
+    const first = await connect(app.url, auth)
+    const second = await connect(app.url, auth)
+    const subscribe = (socket: WebSocket, subscriptionId: string) => {
+      const next = nextConversationFrame(socket)
+      socket.send(JSON.stringify({ type: 'subscribe', sessionId, subscriptionId }))
+      return next
+    }
+    try {
+      const snapshots = await Promise.all([subscribe(first, 'first'), subscribe(second, 'second')])
+      expect(snapshots.map(frame => frame.type)).toEqual(['snapshot', 'snapshot'])
+      first.send(JSON.stringify({ type: 'unsubscribe', subscriptionId: 'first' }))
+      await new Promise(resolve => setTimeout(resolve, 230))
+      expect(release).not.toHaveBeenCalled()
+      second.send(JSON.stringify({ type: 'unsubscribe', subscriptionId: 'second' }))
+      await entered.promise
+      const waiting = await Promise.all([subscribe(first, 'restore-first'), subscribe(second, 'restore-second')])
+      expect(waiting).toEqual(['restore-first', 'restore-second'].map(subscriptionId =>
+        ({ type: 'subscription_restoring', sessionId, subscriptionId })))
+      const restored = Promise.all([nextConversationFrame(first), nextConversationFrame(second)])
+      exited.resolve()
+      const frames = await restored
+      expect(frames.map(frame => frame.subscriptionId)).toEqual(['restore-first', 'restore-second'])
+      expect(frames.map(frame => frame.snapshot)).toEqual(snapshots.map(frame => frame.snapshot))
+      expect(release).toHaveBeenCalledTimes(1)
+    } finally { exited.resolve() }
+  })
+
   it('握手不订阅，目标编号收到真实空快照，多页面共享会话', async () => {
     const app = await setup()
     const credentials = await cookie(app.authUrl)

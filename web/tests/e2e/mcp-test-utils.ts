@@ -27,7 +27,7 @@ export function declaredToolNames(request: McpModelRequest) {
   return (request.tools ?? []).map(tool => tool.function.name)
 }
 
-export async function mcpTestServer(options: Pick<WebServerOptions, 'modelOptions' | 'mcpClientMetadataBaseUrl'> = {}) {
+export async function mcpTestServer(options: Pick<WebServerOptions, 'modelOptions' | 'mcpClientMetadataBaseUrl' | 'sessionIdleMs'> = {}) {
   const root = await mkdtemp(join(tmpdir(), 'si-mcp-e2e-'))
   const cwd = join(root, 'workspace')
   await mkdir(cwd)
@@ -50,30 +50,61 @@ export async function mcpTestServer(options: Pick<WebServerOptions, 'modelOption
   }
 }
 
-export async function openMcpSettings(page: Page) {
-  await page.getByRole('button', { name: '设置', exact: true }).click()
-  const settings = page.getByRole('dialog', { name: '设置', exact: true })
-  await settings.getByRole('button', { name: 'MCP', exact: true }).click()
+async function selectContentArea(page: Page, name: '首页' | '插件') {
+  await page.getByRole('combobox', { name: '内容区', exact: true }).click()
+  await page.getByRole('option', { name, exact: true }).click()
+}
+
+export async function openMcpSettings(page: Page, name?: string) {
+  const settings = page.getByRole('region', { name: '插件', exact: true })
+  if (!(await settings.isVisible())) await selectContentArea(page, '插件')
+  if (name) await selectMcpServer(page, name)
   return settings
+}
+
+export async function selectMcpServer(page: Page, name: string) {
+  await page.getByRole('navigation', { name: '已安装', exact: true }).getByRole('button', { name, exact: true }).click()
+  return page.getByRole('region', { name: '插件', exact: true }).getByRole('article', { name, exact: true })
+}
+
+export async function returnToChat(page: Page) {
+  await selectContentArea(page, '首页')
+}
+
+export async function installBrowserPlugin(page: Page) {
+  const plugins = await openMcpSettings(page)
+  await plugins.getByRole('list', { name: '推荐', exact: true }).getByRole('button', { name: '浏览器操控', exact: true }).click()
+  await plugins.getByRole('button', { name: '安装', exact: true }).click()
+  const toggle = plugins.getByRole('switch', { name: '启用 浏览器操控', exact: true })
+  const download = page.getByRole('dialog', { name: '安装 浏览器操控', exact: true })
+    .getByRole('button', { name: '下载并安装', exact: true })
+  await expect(download.or(toggle).first()).toBeVisible({ timeout: 40_000 })
+  if (await download.isVisible()) await download.click()
+  await expect(toggle).toBeChecked({ timeout: 200_000 })
+  await returnToChat(page)
 }
 
 export async function registerMcpServer(settings: Awaited<ReturnType<typeof openMcpSettings>>, config: {
   name: string; url: string; token?: string
 }) {
-  await settings.getByRole('button', { name: '添加服务' }).click()
-  await settings.getByLabel('服务名称').fill(config.name)
-  await settings.getByLabel('服务地址').fill(config.url)
+  const page = settings.page()
+  const add = settings.getByRole('button', { name: '添加自定义 MCP 服务器', exact: true })
+  if (!(await add.isVisible())) await page.getByRole('button', { name: '官方插件', exact: true }).click()
+  await add.click()
+  const dialog = page.getByRole('dialog', { name: '添加自定义 MCP 服务器', exact: true })
+  await dialog.getByLabel('服务名称').fill(config.name)
+  await dialog.getByLabel('服务地址').fill(config.url)
   if (config.token !== undefined) {
-    try { await settings.getByLabel('访问令牌', { exact: true }).fill(config.token) }
+    try { await dialog.getByLabel('访问令牌', { exact: true }).fill(config.token) }
     catch { throw new Error('访问令牌输入失败，内容已省略') }
   } else {
-    await settings.getByRole('combobox', { name: '授权方式' }).click()
-    await settings.page().getByRole('option', { name: '浏览器 OAuth', exact: true }).click()
+    await dialog.getByRole('combobox', { name: '授权方式' }).click()
+    await page.getByRole('option', { name: '浏览器 OAuth', exact: true }).click()
   }
-  await settings.getByRole('button', { name: '保存', exact: true }).click()
-  const row = settings.getByRole('article', { name: config.name, exact: true })
-  await expect(row.getByRole('switch', { name: `切换 ${config.name}`, exact: true })).not.toBeChecked()
-  return row
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  const detail = settings.getByRole('article', { name: config.name, exact: true })
+  await expect(detail).toBeVisible()
+  return detail
 }
 
 export async function mcpTools(page: Page, name: string) {

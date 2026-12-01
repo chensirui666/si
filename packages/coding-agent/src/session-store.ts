@@ -692,6 +692,19 @@ export class SessionStore {
     }
   }
 
+  pruneMcpToolLoads(references: readonly Pick<McpToolIdentity, 'serverId' | 'credentialRef'>[]): void {
+    if (this.uncertain) throw new SessionWriteError('unconfirmed')
+    try {
+      this.db.prepare(`DELETE FROM session_mcp_tool_loads AS saved WHERE NOT EXISTS (
+        SELECT 1 FROM json_each(?) AS active
+        WHERE json_extract(active.value, '$.serverId') = saved.server_id
+          AND json_extract(active.value, '$.credentialRef') = saved.credential_ref
+      )`).run(JSON.stringify(references))
+    } catch (error) {
+      throw new SessionWriteError(sqliteCode(error) === 13 ? 'storage-full' : 'write-failed', error)
+    }
+  }
+
   loadSession(id: string): SessionHistory | undefined {
     try {
       if (this.uncertain) throw new Error('Commit state unknown')

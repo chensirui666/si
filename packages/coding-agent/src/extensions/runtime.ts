@@ -35,7 +35,7 @@ export type ExtensionEvents = {
   tool_execution_end: ToolIdentity & { result: ToolResultMessage; isError: boolean }
   agent_before_settle: Settle & { outcome: 'completed' | 'aborted' | 'error'; context: { llmMessages: ModelMessage[]; canContinue: boolean } }
   agent_settled: { aborted: boolean }
-  session_shutdown: { reason: 'quit' }
+  session_shutdown: { reason: 'idle' | 'quit' }
   agent_start: Record<never, never>
   agent_end: { messages: ModelMessage[] }
   message_start: { message: ModelMessage }

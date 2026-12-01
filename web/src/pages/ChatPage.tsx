@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { errorNotice, NoticeText, noticeSummary, type Notice } from '../i18n/messages'
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
-import { AlarmClockIcon, CalendarClockIcon, ChevronDownIcon, FolderOpenIcon, FolderPlusIcon, HouseIcon, PlusIcon, XIcon } from 'lucide-react'
+import { AlarmClockIcon, CalendarClockIcon, ChevronDownIcon, FolderOpenIcon, FolderPlusIcon, HouseIcon, PlugIcon, PlusIcon, XIcon } from 'lucide-react'
 import type { ModelDiscovery, ModelSelection } from '@agent-learning/model'
 import type { AbortRequest, AbortResult, ExtensionNotice, PermissionMode, ScheduleView, SessionSummary, StartSessionResult, StartSessionRequest, SubmitMessageResult, SubmitMessageRequest, WorkspaceView } from '@agent-learning/server/protocol'
 import { SettingsButton, SettingsDialog } from '../components/SettingsDialog'
@@ -10,6 +10,7 @@ import { ChatFileDrop } from '../components/ChatFileDrop'
 import { DraftAttachments } from '../components/MessageAttachments'
 import { PlanReview } from '../components/PlanReview'
 import { GoalBar } from '../components/GoalBar'
+import { PluginsPage, PluginsSidebar, type PluginSelection } from './PluginsPage'
 import { useAttachmentDrafts } from '../chat/attachment-drafts'
 import { PermissionPicker } from '../components/PermissionPicker'
 import { ModelPicker } from '../components/ModelPicker'
@@ -21,7 +22,7 @@ import { MessageList } from '../components/MessageList'
 import { BackgroundTasks } from '../components/BackgroundTasks'
 import { NewChatParticles } from '../components/NewChatParticles'
 import { ScheduleActionDialog, ScheduleCreateDialog, ScheduledTasks, ScheduledTaskSidebar, useScheduleCatalog, type ScheduleDialogRequest } from '../components/ScheduledTasks'
-import { getModels as queryModels, getWorkspaces as queryWorkspaces, pickWorkspace as chooseWorkspace, getSessions as querySessions, startSession as postFirstMessage, saveModelSelection, getDefaultPermission as queryDefaultPermission, saveDefaultPermission, saveSessionPermission, getWebSettings, getMcpServers, abortMessage as postAbort, submitMessage as postMessage, subscribe as subscribeToChat, createSession, stopSession, type StopSessionResult } from '../chat/client'
+import { getModels as queryModels, getWorkspaces as queryWorkspaces, pickWorkspace as chooseWorkspace, getSessions as querySessions, startSession as postFirstMessage, saveModelSelection, getDefaultPermission as queryDefaultPermission, saveDefaultPermission, saveSessionPermission, getWebSettings, getMcpServers, getOfficialPlugins, abortMessage as postAbort, submitMessage as postMessage, subscribe as subscribeToChat, createSession, stopSession, type StopSessionResult } from '../chat/client'
 import { Button } from '../components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select'
 import { Sidebar, SidebarDismiss, SidebarProvider, SidebarTrigger, useSidebar } from '../components/ui/sidebar'
@@ -51,13 +52,13 @@ type StopState = { pending: true } | { pending: false; result: StopSessionResult
 
 type AbortState = { runId: string; status: 'pending' | 'unconfirmed'; error?: Notice }
 
-type SidebarSection = 'home' | 'scheduled'
+type MainSection = 'home' | 'scheduled' | 'plugins'
 
-function SectionPicker({ section, onChange }: { section: SidebarSection; onChange(next: SidebarSection): void }) {
+function SectionPicker({ section, onChange }: { section: MainSection; onChange(next: MainSection): void }) {
   const { t } = useTranslation()
   const { dismissOnMobile } = useSidebar()
   return <Select value={section} onValueChange={value => {
-    onChange(value === 'scheduled' ? 'scheduled' : 'home')
+    onChange(value === 'scheduled' || value === 'plugins' ? value : 'home')
     dismissOnMobile()
   }}>
     <SelectTrigger className="sidebar-section" aria-label={t('sidebar.section')}><SelectValue /></SelectTrigger>
@@ -70,6 +71,11 @@ function SectionPicker({ section, onChange }: { section: SidebarSection; onChang
       <SelectItem value="scheduled">
         <span className="sidebar-section-value">
           <span className="sidebar-section-icon" data-tone="gold" aria-hidden="true"><CalendarClockIcon /></span><span>{t('schedule.title')}</span>
+        </span>
+      </SelectItem>
+      <SelectItem value="plugins">
+        <span className="sidebar-section-value">
+          <span className="sidebar-section-icon" data-tone="teal" aria-hidden="true"><PlugIcon /></span><span>{t('plugins.title')}</span>
         </span>
       </SelectItem>
     </SelectContent>
@@ -103,8 +109,9 @@ function useServerView<T>(load: () => Promise<T>, failure: Notice['key']) {
 export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = queryDefaultPermission, getModels = queryModels, getWorkspaces = queryWorkspaces, getSessions = querySessions, startSession = postFirstMessage, pickWorkspace: pickDirectory = chooseWorkspace, submitMessage = postMessage, abortMessage = postAbort }: Props) {
   const { t, i18n } = useTranslation()
   const [state, setState] = useState(initialState)
-  const [section, setSection] = useState<SidebarSection>('home')
-  const activeSection = useRef<SidebarSection>('home')
+  const [section, setSection] = useState<MainSection>('home')
+  const activeSection = useRef<MainSection>('home')
+  const [pluginSelection, setPluginSelection] = useState<PluginSelection>({ kind: 'catalog' })
   const homeSessionId = useRef<string | null>(null)
   const [scheduleRevision, setScheduleRevision] = useState(0)
   const scheduleCatalog = useScheduleCatalog(scheduleRevision, section === 'scheduled')
@@ -168,6 +175,11 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
   const { view: workspaces, error: workspaceError, apply: applyWorkspaces, refresh: refreshWorkspaces, invalidate: invalidateWorkspaces } = useServerView(getWorkspaces, 'chat.workspaceReadFailed')
   const { view: webSettings, error: webSettingsError, apply: applyWebSettings, refresh: refreshWebSettings, invalidate: invalidateWebSettings } = useServerView(getWebSettings, 'chat.webSettingsReadFailed')
   const { view: mcpServers, error: mcpError, refresh: refreshMcpServers, invalidate: invalidateMcpServers } = useServerView(getMcpServers, 'mcp.readFailed')
+  const { view: officialPlugins, error: pluginError, refresh: refreshOfficialPlugins, invalidate: invalidateOfficialPlugins } = useServerView(getOfficialPlugins, 'plugins.readFailed')
+  const refreshPlugins = useCallback(() => {
+    void refreshMcpServers()
+    if (activeSection.current === 'plugins') void refreshOfficialPlugins()
+  }, [refreshMcpServers, refreshOfficialPlugins])
   const { view: sessions, error: listError, refresh: refreshSessions, invalidate: invalidateSessions, setView: setSessions } = useServerView(getSessions, 'chat.sessionReadFailed')
   const refreshSessionDirectory = useCallback(() => {
     void refreshSessions()
@@ -215,7 +227,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
   }, [saveNotice])
   const [pickError, setPickError] = useState<Notice | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  useEffect(() => { if (settingsOpen) void refreshMcpServers() }, [settingsOpen, refreshMcpServers])
+  useEffect(() => { if (section === 'plugins') refreshPlugins() }, [section, refreshPlugins])
   const settingsButton = useRef<HTMLButtonElement>(null)
   const sidebarButton = useRef<HTMLButtonElement>(null)
   const editor = useRef<HTMLDivElement>(null)
@@ -332,7 +344,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
     }
   }, [sessionId, planId, state.connection, state.snapshot])
 
-  const openSession = useCallback((id: string | null, userSection?: SidebarSection) => {
+  const openSession = useCallback((id: string | null, userSection?: MainSection) => {
     initialized.current = true
     if (userSection) {
       navigation.current++
@@ -359,10 +371,11 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
     openSession(schedule.sessionId, 'scheduled')
   }
 
-  function switchSection(next: SidebarSection) {
+  function switchSection(next: MainSection) {
     if (next === activeSection.current) return
     if (next === 'home') openSession(homeSessionId.current, 'home')
-    else openSession(selectedSchedule?.sessionId ?? null, 'scheduled')
+    else if (next === 'scheduled') openSession(selectedSchedule?.sessionId ?? null, 'scheduled')
+    else openSession(null, 'plugins')
   }
 
   useEffect(() => {
@@ -576,7 +589,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
         void refreshModels()
         void refreshWorkspaces()
         void refreshWebSettings()
-        void refreshMcpServers()
+        refreshPlugins()
         refreshSessionDirectory()
         void refreshPermission()
       }
@@ -603,7 +616,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
       updateSubmissions(submissionsRef.current)
       setState(next)
     }, refreshModels, refreshWorkspaces, refreshWebSettings, refreshSessionDirectory, refreshPermission,
-    (notice, id) => showExtensionNotices(id, [notice]), refreshMcpServers)
+    (notice, id) => showExtensionNotices(id, [notice]), refreshPlugins)
     subscription.current = stop
     stop.setSession(selected.current)
     return () => {
@@ -612,6 +625,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
       invalidateWorkspaces()
       invalidateWebSettings()
       invalidateMcpServers()
+      invalidateOfficialPlugins()
       invalidateSessions()
       invalidatePermission()
       stop()
@@ -619,7 +633,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
       for (const timer of timers.current) clearTimeout(timer)
       timers.current.clear()
     }
-  }, [subscribe, refreshModels, refreshWorkspaces, refreshWebSettings, refreshMcpServers, refreshSessions, refreshSessionDirectory, invalidateModels, invalidateWorkspaces, invalidateWebSettings, invalidateMcpServers, invalidateSessions, refreshPermission, invalidatePermission, updateSubmissions, updateAbort, writeStorage, showExtensionNotices, settleSourceDraft])
+  }, [subscribe, refreshModels, refreshWorkspaces, refreshWebSettings, refreshPlugins, refreshSessions, refreshSessionDirectory, invalidateModels, invalidateWorkspaces, invalidateWebSettings, invalidateMcpServers, invalidateOfficialPlugins, invalidateSessions, refreshPermission, invalidatePermission, updateSubmissions, updateAbort, writeStorage, showExtensionNotices, settleSourceDraft])
 
   useEffect(() => {
     if (!sessions) return
@@ -1101,6 +1115,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
       : defaultPermission === 'read-only' ? { key: 'schedule.normalRequired' }
       : defaultPermission === null || planBusy ? { key: 'schedule.loading' } : undefined)
   const scheduleCreateAction = { onCreate: openScheduleCreate, createDisabled: firstPhase !== null }
+  const pluginCatalog = { plugins: officialPlugins, servers: mcpServers, selection: pluginSelection, onSelect: setPluginSelection }
 
 
   return (
@@ -1111,13 +1126,14 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
           <img src="/si-mark.svg" width={22} height={22} alt="SI" />
         </div>
         <SectionPicker section={section} onChange={switchSection} />
-        {section === 'scheduled' ? <ScheduledTaskSidebar schedules={scheduleCatalog.view} sessions={sessions} selectedId={selectedSchedule?.id}
+        {section === 'plugins' ? <PluginsSidebar {...pluginCatalog} />
+        : section === 'scheduled' ? <ScheduledTaskSidebar schedules={scheduleCatalog.view} sessions={sessions} selectedId={selectedSchedule?.id}
           onSelect={openScheduledSession} onRun={schedule => {
             openScheduledSession(schedule)
             setScheduleRun({ schedule, navigation: navigation.current })
           }} onDialog={setScheduleDialog} onChanged={refreshEditedSchedule} {...scheduleCreateAction} /> : <>
         <SidebarDismiss>
-          <Button className="sidebar-new-session" variant={isNew ? 'secondary' : 'ghost'} aria-label={t('chat.new')} aria-current={isNew ? 'page' : undefined} onClick={() => openNewSession()}>
+          <Button className="sidebar-section-action" variant={isNew ? 'secondary' : 'ghost'} aria-label={t('chat.new')} aria-current={isNew ? 'page' : undefined} onClick={() => openNewSession()}>
             <PlusIcon aria-hidden="true" />
             <span>{t('chat.new')}</span>
           </Button>
@@ -1174,11 +1190,13 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
       }} permissionSettings={{ mode: defaultPermission, busy: defaultPermissionBusy,
         readError: permissionReadError, saveError: defaultPermissionError,
         onSelect: changeDefaultPermission, onRetry: () => { setDefaultPermissionError(undefined); void refreshPermission() },
-      }} showQuestionWait mcpSettings={{ servers: mcpServers, error: mcpError, refresh: refreshMcpServers }} discovery={discovery} onChange={applyModels} webSettings={webSettings} webSettingsError={webSettingsError} onWebSettingsChange={result => {
+      }} showQuestionWait discovery={discovery} onChange={applyModels} webSettings={webSettings} webSettingsError={webSettingsError} onWebSettingsChange={result => {
         if (!mounted.current) return
         applyWebSettings(result)
         void refreshWebSettings()
       }} />
+      <PluginsPage {...pluginCatalog} hidden={section !== 'plugins'} error={pluginError ?? mcpError}
+        refreshPlugins={refreshOfficialPlugins} refreshServers={refreshMcpServers} />
       {section === 'scheduled' && !selectedSchedule && <ScheduledTasks catalog={scheduleCatalog} {...scheduleCreateAction} />}
       {scheduleDialog && <ScheduleActionDialog request={scheduleDialog}
         workspace={workspaces?.workspaces.find(item => item.id === scheduleDialog.schedule.workspaceId)}
@@ -1204,7 +1222,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
           if (trigger?.isConnected && !trigger.closest('[hidden]')) trigger.focus()
           else sidebarButton.current?.focus()
         }} />}
-      <div className="chat-workspace" hidden={section === 'scheduled' && !selectedSchedule}>
+      <div className="chat-workspace" hidden={section === 'plugins' || section === 'scheduled' && !selectedSchedule}>
       <div className="chat-page" data-new-session={isNew || undefined} data-connection={state.connection} data-session-id={sessionId ?? undefined}>
       {extensionNotices?.sessionId === sessionId && <div className="save-notice" role="status">
         {extensionNotices.notices.map(({ message, level }, index) => <div key={index} data-level={level}>{message}</div>)}

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, type Page } from './chinese-fixture'
 import { readLiveKey } from './live-key'
-import { declaredToolNames, mcpTestServer, observeMcpModelRequests, openMcpSettings, registerMcpServer, setupMcpChat } from './mcp-test-utils'
+import { declaredToolNames, mcpTestServer, observeMcpModelRequests, openMcpSettings, registerMcpServer, returnToChat, setupMcpChat } from './mcp-test-utils'
 import { startModelServer } from './model-server'
 import { addWorkspace, authorize, observe, ready, saveKey, seedSession, startBackend, stop } from './test-utils'
 
@@ -122,7 +122,7 @@ test('Feature 13 14 后端在写入后被杀掉，重启显示结果未知并交
   }
 })
 
-test('Feature 13 16/17 同次执行发现 MCP，停用服务后旧绑定无法发送', async ({ page }) => {
+for (const transport of ['http', 'stdio'] as const) test(`Code Mode 同次执行发现 ${transport} MCP，停用后旧绑定无法发送`, async ({ page }) => {
   const received: unknown[] = []
   const remote = createServer(async (request, response) => {
     if (request.method !== 'POST') { response.writeHead(405).end(); return }
@@ -148,12 +148,38 @@ test('Feature 13 16/17 同次执行发现 MCP，停用服务后旧绑定无法�
     backend = await mcpTestServer({ modelOptions: { baseURL: provider.baseURL } })
     const observed = await setupMcpChat(page, backend.authUrl, 'controlled-tracker-key')
     const endpoint = `http://127.0.0.1:${(remote.address() as { port: number }).port}/mcp`
-    const settings = await openMcpSettings(page)
-    const row = await registerMcpServer(settings, { name: 'tracker', url: endpoint, token: 'controlled-tracker' })
-    const toggle = row.getByRole('switch', { name: '切换 tracker', exact: true })
-    await toggle.click()
+    const invocationLog = join(backend.cwd, 'stdio-invocations.jsonl')
+    if (transport === 'http') {
+      const settings = await openMcpSettings(page)
+      await registerMcpServer(settings, { name: 'tracker', url: endpoint, token: 'controlled-tracker' })
+    } else {
+      const script = String.raw`
+        const fs = require('node:fs')
+        const lines = require('node:readline').createInterface({ input: process.stdin })
+        lines.on('line', line => {
+          const { id, method, params } = JSON.parse(line)
+          if (id === undefined) return
+          let result
+          if (method === 'initialize') result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'tracker', version: '1' } }
+          if (method === 'tools/list') result = { tools: [{ name: 'lookup_ticket', description: 'Read a ticket by id',
+            inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } }] }
+          if (method === 'tools/call') {
+            fs.appendFileSync(process.argv[1], JSON.stringify(params) + '\n')
+            result = { content: [{ type: 'text', text: 'T-42: active' }] }
+          }
+          console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
+        })
+      `
+      const response = await page.request.post(new URL('/api/mcp/servers', page.url()).href, {
+        headers: { Origin: new URL(page.url()).origin },
+        data: { transport, name: 'tracker', command: process.execPath, args: ['-e', script, invocationLog] },
+      })
+      expect(response.status()).toBe(201)
+      await openMcpSettings(page, 'tracker')
+    }
+    const toggle = page.getByRole('switch', { name: '启用 tracker', exact: true })
     await expect(toggle).toBeChecked()
-    await page.keyboard.press('Escape')
+    await returnToChat(page)
     for (const pause of [false, true]) {
       const offset = provider.exchanges.length
       await send(page, '查询工单 T-42')
@@ -172,10 +198,10 @@ test('Feature 13 16/17 同次执行发现 MCP，停用服务后旧绑定无法�
       if (pause) {
         await expect.poll(() => observed.updates.some(({ update: { change } }) => change.type === 'nested-tool'
           && change.record.name === 'bash' && change.record.id.startsWith(id + '/') && change.record.status === 'running')).toBe(true)
-        await openMcpSettings(page)
+        await openMcpSettings(page, 'tracker')
         await toggle.click()
         await expect(toggle).not.toBeChecked()
-        await page.keyboard.press('Escape')
+        await returnToChat(page)
         await writeFile(join(backend.cwd, 'release'), '')
       }
       await expect.poll(() => provider.exchanges.length).toBe(offset + 2)
@@ -194,7 +220,8 @@ test('Feature 13 16/17 同次执行发现 MCP，停用服务后旧绑定无法�
       followup.finish()
       await expect(page.getByText(pause ? '停用后没有查询' : 'T-42 当前有效', { exact: true })).toBeVisible()
     }
-    expect(received).toEqual([{ name: 'lookup_ticket', arguments: { id: 'T-42' } }])
+    const calls = transport === 'http' ? received : (await readFile(invocationLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    expect(calls).toEqual([{ name: 'lookup_ticket', arguments: { id: 'T-42' } }])
   } finally {
     await Promise.allSettled([backend?.close(), provider.close()])
     remote.closeAllConnections()
@@ -308,14 +335,14 @@ test.describe('Feature 13 真实模型验收', () => {
     }).toPass({ timeout: 45_000, intervals: [1000, 2000, 3500] })
     const execution = await live(page, tool, async () => {
       const settings = await openMcpSettings(page)
-      const row = await registerMcpServer(settings, { name: 'learn', url: endpoint, token: 'si-public-docs-verification' })
-      const toggle = row.getByRole('switch', { name: '切换 learn', exact: true })
+      await registerMcpServer(settings, { name: 'learn', url: endpoint, token: 'si-public-docs-verification' })
+      const toggle = page.getByRole('switch', { name: '启用 learn', exact: true })
       await expect(async () => {
         if (await toggle.isChecked()) return
         if (await toggle.getAttribute('aria-busy') !== 'true') await toggle.click()
         await expect(toggle).toBeChecked({ timeout: 12_000 })
       }).toPass({ timeout: 55_000, intervals: [1000, 1500] })
-      await page.keyboard.press('Escape')
+      await returnToChat(page)
       return `请实际调用一次 codemode 取回 ${url} 的原始英文标题。用 await searchTools("microsoft_docs_fetch") 查工具名，await describeTool(name) 核对 inputSchema 必填参数，然后在同一脚本 await tools[name]({url})。只 return 文档里的 Markdown 一级标题，最终原样引用标题。不要调用 tool_search 或其他直接工具。`
     })
     expect(execution.requests.every(request => !declaredToolNames(request).includes(tool))).toBe(true)

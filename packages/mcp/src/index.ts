@@ -1,3 +1,5 @@
+export { StdioMcpClient } from './stdio-client.js'
+export { validMcpToolList } from './client.js'
 export { McpClient, McpOutcomeUnknownError, McpRequestFailedError, type McpClientOptions } from './client.js'
 export { validateMcpArguments } from './input-schema.js'
 export {

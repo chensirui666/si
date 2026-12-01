@@ -151,6 +151,10 @@
 
 主 Agent 可用预先登记的角色或通用指令发起子任务。子 Agent 有独立历史，可在前台等答复或后台回报，也能用 `team` 联系同伴和主会话。原工具记录展示结果，任务卡片可以单独停止，`/stop` 停止当前聊天及其子会话的在途任务。 [技术设计](feature12/feature12-Multi-Agent技术设计.md) · [验收标准](feature12/feature12-Multi-Agent验收标准.md) · [验收记录](feature12/feature12-Multi-Agent验收记录.md)
 
+### 第十四步：独立 Chromium 浏览器验证
+
+用户从「插件」安装浏览器操控，Agent 可以打开正在运行的项目、复现页面问题、修改项目后复验。每个会话有独立的浏览器状态。 [技术设计](feature14/feature14-独立Chromium浏览器验证技术设计.md) · [验收标准](feature14/feature14-独立Chromium浏览器验证验收标准.md) · [验收记录](feature14/feature14-独立Chromium浏览器验证验收记录.md)
+
 ### 第十五步：持续目标 `/goal`
 
 用户在聊天里设定目标和完成条件。Agent 在原会话按已保存的结果分轮推进，完成后在聊天里留下结论和验证依据。目标条提供暂停、继续和删除。 [技术设计](feature15/feature15-持续目标技术设计.md) · [验收标准](feature15/feature15-持续目标验收标准.md) · [验收记录](feature15/feature15-持续目标验收记录.md)

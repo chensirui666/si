@@ -32,8 +32,8 @@ interface CallAttempt {
 }
 
 export class McpOutcomeUnknownError extends Error {
-  constructor() {
-    super('The remote MCP tool result is unknown')
+  constructor(message = 'The remote MCP tool result is unknown') {
+    super(message)
     this.name = 'McpOutcomeUnknownError'
   }
 }
@@ -104,17 +104,7 @@ export class McpClient {
   }
 
   async listTools(): Promise<Tool[]> {
-    const tools = await this.client.listTools()
-    const names = new Set<string>()
-    for (const tool of tools) {
-      if (!tool.name || names.has(tool.name) ||
-        (tool.description !== undefined && typeof tool.description !== 'string') ||
-        (tool.title !== undefined && typeof tool.title !== 'string')) {
-        throw new Error('The MCP server returned an invalid tool definition')
-      }
-      names.add(tool.name)
-    }
-    return tools
+    return validMcpToolList(await this.client.listTools())
   }
 
   onClose(listener: () => void): () => void {
@@ -138,7 +128,7 @@ export class McpClient {
     return this.calls.run(attempt, async () => {
       try {
         const result = await this.client.callTool(name, args, { signal })
-        if (!result.content.every(isContentBlock) || (result.isError !== undefined && typeof result.isError !== 'boolean')) {
+        if (!validMcpToolResult(result)) {
           throw new McpOutcomeUnknownError()
         }
         return result
@@ -195,6 +185,26 @@ export class McpClient {
   private disconnect(): void {
     void this.close().catch(() => {})
   }
+}
+
+export function validMcpToolList(tools: Tool[]): Tool[] {
+  const names = new Set<string>()
+  for (const tool of tools) {
+    const schema = tool?.inputSchema
+    if (!tool || typeof tool.name !== 'string' || !tool.name || names.has(tool.name) ||
+      (tool.description !== undefined && typeof tool.description !== 'string') ||
+      (tool.title !== undefined && typeof tool.title !== 'string') ||
+      !schema || typeof schema !== 'object' || Array.isArray(schema) ||
+      (schema.type !== undefined && schema.type !== 'object')) {
+      throw new Error('The MCP server returned an invalid tool definition')
+    }
+    names.add(tool.name)
+  }
+  return tools
+}
+
+export function validMcpToolResult(result: CallToolResult): boolean {
+  return result.content.every(isContentBlock) && (result.isError === undefined || typeof result.isError === 'boolean')
 }
 
 function isContentBlock(value: unknown): boolean {

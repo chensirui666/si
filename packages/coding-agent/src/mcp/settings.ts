@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { isAbsolute, join } from 'node:path';
 import {
   McpCredentialStore,
   readCredentialFile,
@@ -8,16 +8,30 @@ import {
 } from '@agent-learning/credentials';
 import type { McpOAuthState } from '@agent-learning/mcp';
 
-export interface StoredMcpServer {
+interface StoredMcpService {
   id: string;
   name: string;
-  url: string;
   enabled: boolean;
   connectRequested?: boolean;
+  credentialRef: string;
+  pluginId?: string;
+}
+
+export interface StoredHttpMcpServer extends StoredMcpService {
+  transport?: 'http';
+  url: string;
   authMode: 'token' | 'oauth';
   clientId?: string;
-  credentialRef: string;
 }
+
+export interface StoredStdioMcpServer extends StoredMcpService {
+  transport: 'stdio';
+  command: string;
+  args: string[];
+  cwd: string;
+}
+
+export type StoredMcpServer = StoredHttpMcpServer | StoredStdioMcpServer;
 
 export class McpSettingsError extends Error {
   constructor(message: string, readonly statusCode = 400) { super(message); }
@@ -56,18 +70,54 @@ function field(value: unknown, label: string, max: number): string | undefined {
   return value.trim() || undefined;
 }
 
-function validServer(server: unknown): server is StoredMcpServer {
-  if (!isRecord(server) || typeof server.id !== 'string' || !uuid.test(server.id) ||
-      typeof server.credentialRef !== 'string' || !uuid.test(server.credentialRef) ||
-      typeof server.name !== 'string' || !server.name.trim() || server.name.length > 80 ||
-      typeof server.enabled !== 'boolean' ||
-      (server.connectRequested !== undefined && typeof server.connectRequested !== 'boolean') ||
-      (server.authMode !== 'token' && server.authMode !== 'oauth') ||
-      (server.clientId !== undefined && (server.authMode !== 'oauth' || typeof server.clientId !== 'string'))) return false;
-  return serverUrl(server.url) === server.url;
+function stdioCommand(value: unknown): string {
+  const command = field(value, 'program', 4096);
+  if (!command) throw new McpSettingsError('Enter an MCP program.');
+  return command;
 }
 
-export function credentialBinding(server: StoredMcpServer) {
+function stdioArgs(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 128 ||
+      value.some(arg => typeof arg !== 'string' || arg.length > 32768 || arg.includes('\0'))) {
+    throw new McpSettingsError('Invalid MCP arguments.');
+  }
+  return [...value];
+}
+
+export function stdioConfig({ command, args, cwd }: Pick<StoredStdioMcpServer, 'command' | 'args' | 'cwd'>): string {
+  return 'sha256:' + createHash('sha256').update(JSON.stringify([command, args, cwd])).digest('hex');
+}
+
+function validServer(server: unknown): server is StoredMcpServer {
+  if (!isRecord(server) || typeof server.id !== 'string' || !uuid.test(server.id) ||
+      typeof server.credentialRef !== 'string' ||
+      typeof server.name !== 'string' || !server.name.trim() || server.name.length > 80 ||
+      typeof server.enabled !== 'boolean' ||
+      (server.pluginId !== undefined && (typeof server.pluginId !== 'string' || !/^[a-z0-9-]+$/.test(server.pluginId))) ||
+      (server.connectRequested !== undefined && typeof server.connectRequested !== 'boolean')) return false;
+  if (server.transport === 'stdio') {
+    const command = stdioCommand(server.command);
+    const args = stdioArgs(server.args);
+    return command === server.command && Array.isArray(server.args) && typeof server.cwd === 'string'
+      && isAbsolute(server.cwd) && server.credentialRef === stdioConfig({ command, args, cwd: server.cwd });
+  }
+  return (server.transport === undefined || server.transport === 'http') && uuid.test(server.credentialRef) &&
+    (server.authMode === 'token' || server.authMode === 'oauth') &&
+    (server.clientId === undefined || (server.authMode === 'oauth' && typeof server.clientId === 'string')) &&
+    serverUrl(server.url) === server.url;
+}
+
+function uniqueServerFields(servers: StoredMcpServer[]): boolean {
+  const custom = servers.filter(server => !server.pluginId);
+  const official = servers.filter(server => server.pluginId);
+  const http = servers.filter(server => server.transport !== 'stdio');
+  return new Set(custom.map(server => server.name.toLowerCase())).size === custom.length
+    && new Set(official.map(server => server.pluginId)).size === official.length
+    && new Set(http.map(server => server.credentialRef)).size === http.length;
+}
+
+export function credentialBinding(server: StoredHttpMcpServer) {
   return { id: server.credentialRef, serverId: server.id, url: server.url, authMode: server.authMode };
 }
 
@@ -86,10 +136,12 @@ export class McpSettingsStore {
 
   async save(input: unknown, id: string | undefined, onCommit?: (server: StoredMcpServer) => void): Promise<Committed<StoredMcpServer>> {
     if (!isRecord(input)) throw new McpSettingsError('Invalid MCP service settings.');
-    const { authMode } = input;
-    if (authMode !== 'token' && authMode !== 'oauth') throw new McpSettingsError('Choose an MCP authorization method.');
     const name = field(input.name, 'service name', 80);
     if (!name) throw new McpSettingsError('Enter an MCP service name.');
+    if (input.transport === 'stdio') return this.saveStdio(name, input, id, onCommit);
+    if (input.transport !== undefined && input.transport !== 'http') throw new McpSettingsError('Invalid MCP transport.');
+    const { authMode } = input;
+    if (authMode !== 'token' && authMode !== 'oauth') throw new McpSettingsError('Choose an MCP authorization method.');
     const url = serverUrl(input.url);
     const token = field(input.token, 'access token', 8192);
     const clientId = field(input.clientId, 'OAuth Client ID', 1024);
@@ -100,13 +152,14 @@ export class McpSettingsStore {
     return this.change(async servers => {
       const index = id === undefined ? -1 : servers.findIndex(server => server.id === id);
       if (id !== undefined && index < 0) throw new McpSettingsError('MCP service not found.', 404);
-      if (servers.some(server => server.id !== id && server.name.toLowerCase() === name.toLowerCase())) {
+      if (servers.some(server => server.id !== id && !server.pluginId && server.name.toLowerCase() === name.toLowerCase())) {
         throw new McpSettingsError('An MCP service with that name already exists.', 409);
       }
       const previous = servers[index];
-      const sameConnection = previous?.url === url && previous.authMode === authMode && previous.clientId === clientId;
-      let current: StoredMcpServer;
-      if (previous && sameConnection && !token && !secret) {
+      if (previous?.pluginId) throw new McpSettingsError('Official plugin settings cannot be edited.', 409);
+      const sameConnection = previous?.transport !== 'stdio' && previous?.url === url && previous.authMode === authMode && previous.clientId === clientId;
+      let current: StoredHttpMcpServer;
+      if (previous?.transport !== 'stdio' && previous && sameConnection && !token && !secret) {
         current = { ...previous, name };
       } else {
         if (authMode === 'token' && !token) throw new McpSettingsError('Enter an access token for this MCP URL.');
@@ -120,6 +173,44 @@ export class McpSettingsStore {
       else servers[index] = current;
       return { value: current, write: true };
     }, true, onCommit);
+  }
+
+  private saveStdio(name: string, input: Record<string, unknown>, id: string | undefined,
+    onCommit?: (server: StoredMcpServer) => void): Promise<Committed<StoredMcpServer>> {
+    const command = stdioCommand(input.command);
+    const args = stdioArgs(input.args);
+    return this.change(servers => {
+      const index = id === undefined ? -1 : servers.findIndex(server => server.id === id);
+      if (id !== undefined && index < 0) throw new McpSettingsError('MCP service not found.', 404);
+      const previous = servers[index];
+      if (previous?.pluginId) throw new McpSettingsError('Official plugin settings cannot be edited.', 409);
+      if (servers.some(server => server.id !== id && !server.pluginId && server.name.toLowerCase() === name.toLowerCase())) {
+        throw new McpSettingsError('An MCP service with that name already exists.', 409);
+      }
+      const cwd = previous?.transport === 'stdio' ? previous.cwd : process.cwd();
+      const credentialRef = stdioConfig({ command, args, cwd });
+      const sameConnection = previous?.transport === 'stdio' && previous.credentialRef === credentialRef;
+      const current: StoredStdioMcpServer = {
+        transport: 'stdio', id: id ?? randomUUID(), name, command, args, cwd, credentialRef,
+        enabled: sameConnection && previous.enabled, connectRequested: sameConnection && previous.connectRequested,
+      };
+      if (index < 0) servers.push(current);
+      else servers[index] = current;
+      return { value: current, write: true };
+    }, true, onCommit);
+  }
+
+  commitOfficial(server: StoredMcpServer, onCommit?: (server: StoredMcpServer) => void,
+    prepare?: () => Promise<void>): Promise<Committed<StoredMcpServer>> {
+    if (!server.pluginId || !server.enabled || !validServer(server)) throw new McpSettingsError('Invalid official MCP plugin.');
+    return this.change(async servers => {
+      if (servers.some(current => current.pluginId === server.pluginId || current.id === server.id)) {
+        throw new McpSettingsError('The MCP plugin is already installed.', 409);
+      }
+      await prepare?.();
+      servers.push(server);
+      return { value: server, write: true };
+    }, false, onCommit);
   }
 
   setEnabled(id: string, enabled: boolean, onCommit?: (server: StoredMcpServer) => void): Promise<Committed<StoredMcpServer>> {
@@ -158,10 +249,9 @@ export class McpSettingsStore {
       const file = JSON.parse(content);
       if (file.version === 1 && Array.isArray(file.servers) && file.servers.every(validServer)
         && new Set(file.servers.map((server: StoredMcpServer) => server.id)).size === file.servers.length
-        && new Set(file.servers.map((server: StoredMcpServer) => server.credentialRef)).size === file.servers.length
-        && new Set(file.servers.map((server: StoredMcpServer) => server.name.toLowerCase())).size === file.servers.length) {
+        && uniqueServerFields(file.servers)) {
         // Earlier versions saved new services as enabled before the user connected them.
-        return file.servers.map((server: StoredMcpServer) => server.enabled && !server.connectRequested
+        return file.servers.map((server: StoredMcpServer) => server.transport !== 'stdio' && !server.pluginId && server.enabled && !server.connectRequested
           ? { ...server, enabled: false }
           : server);
       }
@@ -186,7 +276,7 @@ export class McpSettingsStore {
         onCommit?.(value);
         if (prune) {
           try {
-            await this.credentials.prune(new Set(servers.map(server => server.credentialRef)));
+            await this.credentials.prune(new Set(servers.filter(server => server.transport !== 'stdio').map(server => server.credentialRef)));
           } catch {
             committed.error = cleanupError;
           }

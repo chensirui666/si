@@ -88,6 +88,19 @@ describe('browser subscription', () => {
     expect(Socket.instances).toEqual([ws])
   })
 
+  it('waits on the original subscription while the server restores an idle session', () => {
+    start(); socket().open()
+    const ws = socket()
+    const subscriptionId = ws.id
+    ws.frame({ type: 'subscription_restoring', sessionId, subscriptionId })
+    vi.advanceTimersByTime(30_000)
+    expect(Socket.instances).toEqual([ws])
+    expect(ws.id).toBe(subscriptionId)
+    expect(current()).toMatchObject({ connection: 'awaitingSnapshot', connectionNotice: 'chat.restoring', slow: false })
+    snapshot()
+    expect(current()).toMatchObject({ connection: 'ready', snapshot: empty, connectionNotice: undefined })
+  })
+
   it('握手后仍等待当前编号的有效快照，旧编号和不完整快照不能使页面就绪', () => {
     start()
     expect(current().connection).toBe('connecting')

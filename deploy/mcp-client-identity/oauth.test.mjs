@@ -17,6 +17,7 @@ test('serves canonical SI identity documents for the shared and server-specific 
     assert.deepEqual(await response.json(), {
       client_id: clientId,
       client_name: 'SI',
+      logo_uri: `${origin}/oauth/si-mark.png`,
       application_type: 'native',
       redirect_uris: [callback],
       grant_types: ['authorization_code', 'refresh_token'],
@@ -32,6 +33,13 @@ test('serves canonical SI identity documents for the shared and server-specific 
     `${origin}/api/oauth`,
     'https://preview.example.com/oauth/client.json',
   ]) assert.equal(fetch(new Request(url)).status, 404)
+
+  const logo = fetch(new Request(`${origin}/oauth/si-mark.png`))
+  assert.equal(logo.status, 200)
+  assert.equal(logo.headers.get('content-type'), 'image/png')
+  const bytes = Buffer.from(await logo.arrayBuffer())
+  assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+  assert.ok(bytes.length < 100_000)
 
   const forwarded = fetch(new Request('http://si-oauth.example.com/oauth/client.json'))
   assert.equal(forwarded.status, 200)

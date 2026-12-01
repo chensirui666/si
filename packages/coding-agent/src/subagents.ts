@@ -61,6 +61,7 @@ export class Subagents {
   constructor(private readonly options: {
     store: SessionStore
     get(id: string): AgentSession | undefined
+    whenAvailable?(id: string, signal: AbortSignal): Promise<AgentSession | undefined>
     activeRun(id: string): string | undefined
     members(root: string): string[]
     create(summary: SessionSummary, permission: PermissionMode): AgentSession
@@ -69,10 +70,15 @@ export class Subagents {
     projectEnabled(id: string): Promise<boolean>
     models(): Promise<ModelDiscovery>
     stopBash(ids: ReadonlySet<string>): Promise<FinishedBashJob[]>
+    onActivityChanged?(root: string): void
     home?: string
   }) {}
 
   private get store() { return this.options.store }
+
+  hasActiveWork(root: string) {
+    return this.stopping.has(root) || [...this.batches.values()].some(batch => batch.root === root)
+  }
 
   toolPolicy(id: string) { return this.options.get(id)?.toolPolicy }
 
@@ -165,9 +171,11 @@ export class Subagents {
       } finally {
         for (const session of sessions) session.finishSessionStop()
         this.stopping.delete(root)
+        this.options.onActivityChanged?.(root)
       }
     })
     this.stopping.set(root, pending)
+    this.options.onActivityChanged?.(root)
     return pending
   }
 
@@ -312,7 +320,9 @@ export class Subagents {
       const output = this.latestAnswer(targetId)
       return { sessionId: targetId, output, ...(output === null && { message: '同伴尚无已完成答复。' }) }
     }
-    const target = this.options.get(targetId)
+    const target = this.options.whenAvailable
+      ? await this.options.whenAvailable(targetId, signal)
+      : this.options.get(targetId)
     if (!target) throw new Error('目标会话不可用。')
     const message = args.message?.trim()
     if (!message) throw new Error('请填写要传递的消息。')
@@ -431,9 +441,11 @@ export class Subagents {
       } finally {
         admit(null)
         this.batches.delete(id)
+        this.options.onActivityChanged?.(root)
       }
     })
     this.batches.set(id, { root, controller, done })
+    this.options.onActivityChanged?.(root)
     void done.catch(error => console.error('子 Agent 任务收尾失败', error))
     if (background) {
       const receipt = single ? await admitted : undefined

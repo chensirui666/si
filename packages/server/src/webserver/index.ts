@@ -29,7 +29,7 @@ import type { BashJobsView, StopBashJobResult, GoalControlInput, ClientFrame, Co
 
 type SessionTarget = {
   subscribe(signal: AbortSignal): AsyncIterable<SessionSubscriptionEvent>
-} & Partial<Pick<AgentSession, 'submit' | 'abort' | 'close' | 'initialize' | 'selectModel' | 'selectPermissionMode' | 'reviewPlan' | 'getScheduledSettings' | 'submitScheduled' | 'updateQueue' | 'replyToQuestion' | 'freezeQueue' | 'controlGoal'>>
+} & Partial<Pick<AgentSession, 'submit' | 'abort' | 'close' | 'initialize' | 'selectModel' | 'selectPermissionMode' | 'reviewPlan' | 'getScheduledSettings' | 'submitScheduled' | 'updateQueue' | 'replyToQuestion' | 'freezeQueue' | 'controlGoal' | 'hasActiveWork'>>
 
 type Notification = Exclude<ServerFrame, { subscriptionId: string }>['type']
 
@@ -107,6 +107,7 @@ export type WebServerOptions = {
   modelOptions?: Parameters<typeof createModelStream>[1]
   compaction?: { triggerTokens: number; keepRecentTokens: number }
   now?: () => number
+  sessionIdleMs?: number
 }
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' }
 const maxBufferedBytes = 1024 * 1024
@@ -232,8 +233,7 @@ export class WebServer {
     this.webSettings = new WebSettings(options.webProviders ?? [createTavilyProvider(this.credentials)], this.credentials, options.webSettingsPath)
   }
   private createSessions(extensions: readonly ExtensionEntry[]) {
-    const runtime = this.runtime = new ToolRuntime()
-    const webTools = createWebTools(this.webSettings, runtime)
+    const runtime = this.runtime = new ToolRuntime(id => this.sessions.activityChanged(id))
     const stream = createModelStream(this.credentials, this.options.modelOptions)
     return new Sessions<SessionTarget>({
       resolveDirectory: id => this.workspaces.resolveDirectory(id),
@@ -245,7 +245,8 @@ export class WebServer {
       } }),
       getDefaultPermissionMode: () => this.readDefaultPermissionMode(),
       createSession: this.options.createSession ?? ((resolveDirectory, persistence, permissionMode, sessionId) => new AgentSession({
-        resolveDirectory, persistence, permissionMode, sessionId, extensions, stream, subagents: () => this.sessions.subagents, discoverModels: () => this.modelDiscovery(), tools: cwd => createTools(runtime, webTools, cwd, persistence?.summary.id ?? sessionId), compaction: this.options.compaction,
+        resolveDirectory, persistence, permissionMode, sessionId, extensions, stream, subagents: () => this.sessions.subagents, discoverModels: () => this.modelDiscovery(),
+        tools: cwd => createTools(runtime, createWebTools(this.webSettings, runtime, sessionId), cwd, sessionId), compaction: this.options.compaction,
         mcp: this.mcp, questionWait: () => this.readQuestionWaitSettings(),
         memory: {
           store: this.memoryStore,
@@ -256,6 +257,7 @@ export class WebServer {
           return this.schedules.manageFromChat(owner, input)
         } }),
         onScheduledRunFinished: id => this.scheduleRunner?.finished(id),
+        onActivityChanged: () => { if (sessionId) this.sessions.activityChanged(sessionId) },
         titleStream: stream, onTitleChanged: () => this.notify('sessions_changed'), attachments: this.attachments,
         referenceDirectory: resolve(this.sessionPath + '.files', 'references'),
         isWorkspaceRegistered: id => this.workspaces.isRegistered(id),
@@ -265,6 +267,14 @@ export class WebServer {
         documentationRoot: existsSync(resolve(siRoot, 'README.md')) && existsSync(resolve(siRoot, 'web/README.md')) ? siRoot : undefined,
       })),
       closeTools: () => runtime.close(),
+      releaseTools: async (id, owner) => {
+        const results = await Promise.allSettled([this.mcp?.releaseSession(owner), runtime.releaseSession(id)])
+        const failed = results.find(result => result.status === 'rejected')
+        if (failed) throw failed.reason
+      },
+      hasBackgroundJobs: id => runtime.hasSessionJobs(id),
+      onReleased: () => this.scheduleRunner?.rescan(),
+      idleMs: this.options.sessionIdleMs,
       onStarted: () => this.notify('sessions_changed'),
     })
   }
@@ -291,10 +301,13 @@ export class WebServer {
       }, 60 * 60 * 1000)
       this.attachmentCleanup.unref()
     }
-    const server = this.server = createServer((req, res) => { void this.handleHttp(req, res).catch(() => {
-      if (!res.headersSent) this.respond(res, 500, '服务暂时不可用')
-      else res.destroy()
-    }) })
+    const server = this.server = createServer((req, res) => {
+      const releases: (() => void)[] = []
+      void this.handleHttp(req, res, release => releases.push(release)).catch(() => {
+        if (!res.headersSent) this.respond(res, 500, '服务暂时不可用')
+        else res.destroy()
+      }).finally(() => { for (const release of releases) release() })
+    })
     const ws = this.ws = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024, perMessageDeflate: false })
     server.on('upgrade', (req, socket, head) => {
       if (this.closing) { socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); return }
@@ -320,6 +333,11 @@ export class WebServer {
       const stopCatalog = mcp.subscribeToolCatalog(catalog => this.store?.reconcileMcpToolLoads(catalog))
       this.stopWatchingMcp = () => { stopCatalog(); stopChanges() }
       await mcp.start()
+      const registeredMcp = mcp.registeredToolReferences()
+      if (registeredMcp) {
+        try { this.store?.pruneMcpToolLoads(registeredMcp) }
+        catch { console.error('无法清理已移除的 MCP 工具引用。') }
+      }
       if (this.server !== server) throw new Error('服务启动已取消')
       this.listenOrigin = url
       this.origins = new Set([url])
@@ -342,6 +360,14 @@ export class WebServer {
       if (this.store) {
         this.scheduleRunner = new ScheduleRunner({
           store: this.store.schedules, now: this.options.now ?? Date.now,
+          hold: run => {
+            const id = run.submission?.sessionId
+            if (!id || id === run.id) return () => {}
+            const lease = this.sessions.tryAcquirePublic(id)
+            if (lease === null) return
+            if (!lease) throw new InputError(404, '原会话已不可用')
+            return lease.release
+          },
           prepare: run => this.prepareScheduled(run), submit: (run, signal) => this.submitScheduled(run, signal),
           changed: () => this.notify('sessions_changed'),
           report: error => console.error('定时任务扫描失败', error),
@@ -402,12 +428,12 @@ export class WebServer {
     res.writeHead(status, { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'content-type': 'text/plain; charset=utf-8', ...headers })
     res.end(text)
   }
-  private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private async handleHttp(req: IncomingMessage, res: ServerResponse, onRelease: (release: () => void) => void): Promise<void> {
     const target = req.url ?? '/'
     if (req.method === 'GET' && isMcpOAuthCallback(target.split('?', 1)[0])) {
       if (!this.listenOrigin || this.listenOrigin !== `http://${req.headers.host}`) { this.respond(res, 403, '访问地址不可信'); return }
       const ok = !!this.mcp && !this.closing && await finishMcpOAuth(this.mcp, new URL(target, this.listenOrigin))
-      this.respond(res, ok ? 200 : 400, ok ? 'MCP 授权成功。请返回设置查看连接状态。' : 'MCP 授权未完成。请返回设置重试。')
+      this.respond(res, ok ? 200 : 400, ok ? 'MCP 授权成功。请返回插件页查看连接状态。' : 'MCP 授权未完成。请返回插件页重试。')
       return
     }
     if (!trustedRequest(req.headers, this.origins)) { this.respond(res, 403, '访问地址或来源不可信'); return }
@@ -473,7 +499,11 @@ export class WebServer {
         const selection: ModelSelection = { provider: model.provider, modelId: model.id,
           ...(effort !== undefined && { reasoningEffort: effort as ModelSelection['reasoningEffort'] }) }
         const id = 'sessionId' in value ? value.sessionId as string : undefined
-        if (!await this.sessions.selectModel(selection, id)) throw new InputError(404, '会话已不可用')
+        if (id) {
+          const session = await this.target(id, res, onRelease)
+          if (!session.selectModel) throw new SessionSubmitError('invalid', '当前会话不支持模型选择')
+          await session.selectModel(selection)
+        } else await this.sessions.selectModel(selection)
         this.json(res, 200, selection)
         this.notify('models_changed')
       } catch (error) { this.sessionError(res, error, '无法保存模型选择') }
@@ -549,7 +579,7 @@ export class WebServer {
       try {
         const sessionId = checkedPathId(jobsRoute[1]!)
         const jobId = jobsRoute[2] && checkedPathId(jobsRoute[2])
-        this.target(sessionId)
+        await this.target(sessionId, res, onRelease)
         if (jobId) {
           const job = await this.runtime.stopJob(sessionId, jobId)
           if (!job) throw new InputError(404, '后台任务记录不可用')
@@ -564,7 +594,7 @@ export class WebServer {
         const id = checkedPathId(queueRoute[2]!)
         const sessionId = checkedPathId(queueRoute[1]!)
         const value = req.method === 'PATCH' ? await readJson(req) : { action: 'delete' }
-        const target = this.target(sessionId)
+        const target = await this.target(sessionId, res, onRelease)
         if (!target.updateQueue) throw new InputError(503, '当前会话不支持管理待发消息')
         if (!isSettingsObject(value)) throw new InputError(400, '待发条目操作无效')
         if (value.action === 'edit' && typeof value.text === 'string' && Object.keys(value).length === 2) {
@@ -584,7 +614,7 @@ export class WebServer {
         if (!isSettingsObject(value) || Object.keys(value).length !== 2 || !validId(value.replyId) || !Array.isArray(value.answers)) {
           throw new InputError(400, '请提交有效的整组回答')
         }
-        const target = this.target(sessionId)
+        const target = await this.target(sessionId, res, onRelease)
         if (!target.replyToQuestion) throw new InputError(503, '当前会话不支持回答问题')
         this.json(res, 200, await target.replyToQuestion(questionId, value.replyId, value.answers))
       } catch (error) { this.sessionError(res, error, '无法提交回答，请重试。') }
@@ -600,7 +630,7 @@ export class WebServer {
           || typeof value.expectedRevision !== 'number' || !Number.isSafeInteger(value.expectedRevision) || value.expectedRevision < 1) {
           throw new InputError(400, '请提交有效的目标编号、版本和操作。')
         }
-        const target = this.target(sessionId)
+        const target = await this.target(sessionId, res, onRelease)
         if (!target.controlGoal) throw new InputError(503, '当前会话不支持控制目标。')
         const input: GoalControlInput = { action: value.action, goalId: value.goalId, expectedRevision: value.expectedRevision }
         this.json(res, 200, { goal: target.controlGoal(input) })
@@ -615,7 +645,7 @@ export class WebServer {
         const input = await readJson(req)
         if (!isSettingsObject(input) || Object.keys(input).length !== 2 || !validId(input.planId)
           || (input.action !== 'approve' && input.action !== 'discuss')) throw new InputError(400, '请提交有效的计划和评审动作')
-        const target = this.target(id)
+        const target = await this.target(id, res, onRelease)
         if (!target.reviewPlan) throw new InputError(503, '当前会话不支持计划评审')
         const result = await target.reviewPlan(input.planId, input.action)
         if ('plan' in result) this.json(res, 200, result)
@@ -633,7 +663,7 @@ export class WebServer {
         if (!isSettingsObject(value) || Object.keys(value).length !== 1 || !isPermissionMode(value.permissionMode)) {
           throw new InputError(400, '权限模式无效')
         }
-        const session = this.target(id)
+        const session = await this.target(id, res, onRelease)
         if (!session.selectPermissionMode) throw new InputError(503, '当前会话无法切换权限')
         session.selectPermissionMode(value.permissionMode)
         this.json(res, 200, { permissionMode: value.permissionMode } satisfies SessionPermission)
@@ -670,7 +700,7 @@ export class WebServer {
     if (stopTask && req.method === 'POST') {
       try {
         const sessionId = checkedPathId(stopTask[1]!)
-        this.target(sessionId)
+        await this.target(sessionId, res, onRelease)
         const subagents = this.sessions.subagents
         if (!subagents) throw new InputError(503, '任务停止服务不可用')
         if (!stopTask[2]) {
@@ -695,7 +725,7 @@ export class WebServer {
           || !('sessionId' in input) || !validId(input.sessionId) || !('runId' in input) || !validId(input.runId)) {
           throw new InputError(400, '请提交有效的会话编号和运行编号')
         }
-        const session = this.target(input.sessionId)
+        const session = await this.target(input.sessionId, res, onRelease)
         if (!session.abort) throw new InputError(503, '当前中止服务不可用')
         const handled = await session.abort(input.runId)
         this.json(res, 200, { sessionId: input.sessionId, runId: input.runId, handled })
@@ -708,7 +738,7 @@ export class WebServer {
     if (url.pathname === '/api/messages' && req.method === 'POST') {
       try {
         const { targetId: sessionId, message } = await messageInput(req, 'sessionId')
-        const accepted = await this.submit(this.target(sessionId), message)
+        const accepted = await this.submit(await this.target(sessionId, res, onRelease), message)
         this.json(res, 202, { ...accepted, sessionId })
       } catch (error) {
         this.sessionError(res, error, '提交暂时不可用')
@@ -747,11 +777,23 @@ export class WebServer {
     const selection = this.store?.getDefaultSelection() ?? (first && defaultSelection(first))
     return { ...discovery, ...(selection && { defaultSelection: selection }) }
   }
-  private target(id: string): SessionTarget {
+  private async target(id: string, res: ServerResponse, onRelease: (release: () => void) => void): Promise<SessionTarget> {
     if (this.closing) throw new InputError(503, '服务正在关闭')
-    const session = this.sessions.getPublic(id)
-    if (!session) throw new InputError(404, '会话已不可用')
-    return session
+    const disconnected = new AbortController()
+    const onClose = () => disconnected.abort()
+    if (res.destroyed) onClose()
+    res.once('close', onClose)
+    const signal = AbortSignal.any([disconnected.signal, AbortSignal.timeout(10_000)])
+    try {
+      const lease = await this.sessions.acquirePublic(id, signal)
+      if (!lease) throw new InputError(404, '会话已不可用')
+      onRelease(lease.release)
+      if (signal.aborted) throw signal.reason
+      return lease.session
+    } catch (error) {
+      if (signal.aborted) throw new InputError(503, '会话仍在恢复，请稍后重试')
+      throw error
+    } finally { res.off('close', onClose) }
   }
   private async handleAttachment(req: IncomingMessage, res: ServerResponse, url: URL) {
     const controller = new AbortController()
@@ -1066,23 +1108,37 @@ export class WebServer {
       const subscription = current = { id: frame.subscriptionId, controller: new AbortController() }
       const { sessionId } = frame
       const signal = subscription.controller.signal
-      const send = async (event: BrowserEvent | { type: 'subscription_error'; error: string }) => {
+      const send = async (event: BrowserEvent | { type: 'subscription_error'; error: string } | { type: 'subscription_restoring' }) => {
         try { await this.send(client, { ...event, sessionId, subscriptionId: subscription.id }, signal) }
         catch { cleanup(); client.terminate() }
       }
       void (async () => {
+        let release: (() => void) | undefined
+        let restoring = false
         try {
           await this.sends.get(client)
           if (signal.aborted) return
-          const session = this.sessions.getPublic(sessionId)
-          if (!session) { await send({ type: 'subscription_error', error: '会话已不可用' }); return }
-          for await (const event of session.subscribe(signal)) {
+          const lease = await this.sessions.acquirePublic(sessionId, signal, () => {
+            restoring = true
+            void send({ type: 'subscription_restoring' })
+          })
+          if (!lease) { await send({ type: 'subscription_error', error: '会话已不可用' }); return }
+          release = lease.release
+          if (signal.aborted) return
+          signal.addEventListener('abort', release, { once: true })
+          for await (const event of lease.session.subscribe(signal)) {
             if (signal.aborted) break
             await send(browserEvent(event))
           }
         } catch (error) {
           if (!signal.aborted && error instanceof SessionReadError) await send({ type: 'subscription_error', error: error.message })
+          else if (!signal.aborted && restoring && !release) await send({ type: 'subscription_error', error: '无法恢复会话，请重试。' })
           else if (!signal.aborted) { cleanup(); client.close(1011, 'Subscription unavailable') }
+        } finally {
+          if (release) {
+            signal.removeEventListener('abort', release)
+            release()
+          }
         }
       })()
     })

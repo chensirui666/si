@@ -32,7 +32,7 @@ for (const mode of ['node', 'vite'] as const) test(`${mode} 后台任务卡片�
     await saveKey(page, 'controlled-stage3-key')
     const start = async (label: string, commands: string[]) => {
       const index = provider.exchanges.length
-      await page.locator('.sidebar-new-session').click()
+      await page.locator('.chat-sidebar').getByLabel('新会话', { exact: true }).click()
       await page.getByRole('textbox', { name: '消息', exact: true }).fill(label)
       const accepted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/sessions/start')
       await page.getByRole('button', { name: '发送', exact: true }).click()

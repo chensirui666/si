@@ -4,7 +4,7 @@ import { promisify } from 'node:util'
 import { readGitHubMcpKey, readLiveKey } from './live-key'
 import { expect, test } from './chinese-fixture'
 import { authorize } from './test-utils'
-import { expectMcpDiscovery, mcpTestServer, mcpTools, observeMcpModelRequests, openMcpSettings, registerMcpServer, runMcpTask, setupMcpChat } from './mcp-test-utils'
+import { expectMcpDiscovery, mcpTestServer, mcpTools, observeMcpModelRequests, openMcpSettings, registerMcpServer, returnToChat, runMcpTask, setupMcpChat } from './mcp-test-utils'
 
 const modelKeyFile = process.env.DEEPSEEK_LIVE_KEY_FILE
 const gitHubKeyFile = process.env.GITHUB_MCP_LIVE_KEY_FILE
@@ -85,9 +85,9 @@ test('Feature 5 28/29：网页连接真实 GitHub MCP，由真实模型发现工
     const settings = await openMcpSettings(page)
     await test.step('28 连接后获得远端 Issue 工具', async () => {
       const row = await registerMcpServer(settings, { name: 'github', url: gitHubEndpoint, token })
-      const toggle = row.getByRole('switch', { name: '切换 github', exact: true })
-      await toggle.click()
+      const toggle = row.getByRole('switch', { name: '启用 github', exact: true })
       await expect(toggle).toBeChecked({ timeout: 45_000 })
+      await expect.poll(() => mcpTools(page, 'github'), { timeout: 45_000 }).toContain('mcp__github__issue_read')
       const toolNames = await mcpTools(page, 'github')
       expect(toolNames).toContain('mcp__github__issue_read')
       await info.attach('case-28-github-connected', {
@@ -97,7 +97,7 @@ test('Feature 5 28/29：网页连接真实 GitHub MCP，由真实模型发现工
     })
     if (observed) await test.step('29 真实模型调用和 GitHub 原始记录一致', async () => {
       const issue = await githubIssue(process.env.GITHUB_MCP_ISSUE_URL ?? 'https://github.com/github/github-mcp-server/issues/1', token)
-      await page.keyboard.press('Escape')
+      await returnToChat(page)
       const first = model.requests.length
       const toolName = 'mcp__github__issue_read'
       const task = await runMcpTask(
@@ -121,14 +121,14 @@ test('Feature 5 28/29：网页连接真实 GitHub MCP，由真实模型发现工
   }
 })
 
-test('Feature 5 30：在真实浏览器完成 Notion 授权，由模型发现工具并读取页面', async ({ page }, info) => {
+test('Feature 14 43：从官方插件目录安装 Notion 并在真实浏览器完成授权，由模型发现工具并读取页面', async ({ page }, info) => {
   const url = process.env.NOTION_MCP_PAGE_URL
   const title = process.env.NOTION_MCP_PAGE_TITLE
   test.skip(process.env.NOTION_MCP_INTERACTIVE !== '1' || !url || !title || !modelKeyFile,
     '用例 30 需要 NOTION_MCP_INTERACTIVE=1、真实模型凭据、Notion 测试页 URL 和标题，并用 --headed 启动')
   const useDefaultBrowser = process.platform === 'darwin' && process.env.NOTION_MCP_OPEN_DEFAULT === '1'
   test.skip(!useDefaultBrowser && info.project.use.headless !== false, '用例 30 需要可见的浏览器供用户选择工作区和同意授权')
-  test.setTimeout(420_000)
+  test.setTimeout(960_000)
   const pageId = new URL(url!).pathname.match(/([0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?$/i)?.[1].replaceAll('-', '')
   if (!pageId) throw new Error('NOTION_MCP_PAGE_URL 需要带有页面编号的 Notion 链接')
   const mcpClientMetadataBaseUrl = process.env.MCP_CLIENT_METADATA_BASE_URL
@@ -141,13 +141,18 @@ test('Feature 5 30：在真实浏览器完成 Notion 授权，由模型发现工
     const settings = await openMcpSettings(page)
     if (gitHubKeyFile) {
       const github = await registerMcpServer(settings, { name: 'github', url: gitHubEndpoint, token: await readGitHubMcpKey(gitHubKeyFile) })
-      const toggle = github.getByRole('switch', { name: '切换 github', exact: true })
-      await toggle.click()
+      const toggle = github.getByRole('switch', { name: '启用 github', exact: true })
       await expect(toggle).toBeChecked({ timeout: 45_000 })
+      await settings.page().getByRole('button', { name: '官方插件', exact: true }).click()
     }
-    const row = await registerMcpServer(settings, { name: 'notion', url: notionEndpoint })
-    const toggle = row.getByRole('switch', { name: '切换 notion', exact: true })
+    await settings.getByRole('list', { name: '推荐', exact: true }).getByRole('button', { name: 'Notion', exact: true }).click()
+    const row = settings.getByRole('article', { name: 'Notion', exact: true })
+    const toggle = row.getByRole('switch', { name: '启用 Notion', exact: true })
     if (useDefaultBrowser) await page.evaluate(() => { window.open = () => null })
+    await row.getByRole('button', { name: '安装', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '安装 Notion', exact: true })
+    const login = dialog.getByRole('button', { name: '使用 Notion 登录', exact: true })
+    await expect(login).toBeEnabled({ timeout: 32_000 })
     const authorizationRequest = useDefaultBrowser ? undefined : page.context().waitForEvent('request', {
       predicate: request => {
         const url = new URL(request.url())
@@ -155,8 +160,8 @@ test('Feature 5 30：在真实浏览器完成 Notion 授权，由模型发现工
       },
       timeout: 30_000,
     })
-    const [navigation] = await Promise.all([authorizationRequest, toggle.click()])
-    const authorizationLink = row.getByRole('link', { name: '打开授权页', exact: true })
+    const [navigation] = await Promise.all([authorizationRequest, login.click()])
+    const authorizationLink = dialog.getByRole('link', { name: '打开授权页', exact: true })
     if (useDefaultBrowser) await expect(authorizationLink).toBeVisible({ timeout: 30_000 })
     const href = navigation?.url() ?? await authorizationLink.getAttribute('href')
     if (!href || !URL.canParse(href)) throw new Error('Notion 授权地址无效')
@@ -176,7 +181,8 @@ test('Feature 5 30：在真实浏览器完成 Notion 授权，由模型发现工
       catch { throw new Error('无法打开默认浏览器，授权地址已省略') }
       console.log('等待用户在默认浏览器完成 Notion 授权')
     }
-    await expect(toggle).toBeChecked({ timeout: 285_000 })
+    // 10 分钟等待用户授权，另留时间交换凭据和发现工具。
+    await expect(toggle).toBeChecked({ timeout: 650_000 })
     expect(oauth.evidence.registrationRequests, 'Notion 动态登记请求次数').toBe(clientMetadata ? 0 : 1)
     expect(oauth.evidence.tokenStatuses, 'Notion 换取令牌的 HTTP 状态').toEqual([200])
     await info.attach('case-30-notion-oauth', {
@@ -187,8 +193,8 @@ test('Feature 5 30：在真实浏览器完成 Notion 授权，由模型发现工
         ...oauth.evidence,
       }),
     })
-    expect(await mcpTools(page, 'notion')).toContain('mcp__notion__notion_fetch')
-    await page.keyboard.press('Escape')
+    expect(await mcpTools(page, 'Notion')).toContain('mcp__notion__notion_fetch')
+    await returnToChat(page)
     const first = model.requests.length
     const toolName = 'mcp__notion__notion_fetch'
     const task = await runMcpTask(page, observed,

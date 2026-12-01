@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/experimental-ct-react'
+import type { Locator } from '@playwright/test'
 import type { StartSessionRequest } from '@agent-learning/server/protocol'
 import { ChatPageHarness } from '../test/ChatPageHarness'
 import { MessageInputHarness } from '../test/MessageInputHarness'
@@ -673,18 +674,45 @@ const workspace = { id: 'workspace-1', path: '/tmp/青禾', name: '青禾', avai
 const sessionA = { id: 'session-a', workspaceId: workspace.id, name: '会话 1', createdAt: '2026-11-09T08:00:00Z' }
 const sessionB = { ...sessionA, id: 'session-b', name: '会话 2' }
 
-test('侧栏文案随语言切换，定时任务与首页切换保留会话', async ({ mount, page }) => {
+test('侧栏的首页、定时任务和插件同级，切换语言与页面后保留会话', async ({ mount, page }) => {
+  async function readActionStyle(button: Locator) {
+    await expect(button).toHaveClass(/\bsidebar-section-action\b/)
+    return button.evaluate(row => {
+      const icon = row.querySelector(':scope > svg')
+      if (!icon) throw new Error('侧栏入口缺少图标')
+      const style = getComputedStyle(row)
+      const glyph = getComputedStyle(icon)
+      return {
+        fontSize: style.fontSize,
+        fontWeight: style.fontWeight,
+        lineHeight: style.lineHeight,
+        width: style.width,
+        height: style.height,
+        padding: style.padding,
+        gap: style.gap,
+        radius: style.borderRadius,
+        iconWidth: glyph.width,
+        iconHeight: glyph.height,
+        iconStroke: Number.parseFloat(glyph.strokeWidth),
+        iconInset: icon.getBoundingClientRect().left - row.getBoundingClientRect().left,
+      }
+    })
+  }
   await page.route('**/api/settings/language', route => route.fulfill({
     json: { language: route.request().method() === 'GET' ? 'zh-CN' : 'en' },
   }))
   await page.route('**/api/schedules', route => route.fulfill({ json: { schedules: [] } }))
+  await page.route('**/api/plugins', route => route.fulfill({ json: { plugins: [] } }))
+  await page.route('**/api/mcp/servers', route => route.fulfill({ json: { servers: [] } }))
   await mount(<ChatPageHarness modelConfigured sessions={[sessionA]} />, { hooksConfig: { loadSavedLanguage: true } })
   const sidebar = page.locator('.chat-sidebar')
   await sidebar.getByRole('button', { name: sessionA.name, exact: true }).click()
   const section = sidebar.getByRole('combobox', { name: '内容区', exact: true })
   await expect(section).toHaveText('首页')
+  await expect(sidebar.getByRole('button', { name: '插件', exact: true })).toHaveCount(0)
   await expect(section.locator('.sidebar-section-icon')).toHaveCSS('background-color', 'rgb(57, 78, 235)')
   await section.press('Enter')
+  await expect(page.getByRole('option')).toHaveText(['首页', '定时任务', '插件'])
   await expect(page.getByRole('option', { name: '首页', exact: true })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByRole('option', { name: '定时任务', exact: true })).toBeEnabled()
   await page.keyboard.press('Escape')
@@ -700,6 +728,7 @@ test('侧栏文案随语言切换，定时任务与首页切换保留会话', as
   await expect(englishSection).toHaveText('Home')
   const newChat = sidebar.getByRole('button', { name: 'New chat', exact: true })
   await expect(newChat).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(sidebar.getByRole('button', { name: 'Plugins', exact: true })).toHaveCount(0)
   await expect(sidebar.getByRole('navigation', { name: 'Workspaces', exact: true })).toBeVisible()
   const workspaceLabel = sidebar.getByText('Workspace', { exact: true })
   await expect(workspaceLabel).toHaveCSS('text-transform', 'uppercase')
@@ -712,16 +741,44 @@ test('侧栏文案随语言切换，定时任务与首页切换保留会话', as
   await expect(scheduled).toBeEnabled()
   await expect(scheduled.locator('.sidebar-section-icon')).toHaveCSS('background-color', 'rgb(250, 213, 96)')
   const home = page.getByRole('option', { name: 'Home', exact: true })
+  const plugins = page.getByRole('option', { name: 'Plugins', exact: true })
+  await expect(page.getByRole('option')).toHaveText(['Home', 'Scheduled tasks', 'Plugins'])
   await expect(home.locator('.sidebar-section-icon')).toHaveCSS('background-color', 'rgb(57, 78, 235)')
+  await expect(plugins.locator('.sidebar-section-icon')).toHaveCSS('background-color', 'rgb(15, 118, 110)')
   await scheduled.click()
   await expect(englishSection).toHaveText('Scheduled tasks')
-  await expect(sidebar.getByRole('button', { name: 'New task', exact: true })).toBeVisible()
+  const newTaskStyle = await readActionStyle(sidebar.getByRole('button', { name: 'New task', exact: true }))
   await englishSection.click()
+  await plugins.click()
+  await expect(englishSection).toHaveText('Plugins')
+  const pluginIcon = englishSection.locator('.sidebar-section-icon')
+  await expect(pluginIcon).toHaveAttribute('data-tone', 'teal')
+  await expect(pluginIcon).toHaveCSS('background-color', 'rgb(15, 118, 110)')
+  await expect(pluginIcon).toHaveCSS('color', 'rgb(255, 255, 255)')
+  await expect(pluginIcon).toHaveCSS('width', '20px')
+  await expect(pluginIcon).toHaveCSS('border-radius', '5px')
+  await expect(pluginIcon.locator('svg.lucide-plug')).toHaveCSS('width', '16px')
+  await expect(sidebar.getByRole('navigation', { name: 'Installed', exact: true })).toBeVisible()
+  const catalog = sidebar.getByRole('button', { name: 'Official plugins', exact: true })
+  await expect(catalog).toHaveAttribute('aria-current', 'page')
+  await expect(catalog).toHaveCSS('background-color', 'rgb(240, 240, 238)')
+  const catalogStyle = await readActionStyle(catalog)
+  await expect(sidebar.getByRole('button', { name: 'Back', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('region', { name: 'Plugins', exact: true })).toBeVisible()
+  await englishSection.click()
+  await expect(plugins).toHaveAttribute('aria-selected', 'true')
   await home.click()
   await expect(sidebar.getByRole('button', { name: sessionA.name })).toHaveAttribute('aria-current', 'page')
   await newChat.press('Enter')
   await expect(newChat).toHaveAttribute('aria-current', 'page')
   await expect(newChat).toHaveCSS('background-color', 'rgb(240, 240, 238)')
+  const newChatStyle = await readActionStyle(newChat)
+  expect(newChatStyle).toMatchObject({
+    fontSize: '14px', fontWeight: '400', lineHeight: '20px',
+    height: '32px', iconWidth: '16px', iconHeight: '16px', iconStroke: 1.5,
+  })
+  expect(catalogStyle).toEqual(newChatStyle)
+  expect(newTaskStyle).toEqual(newChatStyle)
 })
 
 test('侧栏在桌面及窄屏共用图标与文字对齐线，项目和会话在桌面等高', async ({ mount, page }) => {

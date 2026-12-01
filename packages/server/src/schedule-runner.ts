@@ -4,6 +4,7 @@ import { nextScheduleTime } from './schedule-time.js'
 type Options = {
   store: SessionStore['schedules']
   now(): number
+  hold?(run: ScheduledRun): (() => void) | undefined
   prepare(run: ScheduledRun): Promise<ScheduledSubmission>
   submit(run: ScheduledRun, signal: AbortSignal): Promise<void>
   changed(): void
@@ -13,6 +14,7 @@ type Options = {
 export class ScheduleRunner {
   private interval?: ReturnType<typeof setInterval>
   private scanning?: Promise<void>
+  private scanRequested = false
   private readonly shutdown = new AbortController()
   private recovering = true
   // The session can still be running its settled hook after saving the terminal result.
@@ -29,8 +31,19 @@ export class ScheduleRunner {
 
   scan(): Promise<void> {
     if (this.shutdown.signal.aborted) return Promise.resolve()
-    return this.scanning ??= Promise.resolve().then(() => this.tick())
-      .catch(this.options.report).finally(() => { this.scanning = undefined })
+    return this.scanning ??= Promise.resolve().then(async () => {
+      try {
+        do {
+          this.scanRequested = false
+          await this.tick().catch(this.options.report)
+        } while (this.scanRequested && !this.shutdown.signal.aborted)
+      } finally { this.scanning = undefined }
+    })
+  }
+
+  rescan() {
+    this.scanRequested = true
+    void this.scan()
   }
 
   finished(runId: string) {
@@ -54,9 +67,12 @@ export class ScheduleRunner {
     const now = this.options.now()
     if (store.recover(now, this.recovering)) changed()
     this.recovering = false
+    const deferred = new Set<string>()
     for (const run of store.pending()) {
       if (this.shutdown.signal.aborted) return
-      try { await this.deliver(run) } catch (error) { report(error) }
+      try {
+        if (!await this.deliver(run)) deferred.add(run.scheduleId)
+      } catch (error) { report(error) }
     }
     for (const plan of store.due(now)) {
       if (this.shutdown.signal.aborted) return
@@ -64,30 +80,38 @@ export class ScheduleRunner {
         const run = store.claim(plan, nextScheduleTime(plan.schedule, plan.timezone, now), now)
         if (run) {
           changed()
-          await this.deliver(run)
+          if (deferred.has(run.scheduleId)) {
+            store.settle(run.id, 'skipped', '上一轮尚未结束')
+            changed()
+          } else await this.deliver(run)
         }
       } catch (error) { report(error) }
     }
   }
 
-  private async deliver(run: ScheduledRun) {
+  private async deliver(run: ScheduledRun): Promise<boolean> {
     const { store, changed } = this.options
     if (this.active.has(run.scheduleId)) {
       store.settle(run.id, 'skipped', '上一轮尚未结束')
       changed()
-      return
+      return true
     }
 
     let preparing = true
+    let release: (() => void) | undefined
     try {
+      if (this.options.hold) {
+        release = this.options.hold(run)
+        if (!release) return false
+      }
       const submission = await this.options.prepare(run)
-      if (this.shutdown.signal.aborted || !store.prepare(run.id, submission)) return
+      if (this.shutdown.signal.aborted || !store.prepare(run.id, submission)) return true
       preparing = false
       this.active.set(run.scheduleId, run.id)
       await this.options.submit({ ...run, submission }, this.shutdown.signal)
     } catch (error) {
       this.active.delete(run.scheduleId)
-      if (this.shutdown.signal.aborted) return
+      if (this.shutdown.signal.aborted) return true
       const reason = error instanceof Error ? error.message : '无法提交定时任务'
       if (error instanceof SessionSubmitError && error.code === 'busy') {
         store.settle(run.id, 'skipped', '会话正在处理其他消息')
@@ -96,7 +120,8 @@ export class ScheduleRunner {
       } else {
         store.settle(run.id, 'failed', reason)
       }
-    }
+    } finally { release?.() }
     changed()
+    return true
   }
 }

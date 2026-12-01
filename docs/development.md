@@ -98,9 +98,22 @@ MODEL_LIVE_KEY_FILE=/absolute/path/to/test.env npm --prefix packages/server run 
 
 入口、档位和完成状态见[里程碑 2 Feature 1 验收记录](../planning/里程碑2/feature1/feature1-多模型供应商与模型切换验收记录.md)。
 
+## 插件与浏览器验证
+
+从主侧栏「插件」安装浏览器操控，或添加 HTTP、stdio MCP。浏览器工具在当前聊天首次调用时才启动独立 Chromium。安装优先复用后端机器上的 Chrome，找不到时会在安装卡片中请用户确认下载。普通聊天可以通过 `tool_search` 找到 `browser_navigate`、`browser_click` 和 `browser_snapshot`。
+
+安装需要授权的官方插件时，先等待「安装」按钮完成前置检查，再在安装卡片中点击服务商登录按钮。登录链接准备好后，后台最多等待浏览器返回授权结果 10 分钟。授权失败时可在同一张卡片再次点登录。连接失败时，卡片会根据授权是否仍有效提供下一步操作。
+
+受控模型和真实浏览器使用同一个保存按钮修复流程。提供测试 dotenv 文件位置后，也会由真实 DeepSeek 执行该流程。
+
+```sh
+npm --prefix web run test:e2e -- feature14-browser.spec.ts
+DEEPSEEK_LIVE_KEY_FILE=/absolute/path/to/test.env npm --prefix web run test:e2e -- feature14-browser.spec.ts
+```
+
 ## MCP 公开客户端身份
 
-`deploy/mcp-client-identity/` 是独立的公开 HTTPS 服务。部署时只需 `api/oauth.mjs` 和 `vercel.json`。Vercel 项目需提供 `VERCEL_PROJECT_PRODUCTION_URL`，并允许外部授权服务器直接读取生产地址。部署后分别检查 `/oauth/client.json` 与 `/oauth/AaBbCcDdEeFf/client.json` 返回 JSON，且 `client_id` 与实际请求地址一致。
+`deploy/mcp-client-identity/` 是独立的公开 HTTPS 服务。部署目录包含 `api/oauth.mjs`、`vercel.json` 和 SI 图标 `si-mark.png`。Vercel 项目需提供 `VERCEL_PROJECT_PRODUCTION_URL`，并允许外部授权服务器直接读取生产地址。部署后分别检查 `/oauth/client.json` 与 `/oauth/AaBbCcDdEeFf/client.json` 返回 JSON，且 `client_id` 与实际请求地址一致。检查 `logo_uri` 指向可公开读取、大小低于 100 KB 的 PNG。
 
 SI 默认使用 [生产身份文件](https://si-mcp-identity.vercel.app/oauth/client.json)。自有部署可用 `AGENT_LEARNING_MCP_CLIENT_METADATA_BASE_URL` 指向身份文件所在的 HTTPS 目录。已有客户端登记继续用原回调。新连接使用公开身份时，文件声明回环地址的路径，由 SI 加上实际监听端口。换生产域名会改变客户端身份，使用旧地址授权的服务需要重新授权。
 

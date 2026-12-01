@@ -318,6 +318,17 @@ it('keeps Bash tail output, saves the complete bytes and cleans up on runtime cl
   await expect(readFile(path)).rejects.toHaveProperty('code', 'ENOENT')
 })
 
+it('releases only the outgoing session’s Bash and web output caches', async () => {
+  const output = await tool('bash', 'thread-a')({ command: 'yes filler | head -n 2100' }, context())
+  const bash = output.match(/完整输出已保存到 (.+)/)![1]!
+  const own = await runtime.saveTemporary('first', 'thread-a')
+  const other = await runtime.saveTemporary('second', 'thread-b')
+  await runtime.releaseSession('thread-a')
+  await expect(readFile(bash)).rejects.toHaveProperty('code', 'ENOENT')
+  await expect(readFile(own)).rejects.toHaveProperty('code', 'ENOENT')
+  expect(await readFile(other, 'utf8')).toBe('second')
+})
+
 it('refuses file writes when the task is already cancelled', async () => {
   const controller = new AbortController()
   controller.abort()

@@ -1,0 +1,92 @@
+.plugins-sidebar, .plugins-installed { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.plugins-sidebar { flex: 1; min-height: 0; }
+.plugins-installed { margin-top: 14px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.plugins-installed h2 { margin: 2px 10px 6px; color: var(--secondary-text); font: var(--type-support); font-weight: 500; }
+.plugins-nav-button[data-slot="button"] { justify-content: flex-start; gap: 9px; padding-inline: 10px; min-width: 0; }
+.plugins-nav-button > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+
+.plugins-page { flex: 1; min-width: 0; overflow: auto; }
+.plugins-content { max-width: 940px; margin-inline: auto; padding: 42px clamp(22px, 5vw, 68px) 64px; }
+.chat-layout[data-sidebar-expanded="false"] > .plugins-page .plugins-content { padding-top: 64px; }
+.plugins-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; }
+.plugins-header h1 { margin: 0; font: var(--type-page-title); }
+.plugins-load-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.plugins-catalog { container: plugins-catalog / inline-size; display: grid; gap: 24px; margin-top: 28px; }
+.plugin-group { min-width: 0; }
+.plugin-group h2 { margin: 0 0 6px; font: var(--type-section-title); }
+.plugins-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 24px; margin: 0 -10px; padding: 0; list-style: none; }
+@container plugins-catalog (width < 580px) {
+  .plugins-grid { grid-template-columns: minmax(0, 1fr); }
+}
+.plugin-row { display: flex; align-items: center; min-width: 0; height: 60px; border-radius: 8px; }
+@media (hover: hover) {
+  .plugin-row:hover { background: var(--interaction); }
+}
+.plugin-row:has(> :focus-visible, > :active) { background: var(--interaction); }
+.plugin-row .plugin-row-button {
+  flex: 1;
+  align-self: stretch;
+  justify-content: flex-start;
+  gap: 10px;
+  min-width: 0;
+  height: auto;
+  padding: 8px 10px;
+  background: transparent;
+  text-align: start;
+  white-space: normal;
+}
+.plugin-row-copy { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; flex: 1; min-width: 0; }
+.plugin-row-copy > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-row-copy strong, .plugin-facts dt, .plugin-tool-list li > code, .plugin-arguments legend { font: var(--type-control); font-weight: 500; }
+.plugin-row-copy > span { color: var(--secondary-text); font: var(--type-support); }
+.plugin-row .plugin-row-add { width: 18px; height: 18px; margin-inline: 9px; }
+.plugin-row-toggle { margin-inline-end: 10px; }
+
+.plugin-icon { display: grid; place-items: center; flex: none; width: 38px; height: 38px; background: #fff; border: 1px solid #e7e7eb; color: #393940; border-radius: 10px; }
+.plugin-icon img { object-fit: contain; }
+.plugin-icon svg { width: 18px; height: 18px; }
+.plugins-nav-button .plugin-icon { width: 22px; height: 22px; border-radius: 6px; }
+.plugins-nav-button .plugin-icon img, .plugins-nav-button .plugin-icon svg { width: 13px; height: 13px; }
+.plugin-detail { max-width: 690px; margin-inline: auto; }
+.plugin-detail-heading, .plugin-actions { display: flex; align-items: center; gap: 12px; }
+.plugin-actions { flex-wrap: wrap; }
+.plugin-detail-heading .plugin-icon { width: 48px; height: 48px; border-radius: 12px; }
+.plugin-detail-heading .plugin-icon img { width: 29px; height: 29px; }
+.plugin-intro { margin: 18px 0; color: var(--secondary-text); font: var(--type-reading); }
+.plugin-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 7px 18px; margin: 22px 0; padding: 14px 0; border-block: 1px solid var(--border); font: var(--type-support); }
+.plugin-facts dt { color: var(--secondary-text); }
+.plugin-facts dd { margin: 0; overflow-wrap: anywhere; }
+.plugin-facts dd code { font: var(--type-code); }
+.plugin-facts a { text-decoration: underline; text-underline-offset: 3px; }
+.plugin-text-section { margin: 21px 0; }
+.plugin-text-section h2 { margin: 0 0 7px; font: var(--type-section-title); }
+.plugin-text-section ul { margin: 0; padding-inline-start: 20px; list-style: disc; font: var(--type-reading); }
+.plugin-text-section li + li { margin-top: 4px; }
+.plugin-tool-list { border-top: 1px solid var(--border); padding-top: 10px; }
+.plugin-tool-list ul { overflow-wrap: anywhere; }
+.plugin-tool-list li + li { margin-top: 8px; }
+.plugin-tool-list li > code { font-family: var(--code-font); }
+.plugin-tool-list p { margin: 2px 0; color: var(--secondary-text); font: var(--type-support); }
+
+.plugin-arguments { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; }
+.plugin-arguments legend { margin-bottom: 5px; }
+.plugin-arguments > div { display: flex; align-items: center; gap: 5px; }
+.plugin-arguments > button { justify-self: start; }
+
+.plugin-install-spinner { flex: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .plugin-install-spinner { animation: plugin-install-spin .85s linear infinite; }
+  @keyframes plugin-install-spin { to { transform: rotate(360deg); } }
+}
+.plugin-install-dialog .plugin-icon { width: 48px; height: 48px; border-radius: 12px; }
+.plugin-install-dialog .plugin-icon img { width: 29px; height: 29px; }
+.plugin-install-dialog h2, .plugin-install-dialog > p { margin: 0; overflow-wrap: anywhere; }
+.plugin-install-dialog > p, .plugin-install-notice { display: flex; align-items: flex-start; gap: 8px; }
+.plugin-install-dialog > p svg, .plugin-install-notice svg { width: 16px; height: 16px; margin-top: 2px; flex: none; }
+.plugin-install-notice { padding: 10px 12px; border-radius: 8px; background: var(--muted); color: var(--secondary-text); font: var(--type-support); overflow-wrap: anywhere; }
+
+@media (pointer: coarse) {
+  .plugins-nav-button[data-slot="button"], .plugin-actions [data-slot="button"] { min-height: 44px; }
+  .plugin-actions [data-slot="switch"], .plugin-row-toggle { position: relative; }
+  .plugin-actions [data-slot="switch"]::before, .plugin-row-toggle::before { content: ""; position: absolute; inset: -12px -4px; }
+}

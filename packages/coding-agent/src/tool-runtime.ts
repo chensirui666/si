@@ -108,8 +108,11 @@ export class ToolRuntime {
   private readonly startingJobs = new Map<string, RunningJobRecord>()
   private readonly runningJobs = new Map<string, RunningJobRecord>()
   private readonly finishedJobs = new Map<string, JobRecord<FinishedBashJob>>()
+  private readonly sessionDirectories = new Map<string, Promise<string>>()
   private directory?: Promise<string>
   private closing?: Promise<void>
+
+  constructor(private readonly onActivityChanged?: (sessionId: string) => void) {}
 
   close(): Promise<void> {
     return this.closing ??= this.cleanup()
@@ -135,13 +138,20 @@ export class ToolRuntime {
     return task
   }
 
-  private temporaryDirectory(): Promise<string> {
-    return this.directory ??= mkdtemp(join(tmpdir(), 'agent-learning-tools-'))
+  private temporaryDirectory(sessionId?: string): Promise<string> {
+    const shared = this.directory ??= mkdtemp(join(tmpdir(), 'agent-learning-tools-'))
+    if (!sessionId) return shared
+    const cached = this.sessionDirectories.get(sessionId)
+    if (cached) return cached
+    const directory = shared.then(path => mkdtemp(join(path, 'session-')))
+    this.sessionDirectories.set(sessionId, directory)
+    void directory.catch(() => this.sessionDirectories.delete(sessionId))
+    return directory
   }
 
-  saveTemporary(content: string): Promise<string> {
+  saveTemporary(content: string, sessionId?: string): Promise<string> {
     return this.active(this.shutdown.signal, async () => {
-      const path = join(await this.temporaryDirectory(), `output-${randomUUID()}.txt`)
+      const path = join(await this.temporaryDirectory(sessionId), `output-${randomUUID()}.txt`)
       await writeFile(path, content, { mode: 0o600, flag: 'wx' })
       return path
     })
@@ -262,11 +272,11 @@ export class ToolRuntime {
     }))
   }
 
-  bash(command: string, cwd: string, signal: AbortSignal, timeout = 240): Promise<string> {
-    return this.runWithSavedOutput('/bin/bash', ['-c', command], cwd, signal, timeout)
+  bash(command: string, cwd: string, signal: AbortSignal, timeout = 240, sessionId?: string): Promise<string> {
+    return this.runWithSavedOutput('/bin/bash', ['-c', command], cwd, signal, timeout, undefined, sessionId)
   }
 
-  async gitReadOnly([verb, ...options]: string[], cwd: string, signal: AbortSignal, timeout = 30): Promise<string> {
+  async gitReadOnly([verb, ...options]: string[], cwd: string, signal: AbortSignal, timeout = 30, sessionId?: string): Promise<string> {
     const deadline = performance.now() + timeout * 1000
     const env = {
       PATH: '/usr/bin:/bin',
@@ -297,12 +307,12 @@ export class ToolRuntime {
     const flags = verb === 'diff' ? ['--no-ext-diff', '--no-textconv', '--ignore-submodules=all'] : ['--ignore-submodules=all']
     const remaining = (deadline - performance.now()) / 1000
     if (remaining <= 0) throw new Error(`执行超时（${timeout} 秒）`)
-    return this.runWithSavedOutput('git', [...config, ...filters, verb!, ...flags, ...options], cwd, signal, remaining, env)
+    return this.runWithSavedOutput('git', [...config, ...filters, verb!, ...flags, ...options], cwd, signal, remaining, env, sessionId)
   }
 
-  private runWithSavedOutput(command: string, args: string[], cwd: string, signal: AbortSignal, timeout?: number, env?: NodeJS.ProcessEnv): Promise<string> {
+  private runWithSavedOutput(command: string, args: string[], cwd: string, signal: AbortSignal, timeout?: number, env?: NodeJS.ProcessEnv, sessionId?: string): Promise<string> {
     return this.active(signal, async activeSignal => {
-      const path = join(await this.temporaryDirectory(), `bash-${randomUUID()}.txt`)
+      const path = join(await this.temporaryDirectory(sessionId), `bash-${randomUUID()}.txt`)
       const file = await open(path, 'wx+', 0o600)
       let keep = false
       try {
@@ -357,6 +367,7 @@ export class ToolRuntime {
           this.finishedJobs.set(jobId, { sessionId, view: result, output: job.output })
           if (this.finishedJobs.size > MAX_FINISHED_JOBS) this.finishedJobs.delete(this.finishedJobs.keys().next().value!)
         }
+        this.onActivityChanged?.(sessionId)
         return result
       }
       const job: RunningJobRecord = {
@@ -382,6 +393,7 @@ export class ToolRuntime {
         }),
       }
       this.startingJobs.set(jobId, job)
+      this.onActivityChanged?.(sessionId)
     })
   }
 
@@ -389,6 +401,22 @@ export class ToolRuntime {
     const jobs = [...this.startingJobs.values(), ...this.runningJobs.values()].filter(job => sessionIds.has(job.sessionId))
     for (const job of jobs) job.stop.abort()
     return Promise.all(jobs.map(job => job.done))
+  }
+
+  hasSessionJobs(sessionId: string): boolean {
+    for (const job of this.startingJobs.values()) if (job.sessionId === sessionId) return true
+    for (const job of this.runningJobs.values()) if (job.sessionId === sessionId) return true
+    return false
+  }
+
+  async releaseSession(sessionId: string): Promise<void> {
+    await this.stopSessionJobs(new Set([sessionId]))
+    for (const [id, job] of this.finishedJobs) {
+      if (job.sessionId === sessionId) this.finishedJobs.delete(id)
+    }
+    const directory = await this.sessionDirectories.get(sessionId)?.catch(() => undefined)
+    if (directory) await rm(directory, { recursive: true, force: true })
+    this.sessionDirectories.delete(sessionId)
   }
 
   listRunningJobs(sessionId: string): RunningBashJob[] {

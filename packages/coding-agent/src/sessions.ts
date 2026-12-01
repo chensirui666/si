@@ -21,11 +21,26 @@ export type SessionSummary = {
 type FirstMessage = Parameters<AgentSession['submit']>[0] & { workspaceId: string; draftSessionId?: string }
 type StartedSession = { session: SessionSummary; accepted: SubmissionAccepted } | (SubmissionHandled & { draftSessionId: string })
 type Draft<T> = { summary: SessionSummary; session: T; close(): Promise<void>; submitting?: boolean }
+type CleanupFailure = { error: unknown }
+type SessionEntry<T> = {
+  summary: SessionSummary
+  session: T
+  holds: number
+  idleSince?: number
+  timer?: ReturnType<typeof setTimeout>
+  closing?: Promise<void>
+  waiters?: Set<(failure?: CleanupFailure) => void>
+  cleanupFailure?: CleanupFailure
+}
+type SessionLease<T> = { session: T; release(): void }
+const SESSION_IDLE_MS = 5 * 60_000
+const ACTIVE_CHECK_MS = 1000
 
-export class Sessions<T extends { freezeQueue?: () => void; close?: () => Promise<void>; selectModel?: (selection: ModelSelection) => void | Promise<void>; initialize?: () => Promise<void> | undefined }> {
-  private readonly sessions = new Map<string, { summary: SessionSummary; session: T }>()
+export class Sessions<T extends { freezeQueue?: () => void; close?: (reason?: 'idle' | 'quit') => Promise<void>; selectModel?: (selection: ModelSelection) => void | Promise<void>; initialize?: () => Promise<void> | undefined; hasActiveWork?: () => boolean }> {
+  private readonly sessions = new Map<string, SessionEntry<T>>()
   private readonly starts = new Map<string, { input: FirstMessage; scheduled: boolean; result: Promise<StartedSession> }>()
   private readonly drafts = new Map<string, { workspaceId: string; pending: Promise<Draft<T>> }>()
+  private readonly shutdown = new AbortController()
   private closing?: Promise<void>
   readonly subagents?: Subagents
 
@@ -35,12 +50,23 @@ export class Sessions<T extends { freezeQueue?: () => void; close?: () => Promis
     getDefaultPermissionMode?(): Promise<PermissionMode>
     store?: SessionStore
     closeTools?(): Promise<void>
+    releaseTools?(sessionId: string, session: T): Promise<void>
+    hasBackgroundJobs?(sessionId: string): boolean
+    onReleased?(sessionId: string): void
+    idleMs?: number
     onStarted?(): void
     subagents?: Pick<ConstructorParameters<typeof Subagents>[0], 'home' | 'models' | 'projectEnabled' | 'stopBash'>
   }) {
     if (options.store && options.subagents) this.subagents = new Subagents({
       ...options.subagents, store: options.store, workspace: id => options.resolveDirectory(id),
       get: id => {
+        const session = this.get(id)
+        return session instanceof AgentSession ? session : undefined
+      },
+      whenAvailable: async (id, signal) => {
+        const entry = this.sessions.get(id)
+        if (entry?.closing) await this.waitForRelease(entry, signal)
+        signal.throwIfAborted()
         const session = this.get(id)
         return session instanceof AgentSession ? session : undefined
       },
@@ -56,13 +82,18 @@ export class Sessions<T extends { freezeQueue?: () => void; close?: () => Promis
           summary, store: options.store!, first: () => summary,
         }, permissionMode, summary.id)
         if (!(session instanceof AgentSession)) throw new Error('当前会话不支持子 Agent。')
-        this.sessions.set(summary.id, { summary, session })
+        this.track(summary, session)
         return session
       },
       discard: async id => {
         const record = this.sessions.get(id)
-        this.sessions.delete(id)
-        await record?.session.close?.()
+        if (record) await this.release(record, 'quit')
+      },
+      onActivityChanged: root => {
+        this.activityChanged(root)
+        for (const child of this.sessions.values()) {
+          if (child.summary.subagent?.parentSessionId === root) this.watch(child)
+        }
       },
     })
   }
@@ -89,7 +120,7 @@ export class Sessions<T extends { freezeQueue?: () => void; close?: () => Promis
     const store = this.options.store
     const session = this.options.createSession(resolveDirectory, store && { summary, store }, permissionMode, id)
     store?.save(id, { summary, permissionMode })
-    this.sessions.set(id, { summary, session })
+    this.track(summary, session)
     void session.initialize?.()?.catch(() => undefined)
     return summary
   }
@@ -148,7 +179,7 @@ export class Sessions<T extends { freezeQueue?: () => void; close?: () => Promis
       const accepted = await submit(session)
       if (accepted.kind === 'handled') return { ...accepted, draftSessionId: id }
       if (!this.sessions.has(id)) {
-        this.sessions.set(id, { summary, session })
+        this.track(summary, session)
         this.drafts.delete(id)
         this.options.onStarted?.()
       }
@@ -202,6 +233,50 @@ export class Sessions<T extends { freezeQueue?: () => void; close?: () => Promis
     return summary?.subagent ? undefined : this.get(sessionId)
   }
 
+  /** Null means the previous instance still owns resources for this ID. */
+  tryAcquirePublic(sessionId: string): SessionLease<T> | null | undefined {
+    this.ensureOpen()
+    if (this.sessions.get(sessionId)?.closing) return null
+    if (!this.getPublic(sessionId)) return undefined
+    const entry = this.sessions.get(sessionId)!
+    entry.holds++
+    this.watch(entry)
+    let held = true
+    return { session: entry.session, release: () => {
+      if (!held) return
+      held = false
+      entry.holds--
+      this.watch(entry)
+    } }
+  }
+
+  async acquirePublic(sessionId: string, signal: AbortSignal, restoring?: () => void): Promise<SessionLease<T> | undefined> {
+    for (;;) {
+      signal.throwIfAborted()
+      const lease = this.tryAcquirePublic(sessionId)
+      if (lease !== null) return lease
+      restoring?.()
+      await this.waitForRelease(this.sessions.get(sessionId)!, signal)
+    }
+  }
+
+  private waitForRelease(entry: SessionEntry<T>, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    if (entry.cleanupFailure) return Promise.reject(entry.cleanupFailure.error)
+    const waiters = entry.waiters ??= new Set()
+    return new Promise<void>((resolve, reject) => {
+      const finish = (failure?: CleanupFailure) => {
+        waiters.delete(finish)
+        signal.removeEventListener('abort', abort)
+        if (failure) reject(failure.error)
+        else resolve()
+      }
+      const abort = () => finish({ error: signal.reason })
+      waiters.add(finish)
+      signal.addEventListener('abort', abort, { once: true })
+    })
+  }
+
   private sessionDirectory(summary: SessionSummary): () => Promise<string> {
     const cwd = summary.subagent?.cwd
     return cwd ? async () => {
@@ -213,15 +288,95 @@ export class Sessions<T extends { freezeQueue?: () => void; close?: () => Promis
 
   get(sessionId: string): T | undefined {
     const cached = this.sessions.get(sessionId)
-    if (cached) return cached.session
+    if (cached) return cached.closing ? undefined : cached.session
     const store = this.options.store
     const history = store?.loadSession(sessionId)
     if (!store || !history) return undefined
     const { summary } = history
     const session = this.options.createSession(this.sessionDirectory(summary), { store, summary, history }, undefined, summary.id)
-    this.sessions.set(sessionId, { summary, session })
+    this.track(summary, session)
     void session.initialize?.()?.catch(() => undefined)
     return session
+  }
+
+  private track(summary: SessionSummary, session: T) {
+    const entry = { summary, session, holds: 0 }
+    this.sessions.set(summary.id, entry)
+    this.watch(entry)
+  }
+
+  activityChanged(sessionId: string) {
+    const entry = this.sessions.get(sessionId)
+    if (!entry) return
+    this.watch(entry)
+    const root = entry.summary.subagent && this.sessions.get(entry.summary.subagent.parentSessionId)
+    if (root) this.watch(root)
+  }
+
+  private active(entry: SessionEntry<T>) {
+    const { id, subagent } = entry.summary
+    const root = subagent?.parentSessionId ?? id
+    if (entry.session.hasActiveWork?.() || this.options.hasBackgroundJobs?.(id)
+      || this.subagents?.hasActiveWork(root)) return true
+    return !subagent && [...this.sessions.values()].some(child =>
+      child.summary.subagent?.parentSessionId === id
+      && (child.session.hasActiveWork?.() || this.options.hasBackgroundJobs?.(child.summary.id)))
+  }
+
+  private watch(entry: SessionEntry<T>) {
+    clearTimeout(entry.timer)
+    // An in-memory session has no saved history to recover.
+    if (!this.options.store || this.closing || entry.closing || this.sessions.get(entry.summary.id) !== entry) return
+    if (entry.holds) {
+      entry.idleSince = undefined
+      return
+    }
+    const now = Date.now()
+    const idleMs = this.options.idleMs ?? SESSION_IDLE_MS
+    if (this.active(entry)) entry.idleSince = undefined
+    else {
+      entry.idleSince ??= now
+      if (now - entry.idleSince >= idleMs) {
+        void this.release(entry, 'idle').catch(error => console.error('会话回收未完成', error))
+        return
+      }
+    }
+    const delay = entry.idleSince === undefined ? ACTIVE_CHECK_MS : idleMs - (now - entry.idleSince)
+    entry.timer = setTimeout(() => this.watch(entry), delay)
+    entry.timer.unref()
+  }
+
+  private release(entry: SessionEntry<T>, reason: 'idle' | 'quit'): Promise<void> {
+    clearTimeout(entry.timer)
+    if (entry.closing) return entry.closing
+    const { summary, session } = entry
+    entry.closing = Promise.resolve().then(async () => {
+      const results = await Promise.allSettled([
+        Promise.resolve().then(() => session.close?.(reason)),
+        this.releaseTools(summary.id, session),
+      ])
+      const failed = results.find(result => result.status === 'rejected')
+      if (failed) throw failed.reason
+      if (this.sessions.get(summary.id) === entry) this.sessions.delete(summary.id)
+      if (reason === 'idle' && !this.closing) this.options.onReleased?.(summary.id)
+    })
+    const finish = (failure?: CleanupFailure) => {
+      entry.cleanupFailure = failure
+      for (const waiter of entry.waiters ?? []) waiter(failure)
+    }
+    void entry.closing.then(() => finish(), error => finish({ error }))
+    return entry.closing
+  }
+
+  private async releaseTools(id: string, session: T) {
+    for (;;) {
+      try { await this.options.releaseTools?.(id, session); return }
+      catch (error) {
+        if (this.shutdown.signal.aborted) throw error
+        console.error('会话工具清理失败，将重试', id, error)
+        await new Promise<void>(resolve => setTimeout(resolve, ACTIVE_CHECK_MS).unref())
+      }
+    }
   }
 
   recoverGoals() {
@@ -240,10 +395,11 @@ export class Sessions<T extends { freezeQueue?: () => void; close?: () => Promis
 
   close(): Promise<void> {
     return this.closing ??= Promise.resolve().then(async () => {
+      this.shutdown.abort()
       this.freezeQueues()
       const results = await Promise.allSettled([
         this.subagents?.close(),
-        ...[...this.sessions.values()].map(async ({ session }) => session.close?.()),
+        ...[...this.sessions.values()].map(entry => this.release(entry, 'quit')),
         ...[...this.drafts.values()].map(async ({ pending }) => {
           const draft = await pending.catch(() => undefined)
           await draft?.close()

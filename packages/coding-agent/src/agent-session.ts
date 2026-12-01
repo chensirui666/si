@@ -109,6 +109,7 @@ export class AgentSession {
   private readonly omittedToolImageResults = new Set<string>()
   private readonly state: ConversationSnapshot = { seq: 0, permissionMode: 'normal', messages: [], running: null, activeContent: [], compactions: [], contextUsage: null }
   private readonly listeners = new Set<(update: ConversationUpdate) => void>()
+  private readonly subscriptions = new AbortController()
   private controller?: AbortController
   private task?: Promise<void>
   private settling = false
@@ -139,6 +140,7 @@ export class AgentSession {
     titleStream?: typeof stream
     onTitleChanged?: () => void
     onScheduledRunFinished?: (id: string) => void
+    onActivityChanged?: () => void
     manageSchedule?: ManageSchedule
     questionWait?: () => Promise<QuestionWaitSettings>
     attachments?: SessionAttachments
@@ -247,7 +249,7 @@ export class AgentSession {
     }).catch(error => {
       this.initialization = undefined
       throw error
-    }).finally(() => { this.initializing = undefined })
+    }).finally(() => { this.initializing = undefined; this.options.onActivityChanged?.() })
   }
 
   selectModel(selection: ModelSelection) {
@@ -322,7 +324,7 @@ export class AgentSession {
     const mcp = this.options.mcp
     if (child) {
       const allowed = new Set(child.mcpToolKeys)
-      const bindings = mcp?.listToolsForAgent().filter(binding => child.allowedTools.includes(binding.name)
+      const bindings = mcp?.listToolsForAgent(this).filter(binding => child.allowedTools.includes(binding.name)
         && allowed.has(mcpToolKey(mcpToolIdentity(binding))))
       const remote = mcp && bindings?.length ? createMcpTools(local, bindings, mcp, (name, args) => {
         const denial = this.toolDenial(name, args, Boolean(this.state.plan), false)
@@ -335,7 +337,7 @@ export class AgentSession {
 
     const saved = this.options.persistence?.store.listMcpToolLoads(this.sessionId)
     const loaded = saved ? new Set(saved.map(mcpToolKey)) : this.loadedMcpTools
-    const bindings = loaded.size ? mcp.listToolsForAgent().filter(binding => loaded.has(mcpToolKey(mcpToolIdentity(binding)))) : []
+    const bindings = loaded.size ? mcp.listToolsForAgent(this).filter(binding => loaded.has(mcpToolKey(mcpToolIdentity(binding)))) : []
     const checkPermission = (name: string, args: JsonObject) => {
       const denial = this.toolDenial(name, args, Boolean(this.state.plan), false)
       if (denial) throw Object.assign(new Error(denial.message), { code: denial.code })
@@ -346,7 +348,7 @@ export class AgentSession {
       await mcp.waitForToolDiscovery(signal)
       checkPermission(MCP_TOOL_SEARCH_NAME, {})
       const namespaces = new Map(mcp.listDiscoveryServers().map(server => [server.id, server]))
-      return mcp.listToolsForAgent().filter(binding => !declared.has(binding.name))
+      return mcp.listToolsForAgent(this).filter(binding => !declared.has(binding.name))
         .map(binding => ({ binding, namespace: namespaces.get(binding.serverId) }))
     })
     return { local: [...local, search], remote, servers }
@@ -1207,8 +1209,12 @@ export class AgentSession {
       if (storage.store.save(storage.summary.id, { name: { value: title, expected: fallback } })) {
         this.options.onTitleChanged?.()
       }
-    }).catch(() => undefined)
+    }).catch(() => undefined).finally(() => {
+      if (this.titleRequest?.controller === controller) this.titleRequest = undefined
+      this.options.onActivityChanged?.()
+    })
     this.titleRequest = { controller, pending }
+    this.options.onActivityChanged?.()
   }
 
   private submissionModel(selection: ModelSelection): ModelInfo {
@@ -1618,6 +1624,8 @@ export class AgentSession {
     if (refresh) this.refreshUsage()
     const update: ConversationUpdate = { seq: ++this.state.seq, change, ...(modelSelection && { modelSelection }), ...(run && { run }), ...(saveFailure && { saveFailure }), ...(refresh && { contextUsage: structuredClone(this.state.contextUsage) }) }
     for (const listener of this.listeners) listener(structuredClone(update))
+    if (change.type === 'accepted' || change.type === 'compaction' || change.type === 'goal'
+      || change.type === 'interaction' || change.type === 'task' && !change.running) this.options.onActivityChanged?.()
   }
 
   private updateTask(running: RunningState, message?: ConversationMessage, messageIndex = this.state.messages.length) {
@@ -1813,7 +1821,7 @@ export class AgentSession {
           || roundPlanning && tool.name === 'bash'))
       if (!mcp || policy.readOnly || policy.planning) return local
       const child = this.options.persistence?.summary.subagent
-      const bindings = mcp.listToolsForAgent().filter(binding => !child
+      const bindings = mcp.listToolsForAgent(this).filter(binding => !child
         || child.allowedTools.includes(binding.name) && child.mcpToolKeys?.includes(mcpToolKey(mcpToolIdentity(binding))))
       return [...local, ...createMcpTools(local, bindings, mcp, (name, args) => {
         const denial = this.toolDenial(name, args, Boolean(this.state.plan), false)
@@ -2198,6 +2206,8 @@ export class AgentSession {
   }
 
   subscribe(signal: AbortSignal): AsyncIterableIterator<SessionSubscriptionEvent, undefined> {
+    const snapshotOnly = this.closed
+    if (!snapshotOnly) signal = AbortSignal.any([signal, this.subscriptions.signal])
     const done: IteratorReturnResult<undefined> = { done: true, value: undefined }
     if (this.options.persistence?.history) void this.initialize()?.catch(() => undefined)
     const queue: SessionSubscriptionEvent[] = []
@@ -2217,16 +2227,19 @@ export class AgentSession {
       for (const resolve of waiting.splice(0)) resolve(done)
     }
     if (!closed) {
-      this.listeners.add(receive)
       const view = this.options.subagents?.()?.view(this.sessionId)
       queue.push({ type: 'snapshot', snapshot: structuredClone({ ...this.state, ...view, messages: this.state.messages.filter(message => !message.extension) }) })
-      signal.addEventListener('abort', close, { once: true })
+      if (!snapshotOnly) {
+        this.listeners.add(receive)
+        signal.addEventListener('abort', close, { once: true })
+      }
     }
     return {
       [Symbol.asyncIterator]() { return this },
       next() {
-        if (closed) return Promise.resolve(done)
+        if (closed || signal.aborted) return Promise.resolve(done)
         if (queue.length) return Promise.resolve({ done: false, value: queue.shift()! })
+        if (snapshotOnly) return Promise.resolve(done)
         return new Promise(resolve => waiting.push(resolve))
       },
       return() { close(); return Promise.resolve(done) },
@@ -2244,7 +2257,7 @@ export class AgentSession {
     const planning = Boolean(this.state.plan)
     const tools = this.configuration.tools?.map(tool => tool.name).filter(name => !this.toolDenial(name, {}, planning, false)) ?? []
     const activated = new Set(this.options.persistence?.store.listMcpToolLoads(this.sessionId).map(mcpToolKey))
-    const mcpToolKeys = this.options.mcp?.listToolsForAgent().filter(binding => tools.includes(binding.name))
+    const mcpToolKeys = this.options.mcp?.listToolsForAgent(this).filter(binding => tools.includes(binding.name))
       .map(binding => mcpToolKey(mcpToolIdentity(binding))).filter(key => activated.has(key)) ?? []
     return {
       cwd: this.cwd,
@@ -2352,10 +2365,17 @@ export class AgentSession {
     if (this.startingPendingId) this.preparing?.abort()
   }
 
-  close(): Promise<void> {
+  hasActiveWork(): boolean {
+    return Boolean(this.initializing || this.submitting || this.task || this.state.running || this.settling
+      || this.startingPendingId || this.goalJudging || this.groupStopping || this.titleRequest
+      || !this.queuePaused && (this.queued().length || this.pendingSteering().length))
+  }
+
+  close(reason: 'idle' | 'quit' = 'quit'): Promise<void> {
     if (this.closing) return this.closing
     this.closed = true
     this.freezeQueue()
+    this.subscriptions.abort()
     this.unsubscribeMcpCatalog?.()
     this.initializing?.abort()
     this.preparing?.abort()
@@ -2366,14 +2386,14 @@ export class AgentSession {
     return this.closing = (async () => {
       await Promise.allSettled([this.initialization, this.submitting?.settled, this.titleRequest?.pending, judge, ...this.selectionNotifications])
       await task
-      const cleared = this.goal?.status === 'active' && this.goalWork ? []
+      const cleared = reason === 'idle' || this.goal?.status === 'active' && this.goalWork ? []
         : [...this.queued(), ...this.pendingSteering()].filter(item => item.agentSource?.kind !== 'report').map(item => ({ ...item, status: 'deleted' as const }))
       if (cleared.length) {
         this.save({ pending: cleared })
         for (const item of cleared) this.pending.set(item.input.clientMessageId, item)
       }
       if (this.cwd && this.runtime?.has('session_shutdown')) {
-        await this.runtime.emit('session_shutdown', { reason: 'quit' }, this.extensionContext(this.cwd, this.model))
+        await this.runtime.emit('session_shutdown', { reason }, this.extensionContext(this.cwd, this.model))
       }
     })()
   }

@@ -115,6 +115,8 @@ it('完整 MCP 目录撤下缺失工具，加载记录按会话隔离并可重�
     store.reconcileMcpToolLoads({ serverId: active.serverId, credentialRef: active.credentialRef, remoteToolNames: ['issue_read'] })
     store.reconcileMcpToolLoads({ serverId: active.serverId, credentialRef: active.credentialRef, remoteToolNames: ['issue_read', 'issue_write'] })
     expect(store.listMcpToolLoads(summary.id)).toEqual([active, otherConfig])
+    store.pruneMcpToolLoads([{ serverId: active.serverId, credentialRef: active.credentialRef }])
+    expect(store.listMcpToolLoads(summary.id)).toEqual([active])
     expect(store.loadSession(summary.id)?.messages).toEqual([user, assistant, result])
   } finally {
     store.close()

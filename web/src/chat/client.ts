@@ -1,6 +1,6 @@
 import type { ModelDiscovery } from '@agent-learning/model'
 import { isPermissionMode } from '@agent-learning/server/protocol'
-import type { BashJobsView, StopBashJobResult, WorkspaceSkills, PermissionMode, PermissionSettings, SessionPermission, SaveModelSelectionRequest, AbortRequest, AbortResult, ClientFrame, InterfaceLanguage, McpOAuthStartView, McpServerView, SaveMcpServerRequest, SessionList, SessionSummary, StartSessionResult, StartSessionRequest, SubmitMessageAccepted, SubmitMessageRequest, SubmitMessageResult, WebSettingsView, WorkspacePick, WorkspaceView } from '@agent-learning/server/protocol'
+import type { BashJobsView, StopBashJobResult, WorkspaceSkills, PermissionMode, PermissionSettings, SessionPermission, SaveModelSelectionRequest, AbortRequest, AbortResult, ClientFrame, InterfaceLanguage, McpOAuthStartView, McpServerView, OfficialPluginView, SaveMcpServerRequest, SessionList, SessionSummary, StartSessionResult, StartSessionRequest, SubmitMessageAccepted, SubmitMessageRequest, SubmitMessageResult, WebSettingsView, WorkspacePick, WorkspaceView } from '@agent-learning/server/protocol'
 import type { QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult } from '@agent-learning/server/protocol'
 import type { GoalControlInput, GoalView } from '@agent-learning/server/protocol'
 import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, ProjectMemoryView, SchedulePatch, ScheduleView, UserMemoryView } from '@agent-learning/server/protocol'
@@ -93,6 +93,7 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
       if (result.resubscribe) { prepare(); requestSnapshot(); return }
       if (result.state === state) return
       if (result.state.connection === 'ready') { clearPreparation(); retryCount = 0 }
+      else if (result.state.connectionNotice === 'chat.restoring') clearPreparation()
       publish(result.state)
       if (result.notice && result.state.sessionId) onExtensionNotice?.(result.notice, result.state.sessionId)
     }
@@ -390,10 +391,15 @@ const mcpStatuses = [
 ] satisfies McpServerView['status'][]
 
 function mcpServer(value: unknown): value is McpServerView {
-  return record(value) && typeof value.id === 'string' && typeof value.name === 'string' && typeof value.url === 'string'
+  return record(value) && typeof value.id === 'string' && typeof value.name === 'string'
     && typeof value.enabled === 'boolean' && typeof value.hasCredential === 'boolean'
-    && (value.authMode === 'token' || value.authMode === 'oauth')
+    && (value.transport === 'stdio'
+      ? typeof value.command === 'string' && Array.isArray(value.args) && value.args.every(arg => typeof arg === 'string')
+        && (value.cwd === undefined || typeof value.cwd === 'string')
+      : (value.transport === 'http' || value.transport === undefined) && typeof value.url === 'string'
+        && (value.authMode === 'token' || value.authMode === 'oauth'))
     && (value.clientId === undefined || typeof value.clientId === 'string')
+    && (value.pluginId === undefined || typeof value.pluginId === 'string')
     && (value.error === undefined || typeof value.error === 'string')
     && (value.attemptId === undefined || typeof value.attemptId === 'string')
     && mcpStatuses.some(status => status === value.status)
@@ -416,10 +422,13 @@ export const getMcpServers = async () => (await requestMcp(mcpPath, (value): val
   record(value) && Array.isArray(value.servers) && value.servers.every(mcpServer))).servers
 
 export const saveMcpServer = (input: SaveMcpServerRequest, id?: string) =>
-  requestMcp(id ? mcpServerPath(id) : mcpPath, mcpServer, { ...putJson(input), method: id ? 'PUT' : 'POST' }, input.token ?? input.clientSecret)
+  requestMcp(id ? mcpServerPath(id) : mcpPath, mcpServer, { ...putJson(input), method: id ? 'PUT' : 'POST' }, ('token' in input ? input.token : undefined) ?? ('clientSecret' in input ? input.clientSecret : undefined))
 
 export const enableMcpServer = (id: string, enabled: boolean) =>
   requestMcp(`${mcpServerPath(id)}/enabled`, mcpServer, putJson({ enabled }))
+
+export const reconnectMcpServer = (id: string) =>
+  requestMcp(`${mcpServerPath(id)}/reconnect`, mcpServer, { method: 'POST' })
 
 export const deleteMcpServer = (id: string) => requestMcp(mcpServerPath(id),
   (value): value is { removed: true; error?: string } => record(value) && value.removed === true
@@ -430,6 +439,51 @@ export const startMcpOAuth = (id: string) =>
 
 export const cancelMcpOAuth = (id: string, attemptId: string) =>
   requestMcp(`${mcpServerPath(id)}/oauth/${encodeURIComponent(attemptId)}`, (value): value is undefined => value === undefined, { method: 'DELETE' })
+
+const pluginsPath = '/api/plugins'
+const pluginPath = (id: string) => `${pluginsPath}/${encodeURIComponent(id)}`
+
+function pluginCopy(value: unknown) {
+  return record(value) && typeof value.name === 'string' && typeof value.description === 'string'
+    && Array.isArray(value.examples) && value.examples.every(example => typeof example === 'string')
+    && Array.isArray(value.capabilities) && value.capabilities.every(capability => typeof capability === 'string')
+}
+
+function officialPlugin(value: unknown): value is OfficialPluginView {
+  if (!record(value)) return false
+  const installation = value.installation
+  return typeof value.id === 'string' && pluginCopy(value) && pluginCopy(value.english)
+    && typeof value.publisher === 'string' && (value.homepage === undefined || typeof value.homepage === 'string')
+    && (value.transport === 'http' || value.transport === 'stdio')
+    && (value.url === undefined || typeof value.url === 'string')
+    && (value.installedServerId === undefined || typeof value.installedServerId === 'string')
+    && (installation === undefined || record(installation)
+      && ['preparing', 'authorization_required', 'dependency_required', 'authorizing', 'connecting', 'failed'].some(status => status === installation.status)
+      && typeof installation.attemptId === 'string'
+      && (installation.failure === undefined || ['check', 'authorization', 'connection', 'dependency'].some(stage => stage === installation.failure))
+      && (installation.reason === undefined || ['expired', 'denied', 'insufficient_scope'].some(reason => reason === installation.reason))
+      && (installation.error === undefined || typeof installation.error === 'string'))
+}
+
+export const getOfficialPlugins = async () => (await requestMcp(pluginsPath, (value): value is { plugins: OfficialPluginView[] } =>
+  record(value) && Array.isArray(value.plugins) && value.plugins.every(officialPlugin))).plugins
+
+const pluginInstallPath = (id: string, attemptId?: string) =>
+  `${pluginPath(id)}/install${attemptId ? `/${encodeURIComponent(attemptId)}` : ''}`
+
+export const installOfficialPlugin = async (id: string, attemptId?: string) =>
+  (await requestMcp(pluginInstallPath(id, attemptId), (value): value is { plugin: OfficialPluginView } =>
+    record(value) && officialPlugin(value.plugin), { method: 'POST' })).plugin
+
+export const startPluginOAuth = (id: string) =>
+  requestMcp(`${pluginPath(id)}/oauth`, mcpOAuthStart, { method: 'POST' })
+
+export const cancelPluginInstall = (id: string, attemptId: string) =>
+  requestMcp(pluginInstallPath(id, attemptId), (value): value is undefined => value === undefined, { method: 'DELETE' })
+
+export const deleteOfficialPlugin = (id: string) => requestMcp(pluginPath(id),
+  (value): value is { removed: true; error?: string } => record(value) && value.removed === true
+    && (value.error === undefined || typeof value.error === 'string'), { method: 'DELETE' })
 
 export type StopSessionResult = { stopped: number; completed: number; unconfirmed: number }
 export const stopSession = (sessionId: string) => requestView(`/api/sessions/${encodeURIComponent(sessionId)}/stop`, 'chat.stopCommand',

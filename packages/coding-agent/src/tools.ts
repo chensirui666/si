@@ -159,7 +159,7 @@ export function createTools(runtime: ToolRuntime, web: WebTools, cwd: string, se
     const args = planGitArgs(command)
     if (!args) throw new Error(planBashDescription)
     if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0)) throw new Error('timeout 必须是正数')
-    return runtime.gitReadOnly(args, cwd, signal, timeout)
+    return runtime.gitReadOnly(args, cwd, signal, timeout, sessionId)
   }, cwd)
   planBash.promptSnippet = planBashDescription
   return [

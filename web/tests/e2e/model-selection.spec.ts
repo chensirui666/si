@@ -188,7 +188,7 @@ test('Feature 1 配置两家提供方、运行中预选、跨页同步、过期�
     await expect(picker(page)).toHaveText('Kimi K3')
     const restoredIndependent = await openSession(page, observed, independent.id)
     expect(restoredIndependent.snapshot.modelSelection).toMatchObject({ modelId: 'deepseek-flash', reasoningEffort: 'high' })
-    await page.locator('.sidebar-new-session').click()
+    await page.locator('.chat-sidebar').getByLabel('新会话', { exact: true }).click()
     await expect(picker(page)).toHaveText('Kimi K3')
     expect(model.exchanges).toHaveLength(5)
     await openSession(page, observed, sessionId)

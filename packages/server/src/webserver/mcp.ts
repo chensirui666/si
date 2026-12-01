@@ -2,6 +2,7 @@ import type { McpManager } from '@agent-learning/coding-agent'
 import { isSettingsObject } from '../settings-file.js'
 
 const serversPath = '/api/mcp/servers'
+const pluginsPath = '/api/plugins'
 const callbackPath = '/api/mcp/oauth/callback'
 
 export function mcpClientMetadataDocuments(baseUrl: string | undefined) {
@@ -21,7 +22,7 @@ export function mcpClientMetadataDocuments(baseUrl: string | undefined) {
 }
 
 export function isMcpSettingsPath(path: string) {
-  return path === serversPath || path.startsWith(`${serversPath}/`)
+  return path === serversPath || path.startsWith(`${serversPath}/`) || path === pluginsPath || path.startsWith(`${pluginsPath}/`)
 }
 
 export function isMcpOAuthCallback(path: string) {
@@ -38,12 +39,34 @@ export async function finishMcpOAuth(manager: McpManager, { pathname, searchPara
 
 export async function handleMcpSettings(manager: McpManager, origin: string, pathname: string, method: string | undefined,
   readJson: () => Promise<unknown>): Promise<{ status: number; body?: unknown }> {
+  if (pathname === pluginsPath && method === 'GET') return { status: 200, body: { plugins: manager.listPlugins() } }
+  if (pathname.startsWith(`${pluginsPath}/`)) {
+    const [id, action, attemptId, extra] = pathname.slice(pluginsPath.length + 1).split('/')
+    if (id && /^[a-z0-9-]+$/.test(id) && extra === undefined) {
+      if (action === undefined && method === 'DELETE') return { status: 200, body: await manager.removePlugin(id) }
+      if (action === 'install' && method === 'POST' && attemptId === undefined) {
+        return { status: 202, body: { plugin: manager.installPlugin(id, new URL(callbackPath, origin).href) } }
+      }
+      if (action === 'oauth' && method === 'POST' && attemptId === undefined) {
+        return { status: 200, body: await manager.startPluginOAuth(id) }
+      }
+      if (action === 'install' && attemptId && /^[A-Za-z0-9_-]{1,128}$/.test(attemptId)) {
+        if (method === 'POST') return { status: 202, body: { plugin: manager.advancePluginInstall(id, attemptId) } }
+        if (method === 'DELETE') {
+          manager.cancelPluginInstall(id, attemptId)
+          return { status: 204 }
+        }
+      }
+    }
+    return { status: 404, body: { error: '未找到官方插件设置入口。' } }
+  }
+
   if (pathname === serversPath && method === 'GET') return { status: 200, body: { servers: manager.listServers() } }
-  if (pathname === serversPath && method === 'POST') return { status: 201, body: await manager.saveServer(await readJson()) }
+  if (pathname === serversPath && method === 'POST') return { status: 201, body: await manager.saveServer(await readJson(), undefined, true) }
 
   const [id, action, attemptId, extra] = pathname.slice(serversPath.length + 1).split('/')
   if (id && /^[A-Za-z0-9_-]{1,128}$/.test(id) && extra === undefined) {
-    if (action === undefined && method === 'PUT') return { status: 200, body: await manager.saveServer(await readJson(), id) }
+    if (action === undefined && method === 'PUT') return { status: 200, body: await manager.saveServer(await readJson(), id, true) }
     if (action === undefined && method === 'DELETE') return { status: 200, body: await manager.removeServer(id) }
     if (attemptId === undefined) {
       if (action === 'connect' && method === 'POST') return { status: 200, body: await manager.connectServer(id) }

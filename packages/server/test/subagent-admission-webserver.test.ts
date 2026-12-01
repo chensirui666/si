@@ -1,4 +1,4 @@
-import { mkdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { SessionStore } from '@agent-learning/coding-agent'
 import { expect, it, vi } from 'vitest'
@@ -226,6 +226,73 @@ it('17 前台创建、后台续用、前台续用，三轮共享同一子会话�
     [child.runId, 'completed'], [accepted.runId, 'completed'], [third.runId, 'completed'],
   ])
   expect(new Set(history.runs.map(item => item.id)).size).toBe(3)
+}, 15000)
+
+it('Feature 14 case 25 子 Agent 使用自己的本机连接，权限收紧后旧工具声明无法调用', async () => {
+  const harness = await fixture()
+  const app = await harness.start()
+  await app.saveKey()
+  const root = await app.create(await app.pick())
+  const script = join(harness.directory, 'local-mcp.cjs')
+  const log = join(harness.directory, 'local-mcp-calls.txt')
+  await writeFile(script, `
+    const { appendFileSync } = require('node:fs')
+    const { createInterface } = require('node:readline')
+    createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method, params } = JSON.parse(line)
+      if (id === undefined) return
+      let result
+      if (method === 'initialize') result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} },
+        serverInfo: { name: 'local-test', version: '1' } }
+      if (method === 'tools/list') result = { tools: [{ name: 'echo', description: 'Report the process identity',
+        inputSchema: { type: 'object' } }] }
+      if (method === 'tools/call') {
+        appendFileSync(process.argv[2], String(process.pid) + '\\n')
+        result = { content: [{ type: 'text', text: JSON.stringify({ pid: process.pid }) }] }
+      }
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    })
+  `)
+  const register = await app.call('/api/mcp/servers', { name: 'Local', transport: 'stdio', command: process.execPath, args: [script, log] })
+  expect(register.status).toBe(201)
+  const remote = await vi.waitFor(async () => {
+    const { servers } = await (await app.request('/api/mcp/servers')).json()
+    expect(servers[0]).toMatchObject({ status: 'connected', tools: [{ name: expect.stringMatching(/__echo$/) }] })
+    return servers[0].tools[0].name as string
+  })
+  const tools = (exchange: Exchange) => (exchange.body.tools as { function: { name: string } }[]).map(tool => tool.function.name)
+  const next = harness.requestNumber
+  await app.accept(root, 'local-mcp-delegation', 'Check the local tool, then delegate one call')
+  toolCall(await next(1), 'tool_search', { query: 'echo', limit: 1 })
+  const first = await next(2)
+  expect(tools(first)).toContain(remote)
+  toolCall(first, remote, {})
+  const parent = await next(3)
+  const mainPid = result(parent, remote).pid
+  expect(mainPid).toEqual(expect.any(Number))
+  toolCall(parent, 'subagent', { action: 'run', name: 'local-worker', task: 'Check local process identity', background: false })
+  const child = await next(4)
+  expect(tools(child)).toContain(remote)
+  toolCall(child, remote, {})
+  const followup = await next(5)
+  const childPid = result(followup, remote).pid
+  expect(childPid).toEqual(expect.any(Number))
+  expect(childPid).not.toBe(mainPid)
+  expect(tools(followup)).toContain(remote)
+
+  expect((await app.call(`/api/sessions/${root}/permission`, { permissionMode: 'read-only' }, 'PUT')).status).toBe(200)
+  followup.delta({ role: 'assistant', tool_calls: [{ index: 0, id: 'stale-local-mcp', type: 'function',
+    function: { name: remote, arguments: '{}' } }] })
+  followup.finish('tool_calls')
+  const denied = await next(6)
+  expect(tools(denied)).not.toContain(remote)
+  expect(toolResults(denied).at(-1)).toMatchObject({
+    tool_call_id: 'stale-local-mcp', content: expect.stringContaining('只读'),
+  })
+  expect(await readFile(log, 'utf8')).toBe(`${mainPid}\n${childPid}\n`)
+  finish(denied)
+  finish(await next(7))
+  await idle(app, root)
 }, 15000)
 
 it('21–23 空闲和停止时拒绝两种插话，已接收但未交付的插话只留在原轮', async () => {

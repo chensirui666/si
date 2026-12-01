@@ -222,10 +222,11 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .sidebar-section-value { display: flex; align-items: center; gap: 8px; }
 .sidebar-section-icon { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 5px; background: #394eeb; color: #fff; }
 .sidebar-section-icon[data-tone="gold"] { background: #fad560; color: #151412; }
-.sidebar-new-session, .chat-sidebar .settings-trigger { width: 100%; height: 32px; justify-content: flex-start; gap: var(--sidebar-icon-gap); padding-inline: var(--sidebar-row-inset); }
-.chat-sidebar :is(.sidebar-new-session, .settings-trigger, .workspace-row, .workspace-conversation, .schedule-list-button) { color: var(--foreground); font: var(--type-control); }
-.sidebar-new-session > svg { stroke-width: 1.5; }
-.sidebar-new-session[aria-current="page"] { background: var(--interaction); }
+.sidebar-section-icon[data-tone="teal"] { background: #0f766e; }
+.sidebar-section-action, .chat-sidebar .settings-trigger { width: 100%; height: 32px; justify-content: flex-start; gap: var(--sidebar-icon-gap); padding-inline: var(--sidebar-row-inset); }
+.chat-sidebar :is(.sidebar-section-action, .settings-trigger, .workspace-row, .workspace-conversation, .schedule-list-button) { color: var(--foreground); font: var(--type-control); }
+.sidebar-section-action > svg { stroke-width: 1.5; }
+.sidebar-section-action[aria-current="page"] { background: var(--interaction); }
 .sidebar-workspaces { display: flex; flex-direction: column; gap: 4px; min-height: 0; margin-top: 4px; }
 .sidebar-workspaces-heading { display: flex; flex: none; align-items: center; justify-content: space-between; padding-inline-start: var(--sidebar-row-inset); color: var(--secondary-text); font: var(--type-support); font-weight: 500; }
 .sidebar-workspace-list { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 10px; overflow-y: auto; overscroll-behavior: contain; }
@@ -294,11 +295,7 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .schedule-weekdays [aria-pressed="false"], .schedule-advanced { color: var(--secondary-text); }
 .schedule-weekdays p { flex-basis: 100%; font: var(--type-support); }
 .schedule-advanced[data-state="open"] svg { rotate: 180deg; }
-.schedule-dialog { display: grid; gap: 12px; }
-.schedule-dialog h2 { padding-inline-end: 32px; font: var(--type-section-title); }
-.schedule-dialog > p { color: var(--secondary-text); font: var(--type-support); }
-.schedule-dialog > .schedule-error { color: var(--error); }
-.schedule-dialog .schedule-actions { justify-content: flex-end; }
+.form-dialog .schedule-actions { justify-content: flex-end; }
 .schedule-create-dialog .schedule-actions, .schedule-action-dialog .schedule-editor .schedule-actions { margin-top: 8px; }
 .chat-page { width: 100%; }
 .composer-stack { --composer-stack-gap: 8px; flex: none; min-width: 0; width: var(--chat-column-width); margin-inline: auto; display: flex; flex-direction: column; gap: var(--composer-stack-gap); }
@@ -350,6 +347,10 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .dialog-overlay { position: fixed; inset: 0; z-index: 10; background: rgb(0 0 0 / 24%); }
 .dialog-content { position: fixed; top: 50%; left: 50%; z-index: 11; transform: translate(-50%, -50%); background: var(--background); }
 .dialog-content:focus { outline: none; }
+.form-dialog { display: grid; gap: 12px; }
+.form-dialog h2 { padding-inline-end: 32px; font: var(--type-section-title); }
+.form-dialog > p { color: var(--secondary-text); font: var(--type-support); }
+.form-dialog > :is(.schedule-error, .configuration-error) { color: var(--error); }
 .settings-dialog {
   --settings-header-height: 48px;
   --settings-close-size: 28px;
@@ -400,9 +401,6 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .provider-row { min-width: 0; padding: 12px 14px; border: .5px solid var(--border); border-radius: 20px; }
 .provider-row-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 500; }
 .provider-row-heading > span { min-width: 0; overflow-wrap: anywhere; }
-.mcp-server { padding: 10px 12px; border-radius: 14px; }
-.mcp-server-details { display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; }
-.mcp-server-summary { min-width: 0; overflow-wrap: anywhere; }
 .mcp-tools { margin-top: 4px; }
 .mcp-tools button { margin-inline-start: -6px; }
 .mcp-tools ul { margin: 2px 0 0; padding-inline-start: 16px; list-style: disc; font: var(--type-support); }
@@ -417,7 +415,7 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .provider-form { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; padding: 12px; border-radius: 12px; background: var(--surface); }
 .provider-form label { font-weight: 500; }
 .provider-form .configuration-error { margin: 0; }
-.provider-form input:focus { outline: none; }
+.provider-key-field input:focus { outline: none; }
 .provider-key-field { position: relative; }
 .provider-key-field::after { content: ""; position: absolute; right: 8px; top: 8px; width: 4px; height: 4px; border-radius: 50%; background: var(--foreground); opacity: 0; pointer-events: none; }
 .provider-key-field:has(input:focus-visible)::after { opacity: 1; }
@@ -425,7 +423,7 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .delete-provider { color: var(--error); }
 .delete-provider:hover { color: var(--error); }
 .provider-delete-overlay { z-index: 12; backdrop-filter: blur(2px); }
-:is(.provider-delete-dialog, .schedule-dialog, .memory-dialog) {
+:is(.provider-delete-dialog, .form-dialog, .memory-dialog) {
   width: min(480px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
   overflow: auto;
@@ -435,7 +433,7 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
   box-shadow: 0 8px 24px rgb(0 0 0 / 8%);
 }
 .provider-delete-dialog { z-index: 13; }
-:is(.provider-delete-dialog, .schedule-dialog, .memory-dialog) .dialog-close { position: absolute; top: 16px; right: 16px; }
+:is(.provider-delete-dialog, .form-dialog, .memory-dialog) .dialog-close { position: absolute; top: 16px; right: 16px; }
 .provider-delete-dialog h2 { margin: 0 36px 12px 0; font: var(--type-section-title); overflow-wrap: anywhere; }
 .provider-delete-dialog p { margin: 0; overflow-wrap: anywhere; }
 .provider-delete-dialog .configuration-error { margin-top: 12px; }
@@ -466,8 +464,8 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .memory-entry-path code { font-size: 12px; }
 .memory-project-entries button[aria-disabled="true"] { opacity: .5; cursor: default; }
 @media (max-width: 480px) {
-  .schedule-dialog { padding: 16px; }
-  .schedule-dialog .dialog-close { top: 8px; right: 8px; }
+  .form-dialog { padding: 16px; }
+  .form-dialog .dialog-close { top: 8px; right: 8px; }
 }
 @media (max-width: 767px) {
   .settings-dialog {
@@ -498,16 +496,13 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 @media (pointer: coarse) {
   .chat-page { --chat-header-height: 44px; }
   .sidebar-workspaces-heading button, .workspace-add-session, .sidebar-toggle, .sidebar-sheet-close { height: 44px; }
-  .sidebar-new-session, .workspace-conversation, .settings-trigger, .select-trigger, .chat-sidebar .sidebar-section { min-height: 44px; }
+  .sidebar-section-action, .workspace-conversation, .settings-trigger, .select-trigger, .chat-sidebar .sidebar-section { min-height: 44px; }
   .settings-nav button, .settings-dialog .select-trigger { min-height: 44px; }
   .settings-dialog { --settings-close-size: 44px; }
   .settings-dialog .dialog-close { right: 8px; }
-  .provider-row-actions button, .provider-delete-dialog button, .mcp-server-details [data-slot="button"] { min-height: 44px; min-width: 44px; }
+  .provider-row-actions button, .provider-delete-dialog button { min-height: 44px; min-width: 44px; }
   .schedule-field .select-trigger, .schedule-field input[type="time"], .schedule-list-button { min-height: 44px; }
-  .schedule-dialog button, .schedule-row-actions, .schedule-row-menu [role="menuitem"] { min-height: 44px; min-width: 44px; }
-  .mcp-server .provider-row-heading { min-height: 44px; }
-  .mcp-server [data-slot="switch"] { position: relative; }
-  .mcp-server [data-slot="switch"]::before { content: ""; position: absolute; inset: -12px -4px; }
+  .form-dialog button, .schedule-row-actions, .schedule-row-menu [role="menuitem"] { min-height: 44px; min-width: 44px; }
 }
 @media (max-height: 500px) {
   .chat-page .message-editor { max-height: clamp(24px, calc(100dvh - 228px), 200px); }

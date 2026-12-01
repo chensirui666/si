@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { createServer, type ServerResponse } from 'node:http'
 import { expect, test } from './chinese-fixture'
 import { authorize } from './test-utils'
-import { declaredToolNames, expectMcpDiscovery, mcpTestServer, mcpTools, observeMcpModelRequests, openMcpSettings, registerMcpServer, runMcpTask, setupMcpChat, type McpModelRequest } from './mcp-test-utils'
+import { declaredToolNames, expectMcpDiscovery, mcpTestServer, mcpTools, observeMcpModelRequests, openMcpSettings, registerMcpServer, returnToChat, runMcpTask, setupMcpChat, type McpModelRequest } from './mcp-test-utils'
 
 test('MCP 网页按需披露、目录刷新和掉线恢复，依照调用编号回填结果', async ({ page, context }) => {
   const methods: string[] = []
@@ -95,29 +95,28 @@ test('MCP 网页按需披露、目录刷新和掉线恢复，依照调用编号�
     const peer = await context.newPage()
     await peer.goto(backend.url)
     await expect(peer.locator('.chat-page')).toHaveAttribute('data-connection', 'ready')
-    const peerSettings = await openMcpSettings(peer)
+    await openMcpSettings(peer)
     const settings = await openMcpSettings(page)
     const { port } = remote.address() as { port: number }
     const row = await registerMcpServer(settings, { name: 'github', url: `http://127.0.0.1:${port}/mcp`, token: 'fake-mcp-token' })
-    const peerRow = peerSettings.getByRole('article', { name: 'github', exact: true })
-    const toggle = row.getByRole('switch', { name: '切换 github', exact: true })
-    const peerToggle = peerRow.getByRole('switch', { name: '切换 github', exact: true })
-    await expect(peerToggle).not.toBeChecked()
-    expect(methods).toHaveLength(0)
+    const peerRow = await openMcpSettings(peer, 'github')
+    const toggle = row.getByRole('switch', { name: '启用 github', exact: true })
+    const peerToggle = peerRow.getByRole('switch', { name: '启用 github', exact: true })
+    await expect.poll(() => methods.includes('tools/list')).toBe(true)
+    await expect(toggle).toBeChecked()
+    await expect(peerToggle).toBeChecked()
+    expect(await mcpTools(page, 'github')).toEqual([])
 
     await row.getByRole('button', { name: '更多操作', exact: true }).click()
     await expect(page.getByRole('menuitem', { name: '编辑', exact: true })).toBeVisible()
     await expect(page.getByRole('menuitem', { name: '删除', exact: true })).toBeVisible()
     await page.keyboard.press('Escape')
-    await toggle.click()
-    await expect.poll(() => methods.includes('tools/list')).toBe(true)
-    await expect(toggle).not.toBeChecked()
-    await expect(peerToggle).not.toBeChecked()
     releaseToolList()
-    await expect(toggle).toBeChecked()
-    await expect(peerToggle).toBeChecked()
-
-    await page.keyboard.press('Escape')
+    await expect.poll(() => mcpTools(page, 'github')).toEqual([toolName, repoName])
+    await row.getByRole('button', { name: /^工具（/ }).click()
+    await expect(row.getByText(toolName, { exact: true })).toBeVisible()
+    await expect(row.getByText(initialIssue.description, { exact: true })).toBeVisible()
+    await returnToChat(page)
     const task = await runMcpTask(page, observed, '读取 Issue 7', toolName)
     expect(toolArguments).toEqual([{ name: 'issue_read', arguments: { issue_number: 7 } }])
     expect(task.resultText).toContain(remoteResult(7))
@@ -168,13 +167,13 @@ test('MCP 网页按需披露、目录刷新和掉线恢复，依照调用编号�
     const interrupted = await runMcpTask(page, observed, '读取 Issue 8', toolName, 'error')
     expect(interrupted.resultText).toContain('The remote MCP tool result is unknown')
     await expect.poll(() => methods.filter(method => method === 'initialize').length).toBe(2)
-    await openMcpSettings(page)
+    await openMcpSettings(page, 'github')
     await expect(toggle).toBeChecked()
     await expect(peerToggle).toBeChecked()
     connection = 'accept'
     releaseRecovery()
     await expect.poll(() => methods.filter(method => method === 'tools/list').length).toBe(priorDiscoveries + 1)
-    await page.keyboard.press('Escape')
+    await returnToChat(page)
     const recovered = await runMcpTask(page, observed, '读取 Issue 9', toolName)
     expect(recovered.resultText).toContain(remoteResult(9))
     expect(recovered.calls.map(call => call.name)).toEqual([toolName])
@@ -185,23 +184,23 @@ test('MCP 网页按需披露、目录刷新和掉线恢复，依照调用编号�
 
     await peerToggle.click()
     await expect(peerToggle).not.toBeChecked()
-    await openMcpSettings(page)
+    await openMcpSettings(page, 'github')
     await expect(toggle).not.toBeChecked()
     expect(await mcpTools(page, 'github')).toEqual([])
     await peerToggle.click()
     await expect(toggle).toBeChecked()
     await expect(peerToggle).toBeChecked()
-    expect(explicitToggles).toEqual([{ enabled: true }, { enabled: false }, { enabled: true }])
+    expect(explicitToggles).toEqual([{ enabled: false }, { enabled: true }])
 
     connection = 'refuse'
-    await page.keyboard.press('Escape')
+    await returnToChat(page)
     const beforeReenabling = requests.length
     const finalAttempt = await runMcpTask(page, observed, '读取 Issue 10', toolName, 'error')
     expect(finalAttempt.calls.map(call => call.name)).toEqual([toolName])
     expect(declaredToolNames(requests[beforeReenabling])).toContain(toolName)
     await expect.poll(() => methods.filter(method => method === 'initialize').length).toBeGreaterThan(3)
     await expect(peerToggle).not.toBeChecked({ timeout: 15_000 })
-    await openMcpSettings(page)
+    await openMcpSettings(page, 'github')
     await expect(toggle).not.toBeChecked()
     expect(await mcpTools(page, 'github')).toEqual([])
     expect(toolArguments).toEqual([7, 11, 12, 8, 9, 10].map(callArguments))
@@ -214,7 +213,7 @@ test('MCP 网页按需披露、目录刷新和掉线恢复，依照调用编号�
   }
 })
 
-for (const registration of ['DCR', 'CIMD'] as const) test(`MCP 从开关开始 ${registration} 授权，经真实 Chromium 完成回调并同步两个标签页`, async ({ page, context }) => {
+for (const registration of ['DCR', 'CIMD'] as const) test(`MCP 保存后自动开始 ${registration} 授权，经真实 Chromium 完成回调并同步两个标签页`, async ({ page, context }) => {
   const mcpClientMetadataBaseUrl = registration === 'CIMD' ? 'https://si.example.test/oauth' : undefined
   const clientId = mcpClientMetadataBaseUrl ? `${mcpClientMetadataBaseUrl}/client.json` : 'fixture-client'
   let origin: string
@@ -294,18 +293,17 @@ for (const registration of ['DCR', 'CIMD'] as const) test(`MCP 从开关开始 $
     await peer.goto(backend.url)
     await expect(peer.locator('.chat-page')).toHaveAttribute('data-connection', 'ready')
     const settings = await openMcpSettings(page)
-    const peerSettings = await openMcpSettings(peer)
-    const row = await registerMcpServer(settings, { name: 'notion', url: `${origin}/mcp` })
-    const peerRow = peerSettings.getByRole('article', { name: 'notion', exact: true })
-    const toggle = row.getByRole('switch', { name: '切换 notion', exact: true })
-    const peerToggle = peerRow.getByRole('switch', { name: '切换 notion', exact: true })
-    const fallback = row.getByRole('link', { name: '打开授权页', exact: true })
+    await openMcpSettings(peer)
     const popupBlocked = registration === 'CIMD'
     if (popupBlocked) await page.evaluate(() => { window.open = () => null })
     let opened = popupBlocked ? undefined : context.waitForEvent('page')
-    await toggle.click()
-    await expect(toggle).not.toBeChecked()
-    await expect(peerToggle).not.toBeChecked()
+    const row = await registerMcpServer(settings, { name: 'notion', url: `${origin}/mcp` })
+    const peerRow = await openMcpSettings(peer, 'notion')
+    const toggle = row.getByRole('switch', { name: '启用 notion', exact: true })
+    const peerToggle = peerRow.getByRole('switch', { name: '启用 notion', exact: true })
+    const fallback = row.getByRole('link', { name: '打开授权页', exact: true })
+    await expect(toggle).toBeChecked()
+    await expect(peerToggle).toBeChecked()
     await expect(peerRow.getByRole('link', { name: '打开授权页', exact: true })).toHaveCount(0)
     if (popupBlocked) {
       await expect(fallback).toBeVisible()
@@ -318,7 +316,7 @@ for (const registration of ['DCR', 'CIMD'] as const) test(`MCP 从开关开始 $
     await expect(popup.getByRole('link', { name: '同意授权' })).toBeVisible()
     if (!popupBlocked) {
       await expect(fallback).toHaveCount(0)
-      await expect(row.getByRole('button', { name: '取消授权', exact: true })).toHaveCount(0)
+      await expect(row.getByRole('button', { name: '取消授权', exact: true })).toBeVisible()
     }
     expect(new URL(popup.url()).searchParams.get('client_id')).toBe(clientId)
     expect(await popup.evaluate(() => window.opener === null)).toBe(true)
@@ -328,7 +326,7 @@ for (const registration of ['DCR', 'CIMD'] as const) test(`MCP 从开关开始 $
     await expect(toggle).toBeChecked()
     await expect(peerToggle).toBeChecked()
     await expect(fallback).toHaveCount(0)
-    expect(await mcpTools(page, 'notion')).toEqual(['mcp__notion__notion_fetch'])
+    await expect.poll(() => mcpTools(page, 'notion')).toEqual(['mcp__notion__notion_fetch'])
     expect([registrations, exchanges, discoveries]).toEqual([mcpClientMetadataBaseUrl ? 0 : 1, 1, 1])
     expect(context.pages()).toHaveLength(3)
     if (registration === 'DCR') {
@@ -346,5 +344,101 @@ for (const registration of ['DCR', 'CIMD'] as const) test(`MCP 从开关开始 $
     eventStream?.destroy()
     try { await backend?.close() }
     finally { await new Promise<void>(resolve => remote.close(() => resolve())) }
+  }
+})
+
+test('官方插件显式登录、拒绝后可从原按钮再试，并能用卡片取消隔离窗口授权', async ({ page, context }) => {
+  const notion = 'https://mcp.notion.com'
+  const oauth = 'https://oauth.notion-fixture.test'
+  const network = globalThis.fetch
+  let exchanges = 0
+  let isolated = false
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input)
+    if (url.href === notion + '/mcp') return new Response(null, { status: 401, headers: {
+      'www-authenticate': `Bearer resource_metadata="${notion}/.well-known/oauth-protected-resource"`,
+    } })
+    if (url.href === notion + '/.well-known/oauth-protected-resource') {
+      return Response.json({ resource: notion + '/mcp', authorization_servers: [oauth] })
+    }
+    if (url.href === oauth + '/.well-known/oauth-authorization-server') return Response.json({
+      issuer: oauth, authorization_endpoint: oauth + '/authorize', token_endpoint: oauth + '/token',
+      registration_endpoint: oauth + '/register', response_types_supported: ['code'], token_endpoint_auth_methods_supported: ['none'],
+      code_challenge_methods_supported: ['S256'], authorization_response_iss_parameter_supported: true,
+    })
+    if (url.href === oauth + '/register') return Response.json({ ...JSON.parse(String(init?.body)), client_id: 'test-client' })
+    if (url.href === oauth + '/token') { exchanges++; return new Response(null, { status: 400 }) }
+    return network(input, init)
+  }
+  let backend: Awaited<ReturnType<typeof mcpTestServer>> | undefined
+  try {
+    backend = await mcpTestServer()
+    const appOrigin = new URL(backend.url).origin
+    await context.route(url => url.pathname === '/authorize' && [oauth, appOrigin].includes(url.origin), route => route.fulfill({
+      contentType: 'text/html; charset=utf-8', body: '<!doctype html><h1>测试授权</h1>',
+      ...(isolated && { headers: { 'Cross-Origin-Opener-Policy': 'same-origin' } }),
+    }))
+    await context.route(appOrigin + '/api/plugins/notion/oauth', async route => {
+      if (isolated) { await route.continue(); return }
+      const response = await route.fetch()
+      const attempt = await response.json()
+      // Use a same-origin fixture so Chromium can tell a real close from a detached cross-origin window.
+      const authorization = new URL(attempt.authorizationUrl)
+      await route.fulfill({ response, json: {
+        ...attempt, authorizationUrl: appOrigin + authorization.pathname + authorization.search,
+      } })
+    })
+    await authorize(page, backend.authUrl)
+    const plugins = await openMcpSettings(page)
+    await plugins.getByRole('list', { name: '推荐', exact: true }).getByRole('button', { name: 'Notion', exact: true }).click()
+    const detail = plugins.getByRole('article', { name: 'Notion', exact: true })
+    const install = detail.getByRole('button', { name: '安装', exact: true })
+    const dialog = page.getByRole('dialog', { name: '安装 Notion', exact: true })
+    const login = dialog.getByRole('button', { name: '使用 Notion 登录', exact: true })
+    const cancel = dialog.getByRole('button', { name: '关闭', exact: true })
+    const installed = page.getByRole('navigation', { name: '已安装', exact: true }).getByRole('button', { name: 'Notion', exact: true })
+
+    await install.click()
+    await expect(login).toBeEnabled()
+    expect(context.pages()).toHaveLength(1)
+    const openAuthorization = async () => {
+      const opened = context.waitForEvent('page')
+      await login.click()
+      const popup = await opened
+      await expect(popup).toHaveURL(url => url.origin === (isolated ? oauth : appOrigin) && url.pathname === '/authorize')
+      await expect(popup.getByRole('heading', { name: '测试授权' })).toBeVisible()
+      const authorization = new URL(popup.url())
+      const callback = new URL(authorization.searchParams.get('redirect_uri')!)
+      callback.search = new URLSearchParams({
+        state: authorization.searchParams.get('state')!, code: 'late-test-code', iss: oauth,
+      }).toString()
+      return { popup, callback }
+    }
+
+    const first = await openAuthorization()
+    const rejected = new URL(first.callback)
+    rejected.searchParams.delete('code')
+    rejected.searchParams.set('error', 'access_denied')
+    expect((await context.request.get(rejected.href)).status()).toBe(400)
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    await expect(login).toBeEnabled()
+    if (!first.popup.isClosed()) await first.popup.close()
+
+    isolated = true
+    const second = await openAuthorization()
+    expect(second.callback.searchParams.get('state')).not.toEqual(first.callback.searchParams.get('state'))
+    await expect(cancel).toBeVisible()
+    expect(second.popup.isClosed()).toBe(false)
+    await cancel.click()
+    await expect(dialog).toHaveCount(0)
+    if (!second.popup.isClosed()) await second.popup.close()
+    await expect(install).toBeEnabled()
+    await expect(installed).toHaveCount(0)
+    expect((await context.request.get(first.callback.href)).status()).toBe(400)
+    expect((await context.request.get(second.callback.href)).status()).toBe(400)
+    expect(exchanges).toBe(0)
+  } finally {
+    globalThis.fetch = network
+    await backend?.close()
   }
 })

@@ -44,6 +44,14 @@ export class McpCredentialStore<T extends { serverUrl: string }> {
     });
   }
 
+  async remove(binding: McpCredentialBinding): Promise<void> {
+    await this.change(records => {
+      const index = records.indexOf(this.match(records, binding));
+      records.splice(index, 1);
+      return true;
+    });
+  }
+
   async prune(references: ReadonlySet<string>): Promise<void> {
     await this.change(records => {
       const retained = records.filter(record => references.has(record.id));

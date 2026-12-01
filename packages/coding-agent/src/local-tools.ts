@@ -260,7 +260,7 @@ async function bash(runtime: ToolRuntime, sessionId: string | undefined, { comma
     const job = await runtime.startBashJob(nonEmpty(sessionId ?? '', 'sessionId'), command, cwd, signal, timeout)
     return JSON.stringify({ ...job, message: '后台进程已启动。可用 process 查询状态或日志。' })
   }
-  return runtime.bash(command, cwd, signal, timeout)
+  return runtime.bash(command, cwd, signal, timeout, sessionId)
 }
 
 async function manageProcess(runtime: ToolRuntime, owner: string | undefined, { action, jobId }: ProcessParams) {

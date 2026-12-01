@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it, vi } from 'vitest'
-import { SessionStore } from '@agent-learning/coding-agent'
+import { AgentSession, McpManager, SessionStore } from '@agent-learning/coding-agent'
 import { Schedules } from '../src/schedules.js'
 import WebSocket from 'ws'
 import { WebServer } from '../src/webserver/index.js'
@@ -43,22 +43,24 @@ async function withServer(use: (app: {
   newSession(name: 'a' | 'b'): Promise<{ workspaceId: string; sessionId: string }>
   frames: ServerFrame[]
   snapshot(sessionId: string): Promise<ConversationSnapshot>
+  unsubscribe(): void
   requests: ModelRequest[]
   reply(...values: (ResponseValue | Promise<ResponseValue>)[]): void
   plans(): Promise<ScheduleView[]>
   runs(id: string): Promise<ScheduledRunView[]>
   sessionPath: string
-}) => Promise<void>) {
+}) => Promise<void>, sessionIdleMs?: number) {
   const directory = await mkdtemp(join(tmpdir(), 'agent-schedules-http-'))
   const sessionPath = join(directory, 'sessions.sqlite')
   let now = Date.parse('2026-11-21T00:00:00Z')
   let picked: 'a' | 'b' = 'a'
   let socket: WebSocket | undefined
+  let viewed: string | undefined
   const requests: ModelRequest[] = []
   const replies: (ResponseValue | Promise<ResponseValue>)[] = []
   const frames: ServerFrame[] = []
   const server = new WebServer({
-    port: 0, now: () => now, sessionPath,
+    port: 0, now: () => now, sessionPath, sessionIdleMs,
     browserSecretPath: join(directory, 'browser-auth.json'), workspacePath: join(directory, 'workspaces.json'),
     modelAuthPath: join(directory, 'auth.json'), webSettingsPath: join(directory, 'settings.json'),
     skillHome: join(directory, 'skills'), globalContextDirectory: join(directory, 'context'),
@@ -99,7 +101,7 @@ async function withServer(use: (app: {
         return { workspaceId, sessionId: (await session.json()).id }
       },
       async snapshot(sessionId) {
-        const subscriptionId = randomUUID()
+        const subscriptionId = viewed = randomUUID()
         socket!.send(JSON.stringify({ type: 'subscribe', sessionId, subscriptionId }))
         return vi.waitFor(() => {
           const frame = frames.find((item): item is Extract<ServerFrame, { type: 'snapshot' }> =>
@@ -107,6 +109,10 @@ async function withServer(use: (app: {
           expect(frame).toBeDefined()
           return frame!.snapshot
         })
+      },
+      unsubscribe() {
+        if (viewed) socket!.send(JSON.stringify({ type: 'unsubscribe', subscriptionId: viewed }))
+        viewed = undefined
       },
       async plans() {
         const response = await call('/api/schedules')
@@ -311,6 +317,45 @@ it('12、25 定时轮次复用原会话实时设置，计划只允许由手动�
     for (const row of savedRuns) expect(paired.get(sessionId, row.id!)?.id).toBe(row.run_id)
   } finally { db.close() }
 }))
+
+it('resubmits the original pending schedule after session cleanup and skips the overlapping round', async () => withServer(async app => {
+  const { sessionId } = await app.newSession('a')
+  await app.snapshot(sessionId)
+  const entered = Promise.withResolvers<void>()
+  const exited = Promise.withResolvers<void>()
+  const originalRelease = McpManager.prototype.releaseSession
+  const release = vi.spyOn(McpManager.prototype, 'releaseSession').mockImplementation(async function (this: McpManager, owner) {
+    if (owner instanceof AgentSession && owner.delegationSession?.id === sessionId) {
+      entered.resolve()
+      await exited.promise
+    }
+    await originalRelease.call(this, owner)
+  })
+  try {
+    app.reply({ tool: { action: 'create', prompt: '活动报告', schedule: { kind: 'daily', time: '09:00' } }, id: 'schedule-idle-test' }, { text: '已安排。' })
+    await terminal(app, await send(app, sessionId, '每天 09:00 发送活动报告'))
+    const [plan] = await app.plans()
+    app.unsubscribe()
+    await entered.promise
+    app.nowAt(plan!.nextRunAt!)
+    await app.server.scanScheduledTasks()
+    const [pending] = await app.runs(plan!.id)
+    expect(pending).toMatchObject({ status: 'pending', scheduledAt: plan!.nextRunAt })
+    app.nowAt((await app.plans())[0]!.nextRunAt!)
+    await app.server.scanScheduledTasks()
+    expect((await app.runs(plan!.id)).map(run => run.status)).toEqual(['skipped', 'pending'])
+    expect(app.requests).toHaveLength(2)
+
+    app.reply({ text: '活动报告已完成。' })
+    exited.resolve()
+    await vi.waitFor(async () => {
+      expect((await app.runs(plan!.id)).at(-1)).toMatchObject({ id: pending!.id, sessionId, status: 'accepted', runStatus: 'completed' })
+    })
+    await app.server.scanScheduledTasks()
+    expect(app.requests).toHaveLength(3)
+    expect((await app.snapshot(sessionId)).messages.filter(item => item.clientMessageId === pending!.id)).toHaveLength(1)
+  } finally { exited.resolve(); release.mockRestore() }
+}, 250))
 
 it('04 保存回滚时按原工具调用编号返回失败，且不触发后续执行', async () => withServer(async app => {
   const { sessionId } = await app.newSession('a')

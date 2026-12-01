@@ -324,14 +324,17 @@ function validSnapshot(value: unknown): value is ConversationSnapshot {
 export function applyFrame(state: ChatState, frame: unknown, subscriptionId: string): { state: ChatState; resubscribe: boolean; notice?: ExtensionNotice } {
   const unchanged = { state, resubscribe: false }
   if (!state.sessionId || !record(frame) || frame.sessionId !== state.sessionId || frame.subscriptionId !== subscriptionId) return unchanged
+  if (frame.type === 'subscription_restoring') {
+    return { state: { ...state, connection: 'awaitingSnapshot', slow: false, error: null, connectionNotice: 'chat.restoring' }, resubscribe: false }
+  }
   if (frame.type === 'subscription_error' && typeof frame.error === 'string') {
-    return { state: { ...state, connection: 'ready', snapshot: null, slow: false, error: frame.error }, resubscribe: false }
+    return { state: { ...state, connection: 'ready', snapshot: null, slow: false, error: frame.error, connectionNotice: undefined }, resubscribe: false }
   }
   if (frame.type === 'snapshot') {
     if (!validSnapshot(frame.snapshot) || frame.snapshot.runs?.some(run => run.sessionId !== state.sessionId)) return unchanged
     if (state.connection === 'ready' && state.snapshot && frame.snapshot.seq <= state.snapshot.seq) return unchanged
     const valid = frame as Extract<ServerFrame, { type: 'snapshot' }>
-    return { state: { ...state, connection: 'ready', snapshot: valid.snapshot, slow: false, error: null }, resubscribe: false }
+    return { state: { ...state, connection: 'ready', snapshot: valid.snapshot, slow: false, error: null, connectionNotice: undefined }, resubscribe: false }
   }
   if (frame.type !== 'update' || state.connection !== 'ready' || !state.snapshot || !record(frame.update) || !sequence(frame.update.seq)) return unchanged
   if (frame.update.seq <= state.snapshot.seq) return unchanged

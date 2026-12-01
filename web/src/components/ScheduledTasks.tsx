@@ -73,8 +73,8 @@ export function ScheduledTaskSidebar({ schedules, sessions, selectedId, onCreate
   const titles = new Map(sessions?.map(session => [session.id, session.name]))
   return <>
     <SidebarDismiss>
-      <Button type="button" variant="ghost" className="sidebar-new-session" disabled={createDisabled}
-        onClick={event => onCreate(event.currentTarget)}><PlusIcon aria-hidden="true" />{t('schedule.newTask')}</Button>
+      <Button type="button" variant="ghost" className="sidebar-section-action" disabled={createDisabled}
+        onClick={event => onCreate(event.currentTarget)}><PlusIcon aria-hidden="true" /><span>{t('schedule.newTask')}</span></Button>
     </SidebarDismiss>
     <nav className="schedule-groups" aria-label={t('schedule.title')}>
       {scheduleStatuses.map(status => <section key={status} aria-label={t(`schedule.${status}`)}>
@@ -287,7 +287,7 @@ export function ScheduleCreateDialog({ workspaces, preferredWorkspaceId, picking
   const canSubmit = !busy && !blocker && hasWorkspace && prompt.trim() && timing.time && (timing.kind !== 'weekly' || timing.days.length > 0)
 
   return <Dialog open onOpenChange={open => { if (!open && phase !== 'sending') onClose() }}>
-    <DialogContent className="schedule-dialog schedule-create-dialog" closeLabel={t('common.close')}
+    <DialogContent className="form-dialog schedule-create-dialog" closeLabel={t('common.close')}
       onCloseAutoFocus={event => { event.preventDefault(); restoreFocus() }}>
       <DialogTitle>{t('schedule.createTitle')}</DialogTitle>
       <DialogDescription>{t('schedule.createDescription')}</DialogDescription>
@@ -371,7 +371,7 @@ export function ScheduleActionDialog({ request, workspace, onChanged, onDeleted,
   }
 
   return <Dialog open onOpenChange={open => { if (!open && !pending) onClose() }}>
-    <DialogContent className="schedule-dialog schedule-action-dialog" closeLabel={t('common.close')}
+    <DialogContent className="form-dialog schedule-action-dialog" closeLabel={t('common.close')}
       onCloseAutoFocus={event => { event.preventDefault(); restoreFocus() }}
       {...(kind === 'edit' ? { 'aria-describedby': undefined } : {})}>
       <DialogTitle>{t(kind === 'edit' ? 'schedule.editTitle' : 'schedule.deleteTitle')}</DialogTitle>

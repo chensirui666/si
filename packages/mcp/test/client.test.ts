@@ -14,7 +14,7 @@ function rpcResult(id: number | undefined, result: unknown, headers?: Record<str
   return Response.json({ jsonrpc: '2.0', id, result }, { headers })
 }
 
-async function connected(reply: Reply, session = 'test-session') {
+async function connected(reply: Reply, session = 'test-session', tools: unknown[] = [definition]) {
   const calls: RpcMessage[] = []
   const fetch: McpFetch = async (target, init) => {
     expect(String(target)).toBe(url)
@@ -26,7 +26,7 @@ async function connected(reply: Reply, session = 'test-session') {
         protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' },
       }, session ? { 'mcp-session-id': session } : undefined)
     }
-    if (message.method === 'tools/list') return rpcResult(message.id, { tools: [definition] })
+    if (message.method === 'tools/list') return rpcResult(message.id, { tools })
     if (message.method.startsWith('notifications/')) return new Response(null, { status: 202 })
     calls.push(message)
     return reply(message, init)
@@ -54,6 +54,13 @@ describe('Streamable HTTP', () => {
     } finally {
       await client.close()
     }
+  })
+
+  it('accepts a tool schema that relies on the implicit object type', async () => {
+    const legacy = { name: 'legacy', inputSchema: { properties: { query: { type: 'string' } } } }
+    const { client } = await connected(message => rpcResult(message.id, { content: [] }), undefined, [legacy])
+    try { await expect(client.listTools()).resolves.toEqual([legacy]) }
+    finally { await client.close() }
   })
 
   it('records an unknown result on network loss and closes the local transport once', async () => {

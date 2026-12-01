@@ -69,6 +69,7 @@ function safeTail(text: string, size: number) {
 export function createWebTools(
   settings: { provider(capability: 'search' | 'fetch'): Promise<WebProvider> },
   runtime: Pick<ToolRuntime, 'saveTemporary'>,
+  sessionId?: string,
 ): WebTools {
   return {
     async web_search(args, { signal }) {
@@ -134,7 +135,7 @@ export function createWebTools(
         }
         let notice: string
         try {
-          const cache = await runtime.saveTemporary(safeHead(page.content, 2_000_000))
+          const cache = await runtime.saveTemporary(safeHead(page.content, 2_000_000), sessionId)
           notice = `已截断，正文保存于 ${cache}${page.content.length > 2_000_000 ? '（最多保存 200 万字符）' : ''}`
         } catch { notice = '已截断，未能保存正文缓存。' }
         output.push({ header, content: page.content, notice: `\n[… ${notice} …]\n` })
