@@ -4,7 +4,7 @@
 
 ## 受控自动化校验
 
-`npm test` 通过。后端包 863 项、网页单元 165 项、Chromium 组件 104 项、端到端 76 项。默认跳过 30 项需额外环境或凭据的测试。Feature 14 的 DeepSeek 和 Everything 用例另行运行并通过。本机 MCP 定向测试 7 项及 CIMD 公开身份源代码测试也通过。
+合入前运行 `VITEST_MAX_WORKERS=2 MCP_EVERYTHING_LIVE=1 npm test`。后端包 870 项、网页单元 165 项、Chromium 组件 104 项和端到端 77 项通过，覆盖上游 Everything MCP。29 项需额外环境或凭据的用例按配置跳过。Feature 14 的真实 DeepSeek 浏览器复验和 CIMD 公开身份文件测试另行通过。
 
 | 验证内容 | 结果与证据 |
 | --- | --- |

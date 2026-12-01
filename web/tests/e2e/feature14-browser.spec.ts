@@ -92,6 +92,7 @@ for (const live of [false, true]) {
       const events = await setupMcpChat(page, backend.authUrl, key)
       await installBrowserPlugin(page)
       const execution = await run(page, events, `使用已安装的浏览器操控在独立 Chromium 打开 ${site.url}，必须实际点「保存」并用浏览器快照或页面读取核对状态。先复现，再读项目 index.html，修复保存按钮点击后的错误，实际修改文件，将输出从 SAVE_FAILED 修为 SAVED_OK。修改后重新打开或刷新真实页面，再点保存，并通过浏览器读回最终状态。每次通过浏览器工具操作，浏览器工具可通过 tool_search 发现在工具列表里。只修改这个文件，并按实际结果报告。`)
+      await info.attach('browser-check-results', { body: JSON.stringify({ results: execution.results, answer: execution.answer }, null, 2), contentType: 'application/json' })
       expect(await readFile(path, 'utf8')).toContain('SAVED_OK')
       const browser = execution.results.filter(result => result.name?.includes('__browser_') && !result.error)
       expect(browser.some(result => result.name?.endsWith('__browser_click') || result.name?.endsWith('__browser_run_code_unsafe'))).toBe(true)
@@ -99,7 +100,6 @@ for (const live of [false, true]) {
       const passing = browser.filter(result => result.text.includes('SAVED_OK'))
       expect(passing.length).toBeGreaterThan(0)
       expect(execution.answer).toContain('SAVED_OK')
-      await info.attach('browser-check-results', { body: JSON.stringify({ results: execution.results, answer: execution.answer }, null, 2), contentType: 'application/json' })
     } finally {
       try { await backend.close() }
       finally { await site?.close() }
