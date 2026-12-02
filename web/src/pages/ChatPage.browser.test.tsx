@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/experimental-ct-react'
-import type { StartSessionRequest } from '@agent-learning/server/protocol'
+import type { StartSessionRequest, SubmitMessageRequest } from '@agent-learning/server/protocol'
 import { ChatPageHarness } from '../test/ChatPageHarness'
 import { MessageInputHarness } from '../test/MessageInputHarness'
 import { draftKey, newSessionDraft, recentSessionKey } from '../chat/drafts'
@@ -605,6 +605,62 @@ test('HTTP 回执先到时旧空闲快照不能开放发送，正式消息与结
   await expect(editor).toHaveText('下一条')
   await expect(editor).toBeFocused()
 })
+
+for (const { kind, original } of [
+  { kind: 'message', original: '保留原提交\n  下一行' },
+  { kind: 'compaction', original: '/compact' },
+] as const) {
+  test(`${kind} 回执丢失后等会话恢复，再按原提交重试`, async ({ mount, page }) => {
+    const requests: SubmitMessageRequest[] = []
+    let loseReceipt!: () => void
+    await page.route('**/api/messages', async route => {
+      const input: SubmitMessageRequest = route.request().postDataJSON()
+      requests.push(input)
+      if (requests.length === 1) {
+        await new Promise<void>(resolve => { loseReceipt = resolve })
+        await route.abort()
+        return
+      }
+      const id = kind === 'message' ? { userMessageId: 'user' } : { compactionId: 'compaction' }
+      await route.fulfill({ status: 202, json: { ...id, kind, sessionId: input.sessionId, clientMessageId: input.clientMessageId, acceptedSeq: 2 } })
+    })
+    await mount(<ChatPageHarness modelConfigured />)
+    const editor = page.getByRole('textbox', { name: '消息', exact: true })
+    const retry = page.getByRole('button', { name: '重试发送', exact: true })
+    const transition = (connection: string, received?: SubmitMessageRequest) => page.evaluate(({ connection, kind, received }) => {
+      const messages = received && kind === 'message' ? [{ id: 'user', clientMessageId: received.clientMessageId,
+        message: { role: 'user', content: received.text, timestamp: 1 } }] : []
+      const compactions = received && kind === 'compaction' ? [{ id: 'compaction', clientMessageId: received.clientMessageId,
+        trigger: 'manual', status: 'skipped', startedAt: 1, finishedAt: 2, reason: '历史已足够短' }] : []
+      window.dispatchEvent(new CustomEvent('chat-test-state', { detail: {
+        connection, slow: false, error: null,
+        snapshot: { seq: received ? 2 : 1, messages, compactions, running: null, contextUsage: null, activeContent: [] },
+      } }))
+    }, { connection, kind, received })
+
+    await editor.fill(original)
+    await editor.press('Enter')
+    await expect(editor).toBeEmpty()
+    await expect.poll(() => requests).toEqual([{ sessionId: 'session-a', clientMessageId: expect.any(String), text: original,
+      modelId: 'deepseek-flash', provider: 'deepseek' }])
+    await transition('disconnected')
+    loseReceipt()
+    await expect(page.getByText('未确认接收', { exact: kind === 'message' }).first()).toBeVisible()
+    await transition('awaitingSnapshot')
+    await expect(retry.and(page.locator('button:enabled'))).toHaveCount(0)
+    await editor.fill('断线期间写的新草稿')
+    await transition('ready')
+    await expect(retry).toBeEnabled()
+    expect(requests).toHaveLength(1)
+    await retry.click()
+    await expect.poll(() => requests).toEqual([requests[0], requests[0]])
+    await transition('ready', requests[0])
+    if (kind === 'message') await expect(page.getByRole('region', { name: '消息列表' }).getByRole('listitem')).toHaveCount(1)
+    else await expect(page.getByText('历史已足够短', { exact: true })).toBeVisible()
+    await expect(retry).toHaveCount(0)
+    await expect(editor).toHaveText('断线期间写的新草稿')
+  })
+}
 
 test('回复逐块增长和最终校准保留旧消息阅读位置，不滚动或抢输入焦点', async ({ mount, page }) => {
   const history = Array.from({ length: 26 }, (_, i) => `历史 ${i}：${'独立阅读位置。'.repeat(20)}`)

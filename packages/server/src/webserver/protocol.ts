@@ -83,11 +83,13 @@ type SubscriptionTarget = { sessionId: string; subscriptionId: string }
 export type ClientFrame =
   | ({ type: 'subscribe' } & SubscriptionTarget)
   | { type: 'unsubscribe'; subscriptionId: string }
+  | { type: 'ping'; probeId: string }
 
 export type ServerFrame =
   | ({ type: 'snapshot'; snapshot: ConversationSnapshot } & SubscriptionTarget)
   | ({ type: 'update'; update: ConversationUpdate } & SubscriptionTarget)
   | ({ type: 'subscription_error'; error: string } & SubscriptionTarget)
+  | { type: 'pong'; probeId: string }
   | { type: 'models_changed' | 'workspaces_changed' | 'sessions_changed' | 'web_settings_changed' | 'permission_settings_changed' | 'mcp_settings_changed' }
 
 export type BrowserCookiePayload = {

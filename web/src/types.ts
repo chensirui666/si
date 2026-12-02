@@ -12,4 +12,5 @@ export type LocalSubmission = {
   state: 'pending' | 'failed' | 'unconfirmed'
   errorMessage?: Notice
   accepted?: SubmitMessageAccepted
+  retry?: () => void
 }

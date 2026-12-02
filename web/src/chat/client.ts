@@ -6,6 +6,8 @@ import { RequestError } from '../i18n/messages'
 import type { CopyKey } from '../i18n/en'
 import { applyFrame, messageAttachment, extensionNotice, initialState, isSkillSource, modelSelection, reasoningEffort, type ChatState, type Subscribe } from './state'
 
+const connectionTimeoutMs = 15_000
+
 export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChanged, onWebSettingsChanged, onSessionsChanged, onPermissionSettingsChanged, onExtensionNotice, onMcpSettingsChanged) => {
   let state: ChatState = initialState
   let stopped = false
@@ -16,11 +18,15 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
   let slowTimer: ReturnType<typeof setTimeout> | undefined
   let deadline: ReturnType<typeof setTimeout> | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let probeTimer: ReturnType<typeof setTimeout> | undefined
+  let probeId: string | undefined
 
   function publish(next: ChatState) { state = next; onState(state) }
   function clearPreparation() { clearTimeout(slowTimer); clearTimeout(deadline) }
+  function clearProbe() { clearTimeout(probeTimer); probeId = undefined }
   function releaseSocket() {
     clearPreparation()
+    clearProbe()
     removeSocketListeners()
     const previous = socket
     socket = null
@@ -31,13 +37,13 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
     subscriptionId = ''
     previous.close()
   }
-  function fail(key?: CopyKey) {
-    const running = state.snapshot?.running
-    const notice = key ?? (running?.kind === 'task' && running.retry ? 'chat.disconnected' : 'chat.connectionFailed')
+  function fail() {
+    clearTimeout(retryTimer)
     releaseSocket()
     if (stopped) return
-    publish({ ...state, connection: 'disconnected', slow: false, error: null, connectionNotice: notice })
-    if (!navigator.onLine) return
+    const online = navigator.onLine
+    publish({ ...state, connection: 'disconnected', slow: false, error: null, connectionNotice: online ? 'chat.disconnected' : 'chat.offline' })
+    if (!online || stopped) return
     const upper = Math.min(500 * 2 ** retryCount, 10_000)
     retryCount = Math.min(retryCount + 1, 5)
     retryTimer = setTimeout(connect, upper * (0.5 + Math.random() * 0.5))
@@ -47,7 +53,18 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
     slowTimer = setTimeout(() => {
       if (!stopped && socket) publish({ ...state, slow: true })
     }, 3000)
-    deadline = setTimeout(() => fail('chat.connectionTimeout'), 15_000)
+    deadline = setTimeout(fail, connectionTimeoutMs)
+  }
+  function ready(next: ChatState) {
+    clearPreparation()
+    retryCount = 0
+    publish({ ...next, connection: 'ready', slow: false, connectionNotice: undefined })
+  }
+  function probe(current: WebSocket) {
+    if (probeId) return
+    probeId = crypto.randomUUID()
+    probeTimer = setTimeout(fail, connectionTimeoutMs)
+    try { current.send(JSON.stringify({ type: 'ping', probeId } satisfies ClientFrame)) } catch { fail() }
   }
   function requestSnapshot() {
     const sessionId = state.sessionId
@@ -58,8 +75,9 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
   }
   function connect() {
     clearTimeout(retryTimer)
-    if (stopped || !navigator.onLine || socket) return
-    publish({ ...state, connection: 'connecting', slow: false, error: null, connectionNotice: undefined })
+    if (stopped || socket) return
+    const connectionNotice = state.connectionNotice ? 'chat.disconnected' : undefined
+    publish({ ...state, connection: 'connecting', slow: false, error: null, connectionNotice })
     try {
       const url = new URL('/api/events', window.location.href)
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -69,17 +87,21 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
     const open = () => {
       if (stopped || socket !== current) return
       if (state.sessionId) requestSnapshot()
-      else {
-        clearPreparation()
-        retryCount = 0
-        publish({ ...state, connection: 'ready', slow: false, error: null, connectionNotice: undefined })
-      }
+      else if (!navigator.onLine) probe(current)
+      else ready(state)
     }
     const message = (event: MessageEvent) => {
       if (stopped || socket !== current) return
       let frame: unknown
       try { frame = JSON.parse(event.data) } catch { return }
       if (record(frame)) {
+        if (frame.type === 'pong') {
+          if (probeId && frame.probeId === probeId) {
+            clearProbe()
+            if (!state.sessionId && state.connection !== 'ready') ready(state)
+          }
+          return
+        }
         if (frame.type === 'models_changed') { onModelsChanged?.(); return }
         if (frame.type === 'workspaces_changed') { onWorkspacesChanged?.(); return }
         if (frame.type === 'sessions_changed') { onSessionsChanged?.(); return }
@@ -90,8 +112,11 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
       const result = applyFrame(state, frame, subscriptionId)
       if (result.resubscribe) { prepare(); requestSnapshot(); return }
       if (result.state === state) return
-      if (result.state.connection === 'ready') { clearPreparation(); retryCount = 0 }
-      publish(result.state)
+      if (result.state.connection === 'ready' && state.connection !== 'ready') {
+        clearProbe()
+        ready(result.state)
+      }
+      else publish(result.state)
       if (result.notice && result.state.sessionId) onExtensionNotice?.(result.notice, result.state.sessionId)
     }
     const failure = () => { if (!stopped && socket === current) fail() }
@@ -108,15 +133,27 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
     prepare()
   }
   const offline = () => {
-    clearTimeout(retryTimer)
-    releaseSocket()
-    if (!stopped) publish({ ...state, connection: 'disconnected', slow: false, error: null, connectionNotice: 'chat.offline' })
+    // A queued retry can still reach the local server while the browser reports offline.
+    if (stopped || !socket || state.connection !== 'ready') return
+    if (socket.readyState === 1) probe(socket)
+    else fail()
   }
-  const online = () => { if (!stopped) connect() }
+  const online = () => {
+    if (stopped) return
+    if (socket?.readyState === 1) {
+      if (probeId) {
+        clearProbe()
+        probe(socket)
+      }
+      return
+    }
+    if (socket) releaseSocket()
+    retryCount = 0
+    connect()
+  }
   window.addEventListener('offline', offline)
   window.addEventListener('online', online)
-  if (navigator.onLine) connect()
-  else offline()
+  connect()
   const stop = () => {
     if (stopped) return
     stopped = true
@@ -133,7 +170,7 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
     },
     setSession: (sessionId: string | null) => {
       if (stopped || state.sessionId === sessionId) return
-      state = { ...state, sessionId, snapshot: null, slow: false, error: null, connectionNotice: undefined }
+      state = { ...state, sessionId, snapshot: null, slow: false, error: null }
       if (socket?.readyState !== 1) {
         publish(state)
         return
@@ -142,14 +179,16 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
         prepare()
         requestSnapshot()
       } else {
-        clearPreparation()
         const previous = subscriptionId
         subscriptionId = ''
         if (previous) {
           try { socket.send(JSON.stringify({ type: 'unsubscribe', subscriptionId: previous } satisfies ClientFrame)) }
           catch { fail(); return }
         }
-        publish({ ...state, connection: 'ready' })
+        if (!navigator.onLine && state.connection !== 'ready') {
+          publish({ ...state, connection: 'connecting' })
+          probe(socket)
+        } else ready(state)
       }
     },
   })

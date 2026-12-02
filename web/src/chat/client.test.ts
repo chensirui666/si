@@ -5,14 +5,14 @@ import type { ChatState, Subscription } from './state'
 class Socket extends EventTarget {
   static instances: Socket[] = []
   readyState = 0
-  sent: { type: string; subscriptionId: string; sessionId?: string }[] = []
+  sent: { type: string; subscriptionId?: string; sessionId?: string; probeId?: string }[] = []
   constructor(readonly url: string) { super(); Socket.instances.push(this) }
   send(text: string) { this.sent.push(JSON.parse(text)) }
   open() { this.readyState = 1; this.dispatchEvent(new Event('open')) }
   frame(value: unknown) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(value) })) }
   close() { this.readyState = 3; this.dispatchEvent(new Event('close')) }
   error() { this.dispatchEvent(new Event('error')) }
-  get id() { return this.sent.at(-1)!.subscriptionId }
+  get id() { return this.sent.filter(frame => frame.type === 'subscribe').at(-1)!.subscriptionId }
 }
 
 const sessionId = 'session-a'
@@ -164,11 +164,67 @@ describe('browser subscription', () => {
     expect(Socket.instances).toHaveLength(count + 1)
   })
 
-  it('离线取消尝试和等待，上线立即重连；旧连接的晚到事件不改变新状态', () => {
+  it('浏览器报告离线后探测原连接，收到回应和后续更新时保持原订阅', () => {
+    start(); socket().open(); snapshot()
+    const ws = socket()
+    const id = ws.id
+    online = false; window.dispatchEvent(new Event('offline'))
+    const sent = ws.sent.at(-1)!
+    expect(sent).toEqual({ type: 'ping', probeId: expect.any(String) })
+    expect(current()).toMatchObject({ connection: 'ready', snapshot: empty })
+    ws.frame({ type: 'pong', probeId: sent.probeId })
+    ws.frame({ type: 'update', sessionId, subscriptionId: id, update: { seq: 1, change: { type: 'task', running: null } } })
+    vi.advanceTimersByTime(60_000)
+    expect(current()).toMatchObject({ connection: 'ready', snapshot: { seq: 1 } })
+    online = true; window.dispatchEvent(new Event('online'))
+    expect(Socket.instances).toEqual([ws])
+    expect(ws.id).toBe(id)
+  })
+
+  it('离线后原连接未回应才暂停；恢复提示等当前会话的有效快照才消失', () => {
+    start(); socket().open(); snapshot()
+    const old = socket()
+    online = false; window.dispatchEvent(new Event('offline'))
+    old.frame({ type: 'pong', probeId: 'other' })
+    vi.advanceTimersByTime(14_999)
+    expect(current()).toMatchObject({ connection: 'ready', snapshot: empty })
+    vi.advanceTimersByTime(1)
+    expect(current()).toMatchObject({ connection: 'disconnected', snapshot: empty, connectionNotice: 'chat.offline' })
+    expect(old.readyState).toBe(3)
+    vi.advanceTimersByTime(60_000)
+    expect(Socket.instances).toHaveLength(1)
+    online = true; window.dispatchEvent(new Event('online'))
+    expect(Socket.instances).toHaveLength(2)
+    expect(current()).toMatchObject({ connection: 'connecting', connectionNotice: 'chat.disconnected' })
+    const next = socket(); next.open()
+    expect(current()).toMatchObject({ connection: 'awaitingSnapshot', snapshot: empty, connectionNotice: 'chat.disconnected' })
+    snapshot(next, 4)
+    expect(current()).toMatchObject({ connection: 'ready', snapshot: { seq: 4 } })
+    expect(current().connectionNotice).toBeUndefined()
+  })
+
+  it('原连接尚未答复离线探测就恢复联网时，立即验证它是否已恢复', () => {
+    start(); socket().open(); snapshot()
+    const ws = socket()
+    online = false; window.dispatchEvent(new Event('offline'))
+    const offlineProbe = ws.sent.at(-1)!.probeId
+    vi.advanceTimersByTime(5000)
+    online = true; window.dispatchEvent(new Event('online'))
+    const onlineProbe = ws.sent.at(-1)!.probeId
+    expect(onlineProbe).not.toBe(offlineProbe)
+    ws.frame({ type: 'pong', probeId: onlineProbe })
+    vi.advanceTimersByTime(30_000)
+    expect(Socket.instances).toEqual([ws])
+    expect(current()).toMatchObject({ connection: 'ready', snapshot: empty })
+  })
+
+  it('离线中发生连接失败，暂停尝试；上线立即重连并忽略旧连接的晚到事件', () => {
     start()
     const old = socket()
     online = false; window.dispatchEvent(new Event('offline'))
-    expect(current().connection).toBe('disconnected')
+    expect(current().connection).toBe('connecting')
+    old.error()
+    expect(current()).toMatchObject({ connection: 'disconnected', connectionNotice: 'chat.offline' })
     vi.advanceTimersByTime(60_000)
     expect(Socket.instances).toHaveLength(1)
     online = true; window.dispatchEvent(new Event('online'))
@@ -179,6 +235,37 @@ describe('browser subscription', () => {
     old.frame({ type: 'snapshot', sessionId, subscriptionId: next.id, snapshot: { ...empty, seq: 9 } })
     expect(current().snapshot?.seq).toBe(0)
     expect(current().connection).toBe('ready')
+  })
+
+  it('等待重连时收到离线通知，保留这次试连并读回仍可达的原会话', () => {
+    start(); socket().open(); snapshot()
+    socket().close()
+    online = false; window.dispatchEvent(new Event('offline'))
+    vi.advanceTimersByTime(249)
+    expect(Socket.instances).toHaveLength(1)
+    expect(current().connectionNotice).toBe('chat.disconnected')
+    vi.advanceTimersByTime(1)
+    expect(Socket.instances).toHaveLength(2)
+    socket().open(); snapshot(socket(), 4)
+    expect(current()).toMatchObject({ sessionId, connection: 'ready', snapshot: { seq: 4 } })
+    expect(current().connectionNotice).toBeUndefined()
+  })
+
+  it.each([
+    ['失败', () => socket().error()],
+    ['超时', () => { socket().open(); vi.advanceTimersByTime(15_000) }],
+  ] as const)('等待重连时转为离线，试连%s后才暂停', (_outcome, endAttempt) => {
+    start(); socket().error()
+    online = false; window.dispatchEvent(new Event('offline'))
+    vi.advanceTimersByTime(250)
+    expect(Socket.instances).toHaveLength(2)
+    expect(current().connection).toBe('connecting')
+    endAttempt()
+    expect(current().connectionNotice).toBe('chat.offline')
+    vi.advanceTimersByTime(60_000)
+    expect(Socket.instances).toHaveLength(2)
+    online = true; window.dispatchEvent(new Event('online'))
+    expect(Socket.instances).toHaveLength(3)
   })
 
   it('取消会发送所属 unsubscribe、清理计时与监听，重复挂载各自独立', () => {
@@ -198,18 +285,59 @@ describe('browser subscription', () => {
 
   it('不把无法区分原因的 WS 异常报告为授权 401', () => {
     start(); socket().error()
-    expect(current().connectionNotice).toBe('chat.connectionFailed')
+    expect(current().connectionNotice).toBe('chat.disconnected')
     expect(current().error).toBeNull()
   })
 
-  it('初始离线不创建连接，畸形 JSON 不中断后续有效快照', () => {
+  it('初始离线也尝试连接，畸形 JSON 不中断后续有效快照', () => {
     online = false; start()
-    expect(Socket.instances).toHaveLength(0)
-    online = true; window.dispatchEvent(new Event('online')); socket().open()
+    expect(Socket.instances).toHaveLength(1)
+    socket().open()
     socket().dispatchEvent(new MessageEvent('message', { data: '{' }))
     expect(current().connection).toBe('awaitingSnapshot')
     snapshot()
     expect(current().connection).toBe('ready')
+  })
+
+  it('初始离线且无打开会话时，握手后仍等服务端回应', () => {
+    online = false
+    stop = subscribe(state => states.push(state))
+    socket().open()
+    expect(current().connection).toBe('connecting')
+    const sent = socket().sent.at(-1)!
+    expect(sent).toEqual({ type: 'ping', probeId: expect.any(String) })
+    socket().frame({ type: 'pong', probeId: sent.probeId })
+    expect(current().connection).toBe('ready')
+    vi.advanceTimersByTime(60_000)
+    expect(Socket.instances).toHaveLength(1)
+  })
+
+  it('离线中离开尚未收到快照的会话，仍要等服务端回应', () => {
+    online = false; start(); socket().open()
+    stop!.setSession(null)
+    expect(current()).toMatchObject({ sessionId: null, connection: 'connecting' })
+    const sent = socket().sent.at(-1)!
+    expect(sent).toEqual({ type: 'ping', probeId: expect.any(String) })
+    socket().frame({ type: 'pong', probeId: sent.probeId })
+    expect(current()).toMatchObject({ sessionId: null, connection: 'ready' })
+  })
+
+  it('初始离线试连尚未握手就恢复联网，立即发起新的连接', () => {
+    online = false; start()
+    const old = socket()
+    online = true; window.dispatchEvent(new Event('online'))
+    expect(old.readyState).toBe(3)
+    expect(Socket.instances).toHaveLength(2)
+    socket().open(); snapshot()
+    expect(current()).toMatchObject({ sessionId, connection: 'ready' })
+  })
+
+  it('初始离线且握手后没有会话快照，超时后暂停重连', () => {
+    online = false; start(); socket().open()
+    vi.advanceTimersByTime(15_000)
+    expect(current()).toMatchObject({ connection: 'disconnected', connectionNotice: 'chat.offline' })
+    vi.advanceTimersByTime(60_000)
+    expect(Socket.instances).toHaveLength(1)
   })
 })
 

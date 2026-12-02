@@ -92,7 +92,7 @@ test('断线后读取同一轮最新重试，收到新正文才替换旧片段',
     block = true
     await socket!.close()
     await upstream!.close()
-    await expect(page.getByText('连接已断开，正在重试…')).toBeVisible()
+    await expect(page.getByText('正在重新连接…', { exact: true })).toBeVisible()
     await expect(detail(page)).toHaveCount(0)
     await app.tick(3_000)
     await expect.poll(count).toBe(3)

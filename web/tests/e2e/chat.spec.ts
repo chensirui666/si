@@ -2,9 +2,26 @@ import type { ChildProcess } from 'node:child_process'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { BrowserContext, Page, WebSocketRoute } from '@playwright/test'
 import { test, expect } from './chinese-fixture'
 import { addWorkspace, authorize, expectBrowserStorage, freeVitePort, emptySnapshot, httpStatus, observe, ready, saveKey, seedSession, startBackend, startVite, stop, wsStatus } from './test-utils'
 import { startModelServer } from './model-server'
+
+const offlineNotice = '已离线，联网后自动恢复'
+
+function mockReportedNetwork(context: BrowserContext) {
+  return context.addInitScript(() => {
+    if (location.hostname !== '127.0.0.1') return
+    Object.defineProperty(navigator, 'onLine', { get: () => sessionStorage.getItem('test-reported-offline') !== 'true' })
+  })
+}
+
+function reportOffline(page: Page, offline: boolean) {
+  return page.evaluate(offline => {
+    sessionStorage.setItem('test-reported-offline', String(offline))
+    window.dispatchEvent(new Event(offline ? 'offline' : 'online'))
+  }, offline)
+}
 
 for (const mode of ['node', 'vite'] as const) {
   test(`${mode} 阶段三 SDK 流式对话、历史与生成恢复`, async ({ page, context }, testInfo) => {
@@ -16,6 +33,7 @@ for (const mode of ['node', 'vite'] as const) {
     let vite: ChildProcess | undefined
     const vitePort = mode === 'vite' ? await freeVitePort() : undefined
     try {
+      await mockReportedNetwork(context)
       backend = await startBackend(secretPath, 0, provider.baseURL, vitePort)
       const port = Number(new URL(backend.result.url).port)
       if (mode === 'vite') vite = await startVite(port, vitePort!)
@@ -79,19 +97,33 @@ for (const mode of ['node', 'vite'] as const) {
       await expect(messages).toContainText('第一段已经到达。')
       expect(observed.snapshots.at(-1)!.snapshot.running).toEqual(running)
       await expect(firstRunStatus).toHaveText(/^正在执行 · .+秒$/)
-      await editor.fill('断线期间保留的新草稿')
+      await editor.fill('浏览器报告离线时保留的草稿')
       await expect(page.getByRole('button', { name: '中止', exact: true })).toBeEnabled()
-      await context.setOffline(true)
-      await expect(page.locator('[data-connection]')).toHaveAttribute('data-connection', 'disconnected')
+      const subscriptionBeforeOffline = observed.snapshots.at(-1)!
+      const closedBeforeOffline = observed.closed
+      await reportOffline(page, true)
       first.delta({ content: '离线时继续生成的第二段。' })
-      const beforeOnline = observed.snapshots.length
-      await context.setOffline(false)
-      await ready(page, observed, beforeOnline, false)
       await expect(messages).toContainText('第一段已经到达。离线时继续生成的第二段。')
       await expect(second.getByRole('region', { name: '消息列表' })).toContainText('离线时继续生成的第二段。')
+      expect(observed.closed).toBe(closedBeforeOffline)
+      expect(observed.updates.at(-1)?.subscriptionId).toBe(subscriptionBeforeOffline.subscriptionId)
+      await expect(page.getByText(offlineNotice, { exact: true })).toHaveCount(0)
+
+      const beforeOfflineReload = observed.snapshots.length
+      await page.reload()
+      expect(await page.evaluate(() => navigator.onLine)).toBe(false)
+      await ready(page, observed, beforeOfflineReload, false)
+      expect(observed.snapshots.at(-1)?.sessionId).toBe(subscriptionBeforeOffline.sessionId)
       expect(observed.snapshots.at(-1)!.snapshot.running).toEqual(running)
-      await expect(editor).toHaveText('断线期间保留的新草稿')
+      await expect(messages).toContainText('第一段已经到达。离线时继续生成的第二段。')
+      await expect(editor).toHaveText('浏览器报告离线时保留的草稿')
       await expect(page.getByRole('button', { name: '中止', exact: true })).toBeEnabled()
+      const subscriptionBeforeOnline = observed.snapshots.at(-1)!
+      const closedBeforeOnline = observed.closed
+      await reportOffline(page, false)
+      await expect(page.locator('[data-connection]')).toHaveAttribute('data-connection', 'ready')
+      expect(observed.closed).toBe(closedBeforeOnline)
+      expect(observed.snapshots.at(-1)?.subscriptionId).toBe(subscriptionBeforeOnline.subscriptionId)
       expect(provider.exchanges).toHaveLength(1)
       expect(observed.submissions).toEqual(['POST'])
       expect(otherObserved.submissions).toEqual([])
@@ -145,7 +177,7 @@ for (const mode of ['node', 'vite'] as const) {
       expect(otherObserved.submissions).toEqual([])
       await second.close()
     } finally {
-      await Promise.allSettled([context.setOffline(false), stop(vite), stop(backend?.child), provider.close()])
+      await Promise.allSettled([stop(vite), stop(backend?.child), provider.close()])
       await rm(temporary, { recursive: true, force: true })
     }
   })
@@ -302,6 +334,11 @@ for (const mode of ['node', 'vite'] as const) {
       expect(await wsStatus(origin, { Origin: origin })).toBe(401)
       expect(await httpStatus(authUrl, { Origin: 'https://untrusted.invalid' })).toBe(403)
 
+      await page.clock.install()
+      let socketAttempts = 0
+      page.on('websocket', socket => {
+        if (new URL(socket.url()).pathname === '/api/events') socketAttempts++
+      })
       const observed = observe(page)
       let redirects = 0
       page.on('response', response => {
@@ -358,15 +395,24 @@ for (const mode of ['node', 'vite'] as const) {
       await ready(page, observed, beforeReload)
       await expect(editor).toHaveText('阶段一草稿')
       await editor.fill('联网恢复前的草稿')
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000))
       await context.setOffline(true)
+      await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false)
+      await page.clock.runFor(16_000)
       await expect(page.locator('[data-connection]')).toHaveAttribute('data-connection', 'disconnected')
+      await expect(page.getByText(offlineNotice, { exact: true })).toBeVisible()
       await editor.fill('离线期间继续编辑的草稿')
       await expect(editor).toBeFocused()
+      const attemptsWhileOffline = socketAttempts
+      await page.clock.runFor(30_000)
+      expect(socketAttempts).toBe(attemptsWhileOffline)
       const beforeOnline = observed.snapshots.length
       await context.setOffline(false)
       await ready(page, observed, beforeOnline)
+      await expect(page.getByText(offlineNotice, { exact: true })).toHaveCount(0)
       await expect(editor).toHaveText('离线期间继续编辑的草稿')
       await expect(editor).toBeFocused()
+      await page.clock.resume()
 
       expect(observed.snapshots.at(-1)?.sessionId).toBe(sessionId)
       expect(observed.snapshots.at(-1)?.subscriptionId).not.toBe(observed.snapshots[beforeOnline - 1]?.subscriptionId)
@@ -391,3 +437,137 @@ for (const mode of ['node', 'vite'] as const) {
     }
   })
 }
+
+test('重连等待期间浏览器报告离线时仍试连本机', async ({ page, context }) => {
+  const temporary = await mkdtemp(join(tmpdir(), 'agent-learning-reconnect-delay-e2e-'))
+  let backend: Awaited<ReturnType<typeof startBackend>> | undefined
+  try {
+    await mockReportedNetwork(context)
+    await page.clock.install()
+    let socket: WebSocketRoute | undefined
+    let upstream: WebSocketRoute | undefined
+    let socketAttempts = 0
+    await page.routeWebSocket('**/api/events', route => {
+      socketAttempts++
+      socket = route
+      upstream = route.connectToServer()
+    })
+    backend = await startBackend(join(temporary, 'browser-auth.json'))
+    const observed = observe(page)
+    await authorize(page, backend.result.authUrl)
+    const sessionId = await seedSession(page, observed, await addWorkspace(page))
+
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000))
+    const attemptsBeforeClose = socketAttempts
+    const snapshotsBeforeClose = observed.snapshots.length
+    const reconnecting = page.getByText('正在重新连接…', { exact: true })
+    await socket!.close({ code: 1011 })
+    await upstream!.close()
+    await expect(reconnecting).toBeVisible()
+    await reportOffline(page, true)
+    await expect(reconnecting).toBeVisible()
+    expect(socketAttempts).toBe(attemptsBeforeClose)
+
+    await page.clock.runFor(500)
+    await ready(page, observed, snapshotsBeforeClose)
+    expect(socketAttempts).toBe(attemptsBeforeClose + 1)
+    expect(observed.snapshots.at(-1)?.sessionId).toBe(sessionId)
+    expect(await page.evaluate(() => navigator.onLine)).toBe(false)
+    await expect(page.getByText(offlineNotice, { exact: true })).toHaveCount(0)
+  } finally {
+    await stop(backend?.child)
+    await rm(temporary, { recursive: true, force: true })
+  }
+})
+
+test('发送回执丢失后恢复原消息并保留本地草稿', async ({ page, context }) => {
+  const temporary = await mkdtemp(join(tmpdir(), 'agent-learning-lost-receipt-e2e-'))
+  const provider = await startModelServer()
+  let backend: Awaited<ReturnType<typeof startBackend>> | undefined
+  try {
+    await mockReportedNetwork(context)
+    await page.clock.install()
+    let socket: WebSocketRoute | undefined
+    let upstream: WebSocketRoute | undefined
+    let socketAttempts = 0
+    let holdSnapshot = false
+    let deliverSnapshot: (() => void) | undefined
+    await page.routeWebSocket('**/api/events', route => {
+      socketAttempts++
+      socket = route
+      upstream = route.connectToServer()
+      upstream.onMessage(message => {
+        if (holdSnapshot && JSON.parse(String(message)).type === 'snapshot') {
+          deliverSnapshot = () => route.send(message)
+        } else route.send(message)
+      })
+    })
+    backend = await startBackend(join(temporary, 'browser-auth.json'), 0, provider.baseURL)
+    const observed = observe(page)
+    await authorize(page, backend.result.authUrl)
+    const sessionId = await seedSession(page, observed, await addWorkspace(page))
+    await saveKey(page, 'controlled-lost-receipt-key')
+
+    const editor = page.getByRole('textbox', { name: '消息', exact: true })
+    const send = page.getByRole('button', { name: '发送', exact: true })
+    const messages = page.getByRole('region', { name: '消息列表' })
+    const connection = page.locator('[data-connection]')
+    const notice = page.getByText(offlineNotice, { exact: true })
+    const submitted = '回执丢失但已收到的消息'
+    let clientMessageId: string | undefined
+    let responseStatus: number | undefined
+    await page.route('**/api/messages', async route => {
+      clientMessageId = route.request().postDataJSON().clientMessageId
+      await reportOffline(page, true)
+      await socket!.close({ code: 1011 })
+      await upstream!.close()
+      const response = await route.fetch()
+      responseStatus = response.status()
+      await response.dispose()
+      await route.abort()
+    }, { times: 1 })
+
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000))
+    await editor.fill(submitted)
+    const requestFailed = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === '/api/messages')
+    await send.click()
+    await requestFailed
+    expect(responseStatus).toBe(202)
+    expect(clientMessageId).toBeTruthy()
+    await expect.poll(() => provider.exchanges.length).toBe(1)
+    await expect(notice).toBeVisible()
+    await expect(messages.getByText(submitted, { exact: true })).toHaveCount(1)
+    await editor.fill('断线时写的新草稿')
+    const attemptsWhileOffline = socketAttempts
+    await page.clock.runFor(30_000)
+    expect(socketAttempts).toBe(attemptsWhileOffline)
+
+    holdSnapshot = true
+    const beforeOnline = observed.snapshots.length
+    await reportOffline(page, false)
+    await expect.poll(() => Boolean(deliverSnapshot)).toBe(true)
+    await expect(connection).toHaveAttribute('data-connection', 'awaitingSnapshot')
+    await expect(page.getByText('正在重新连接…', { exact: true })).toBeVisible()
+    holdSnapshot = false
+    deliverSnapshot!()
+    await ready(page, observed, beforeOnline, false)
+    await expect(page.getByText('正在重新连接…', { exact: true })).toHaveCount(0)
+    const recovered = observed.snapshots.at(-1)
+    expect(recovered?.sessionId).toBe(sessionId)
+    expect(recovered?.snapshot.messages.filter(item => item.message.role === 'user')).toMatchObject([
+      { clientMessageId, message: { content: submitted } },
+    ])
+    await expect(messages.getByText(submitted, { exact: true })).toHaveCount(1)
+    await expect(page.getByRole('button', { name: '重试发送', exact: true })).toHaveCount(0)
+    await expect(editor).toHaveText('断线时写的新草稿')
+    provider.exchanges[0]!.delta({ content: '原任务恢复' })
+    provider.exchanges[0]!.finish()
+    await expect(messages.getByText('原任务恢复', { exact: true })).toBeVisible()
+    await expect(send).toBeEnabled()
+    expect(observed.submissions).toEqual(['POST'])
+    expect(provider.exchanges).toHaveLength(1)
+  } finally {
+    await Promise.allSettled([stop(backend?.child), provider.close()])
+    await rm(temporary, { recursive: true, force: true })
+  }
+})
