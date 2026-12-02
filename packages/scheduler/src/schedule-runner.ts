@@ -1,12 +1,13 @@
-import { SessionReadError, SessionSubmitError, SessionWriteError, type ScheduledRun, type ScheduledSubmission, type SessionStore } from '@agent-learning/coding-agent'
+import type { ScheduledRun, ScheduledSubmission, ScheduleStore } from './schedule-store.js'
 import { nextScheduleTime } from './schedule-time.js'
 
 type Options = {
-  store: SessionStore['schedules']
+  store: ScheduleStore
   now(): number
   hold?(run: ScheduledRun): (() => void) | undefined
   prepare(run: ScheduledRun): Promise<ScheduledSubmission>
   submit(run: ScheduledRun, signal: AbortSignal): Promise<void>
+  classifyError(error: unknown): 'busy' | 'unconfirmed' | undefined
   changed(): void
   report(error: unknown): void
 }
@@ -113,9 +114,10 @@ export class ScheduleRunner {
       this.active.delete(run.scheduleId)
       if (this.shutdown.signal.aborted) return true
       const reason = error instanceof Error ? error.message : '无法提交定时任务'
-      if (error instanceof SessionSubmitError && error.code === 'busy') {
+      const kind = this.options.classifyError(error)
+      if (kind === 'busy') {
         store.settle(run.id, 'skipped', '会话正在处理其他消息')
-      } else if (!preparing && (error instanceof SessionReadError || error instanceof SessionWriteError && error.reason === 'unconfirmed')) {
+      } else if (!preparing && kind === 'unconfirmed') {
         store.settle(run.id, 'unknown', reason)
       } else {
         store.settle(run.id, 'failed', reason)

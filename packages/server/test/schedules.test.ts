@@ -3,10 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { SessionReadError, SessionStore, SessionSubmitError, type ScheduledRun } from '@agent-learning/coding-agent'
-import { ScheduleRunner } from '../src/schedule-runner.js'
-import { Schedules } from '../src/schedules.js'
-import { nextScheduleTime } from '../src/schedule-time.js'
+import { SessionReadError, SessionStore, SessionSubmitError } from '@agent-learning/coding-agent'
+import { nextScheduleTime, ScheduleRunner, Schedules, type ScheduledRun } from '@agent-learning/scheduler'
+import { classifyScheduleHandoffError } from '../src/webserver/schedule-handoff.js'
 
 const epoch = Date.parse('2026-11-21T00:00:00Z')
 const input = { action: 'create', prompt: 'Run the workspace tests', schedule: { kind: 'daily', time: '09:00' } }
@@ -55,7 +54,7 @@ function fixture() {
         scheduledSubmission: submission,
       })
     },
-    service: () => new Schedules(database, now, changed),
+    service: () => new Schedules(store(), now, changed),
     reopen() { database.close(); database = SessionStore.open(path) },
     runner(submit: (run: ScheduledRun, signal: AbortSignal) => Promise<void>) {
       const report = vi.fn()
@@ -63,6 +62,7 @@ function fixture() {
         store: store(), now, changed, report,
         prepare: async run => ({ ...run.submission!, modelSelection: { provider: 'deepseek', modelId: 'deepseek-flash' }, permissionMode: 'normal' }),
         submit,
+        classifyError: classifyScheduleHandoffError,
       })
       cleanup.push(() => runner.stop())
       return { runner, report }

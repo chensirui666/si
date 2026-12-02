@@ -42,4 +42,4 @@
 - `schedules_active_session` 对 `deleted = 0` 的行按 `session_id` 保证唯一，暂停中的计划也占用这个位置。
 - `schedules_due` 为存在下次触发时间的行按 `next_run_at` 建索引，供定时扫描使用。
 
-[表定义与索引](../../packages/coding-agent/src/schedule-store.ts#L47) · [创建与更新规则](../../packages/server/src/schedules.ts#L52) · [重复规则校验](../../packages/server/src/schedule-time.ts#L4)
+[表定义与索引](../../packages/scheduler/src/schedule-store.ts#L49) · [创建与更新规则](../../packages/scheduler/src/schedules.ts#L47) · [重复规则校验](../../packages/scheduler/src/schedule-time.ts#L4)

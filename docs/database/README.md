@@ -11,7 +11,7 @@
 | 写入边界 | 一批需要同时保存的记录放在同一个事务里。例如，服务接收定时提交时，会一并保存运行、首条用户消息和触发记录的关联。 |
 | 库外数据 | 工作区登记保存在 `~/.agent-learning/workspaces.json`。附件原文件保存在 `<数据库路径>.files/attachments/`。凭据、MCP 配置和长期记忆也由各自的文件存储管理。 |
 
-[Server 启动入口](../../packages/server/src/webserver/index.ts) · [会话建表和写入代码](../../packages/coding-agent/src/session-store.ts#L89) · [定时任务建表代码](../../packages/coding-agent/src/schedule-store.ts#L47)
+[Server 启动入口](../../packages/server/src/webserver/index.ts) · [会话建表和写入代码](../../packages/coding-agent/src/session-store.ts#L89) · [定时任务建表代码](../../packages/scheduler/src/schedule-store.ts#L49)
 
 ## 数据表
 

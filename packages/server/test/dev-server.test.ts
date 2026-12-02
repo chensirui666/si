@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 it('实际开发入口监听全部后端依赖并重启，退出释放监听与子进程', async () => {
-  const workspaces = ['credentials', 'model', 'agent', 'mcp', 'coding-agent', 'server']
+  const workspaces = ['credentials', 'model', 'agent', 'mcp', 'scheduler', 'coding-agent', 'server']
   const root = fileURLToPath(new URL('../../../', import.meta.url))
   const directory = await mkdtemp(join(tmpdir(), 'agent-dev-'))
   // Watcher checks edit an isolated project copy so tests cannot overwrite a developer's changes.

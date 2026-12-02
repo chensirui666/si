@@ -1,8 +1,8 @@
-import type { ScheduleRule } from '@agent-learning/coding-agent'
-import { isSettingsObject } from './settings-file.js'
+import { isScheduleInput } from './schedule-input.js'
+import type { ScheduleRule } from './schedule-store.js'
 
 export function parseSchedule(value: unknown): ScheduleRule | undefined {
-  if (!isSettingsObject(value) || typeof value.time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.time)) return
+  if (!isScheduleInput(value) || typeof value.time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.time)) return
   const { kind, time, weekdays } = value
   if (kind === 'daily' || kind === 'weekdays') {
     if (Object.keys(value).length === 2) return { kind, time }

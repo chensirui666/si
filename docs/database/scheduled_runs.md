@@ -37,4 +37,4 @@
 | `failed` | 准备或提交发生明确失败。 |
 | `unknown` | 提交发生异常，结果待核对。恢复时应用检查是否留下已接收的运行记录。 |
 
-[表定义及状态更新](../../packages/coding-agent/src/schedule-store.ts#L59) · [领取与接收流程](../../packages/server/src/schedule-runner.ts#L51)
+[表定义及状态更新](../../packages/scheduler/src/schedule-store.ts#L60) · [领取与接收流程](../../packages/scheduler/src/schedule-runner.ts#L65)

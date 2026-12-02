@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it, vi } from 'vitest'
 import { AgentSession, McpManager, SessionStore } from '@agent-learning/coding-agent'
-import { Schedules } from '../src/schedules.js'
+import { Schedules } from '@agent-learning/scheduler'
 import WebSocket from 'ws'
 import { WebServer } from '../src/webserver/index.js'
 import type { ConversationSnapshot, ScheduledRunView, ScheduleView, ServerFrame } from '../src/webserver/protocol.js'
@@ -186,7 +186,10 @@ it('06 创建后真实工具回执已保存，模型失败仍按时提交', asyn
     const runId = await send(app, sessionId, '每天 09:00 汇总')
     await vi.waitFor(() => expect(app.requests).toHaveLength(2))
     const [saved] = await app.plans()
-    expect(app.requests[1]!.messages.find(message => message.tool_call_id === 'create-before-error')?.content).toContain(saved!.id)
+    const receipt = app.requests[1]!.messages.find(message => message.tool_call_id === 'create-before-error')?.content
+    expect(receipt).toContain(saved!.id)
+    expect(receipt).not.toContain('"creationRunId"')
+    expect(saved).not.toHaveProperty('creationRunId')
     upshot.resolve({ error: 401 })
     await terminal(app, runId, 'failed')
     expect(await app.plans()).toEqual([saved])
@@ -195,6 +198,7 @@ it('06 创建后真实工具回执已保存，模型失败仍按时提交', asyn
     await app.server.scanScheduledTasks()
     const [execution] = await app.runs(saved!.id)
     expect(execution).toMatchObject({ status: 'accepted', sessionId })
+    expect(execution).not.toHaveProperty('submission')
     await terminal(app, execution!.runId!)
   } finally { upshot.resolve({ error: 401 }) }
 }))
@@ -478,7 +482,7 @@ it('05 创建事务提交后失去确认，重开原库按创建轮次重放', a
   await app.server.close()
   const store = SessionStore.open(app.sessionPath)
   try {
-    const service = new Schedules(store, Date.now, () => undefined)
+    const service = new Schedules(store.schedules, Date.now, () => undefined)
     const [saved] = service.list()
     expect(saved).toMatchObject({ sessionId, workspaceId, prompt: request.prompt })
     const owner = { sessionId, workspaceId, runId }

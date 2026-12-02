@@ -529,7 +529,7 @@ Pi 以程序和参数配置本机服务，通过标准输入输出握手并读�
 
 DSH 使用独立会话管理浏览器。Pi p2 在无人查看、无调用、无任务且超时时停止工作进程，并在真正停止前再检查一次。SI 采用相同的回收条件，时长定为 5 分钟，在当前 Node 后端关闭对应的 `AgentSession` 及其资源。浏览器和普通本机 MCP 共用同一释放流程。 [DSH 会话所有权](../../../deepseek-harness/docs/subsystems/browser-use.zh.md#session-所有权) · [Pi p2 空闲停止](../../../pi/packages/chord/src/node/workers/workers.ts#L785) · [Pi p2 恢复测试](../../../pi/apps/p2/test/p2/m1.test.ts#L140)
 
-Pi p2 将会话的重新启动排在旧工作进程退出之后。SI 让仍在查看的订阅等到同一次回收完成并自动恢复。到点的定时任务复用 Feature 7 的持久化待提交记录，会话可用后用原轮次编号接续。 [Pi p2 工作进程启动排队](../../../pi/packages/chord/src/node/workers/workers.ts#L360) · [Pi p2 停止等待退出](../../../pi/packages/chord/src/node/workers/workers.ts#L760) · [SI 待提交记录](../../../packages/coding-agent/src/schedule-store.ts#L174) · [Feature 7 原编号恢复验收](../feature7/feature7-定时任务验收标准.md#case-20)
+Pi p2 将会话的重新启动排在旧工作进程退出之后。SI 让仍在查看的订阅等到同一次回收完成并自动恢复。到点的定时任务复用 Feature 7 的持久化待提交记录，会话可用后用原轮次编号接续。 [Pi p2 工作进程启动排队](../../../pi/packages/chord/src/node/workers/workers.ts#L360) · [Pi p2 停止等待退出](../../../pi/packages/chord/src/node/workers/workers.ts#L760) · [SI 待提交记录](../../../packages/scheduler/src/schedule-store.ts#L175) · [Feature 7 原编号恢复验收](../feature7/feature7-定时任务验收标准.md#case-20)
 
 ## 5. 风险与边界
 
@@ -584,7 +584,7 @@ Pi p2 将会话的重新启动排在旧工作进程退出之后。SI 让仍在�
 
 | 文件 | 类型 | 用途 | 变更 |
 | --- | --- | --- | --- |
-| [schedule-runner.ts](../../../packages/server/src/schedule-runner.ts) | 修改 | 待提交轮次接续 | 到期登记并准备提交 → 原会话清理期间保留待提交，释放后按原编号提交。 |
+| [schedule-runner.ts](../../../packages/scheduler/src/schedule-runner.ts) | 修改 | 待提交轮次接续 | 到期登记并准备提交 → 原会话清理期间保留待提交，释放后按原编号提交。 |
 | [schedule-webserver.test.ts](../../../packages/server/test/schedule-webserver.test.ts) | 修改 | 调度回归 | 调度入口与去重 → 覆盖原会话回收导致的暂缓与接续。 |
 
 ### 会话管理 Sessions 与 AgentSession

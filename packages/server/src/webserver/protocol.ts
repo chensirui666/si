@@ -4,7 +4,7 @@ import type {
   PermissionMode, SessionSummary, SkillInvocation, SubmissionPending, SkillSummary, SubmissionAccepted, SubmissionHandled, SubmissionSources, FinishedBashJob, RunningBashJob,
 } from '@agent-learning/coding-agent'
 import type { WorkspaceRegistration } from '../workspaces.js'
-import type { ScheduledPlan, ScheduledRunView as StoredScheduledRun } from '@agent-learning/coding-agent'
+import type { ScheduledPlan, ScheduledRunView as StoredScheduledRun } from '@agent-learning/scheduler'
 
 export type {
   ExtensionNotice, NestedToolCallRecord, ActiveContent, CompactionRecord, ContextUsage, ModelFrame, ModelRetryState, PermissionMode, RunRecord, RunningState, SaveFailure,
