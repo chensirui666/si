@@ -1,18 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import type { ScheduledPlan, SessionStore } from '@agent-learning/coding-agent'
+import { isScheduleInput } from './schedule-input.js'
+import type { ScheduledPlan, ScheduleStore } from './schedule-store.js'
 import { nextScheduleTime, parseSchedule } from './schedule-time.js'
-import { isSettingsObject } from './settings-file.js'
-import type { ScheduledRunView, ScheduleView } from './webserver/protocol.js'
 
 export class ScheduleError extends Error {
   constructor(readonly status: 400 | 404, message: string) { super(message) }
 }
 
 type Owner = { sessionId: string; workspaceId: string; runId: string }
-
-function scheduleView({ creationRunId: _run, deleted: _deleted, ...plan }: ScheduledPlan): ScheduleView {
-  return plan
-}
 
 function checkedPrompt(value: unknown): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 32_000) throw new ScheduleError(400, '请填写有效的定时任务说明')
@@ -31,20 +26,20 @@ function onlyFields(value: Record<string, unknown>, fields: string[]) {
 
 export class Schedules {
   constructor(
-    private readonly store: SessionStore,
+    private readonly store: ScheduleStore,
     private readonly now: () => number,
     private readonly changed: () => void,
   ) {}
 
-  list() { return this.store.schedules.list().map(scheduleView) }
+  list() { return this.store.list() }
 
-  runs(id: string): ScheduledRunView[] {
+  runs(id: string) {
     this.livePlan(id)
-    return this.store.schedules.runs(id).map(({ submission: _submission, ...run }) => run)
+    return this.store.runs(id)
   }
 
   private livePlan(id: string): ScheduledPlan {
-    const plan = this.store.schedules.get(id)
+    const plan = this.store.get(id)
     if (!plan || plan.deleted) throw new ScheduleError(404, '定时任务已不可用')
     return plan
   }
@@ -55,19 +50,19 @@ export class Schedules {
     const schedule = checkedSchedule(input.schedule)
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
     const id = randomUUID()
-    const saved = this.store.schedules.create({
+    const saved = this.store.create({
       id, sessionId: owner.sessionId, workspaceId: owner.workspaceId, creationRunId: owner.runId, prompt, schedule, timezone,
       sessionMode: 'reuse', status: 'enabled', nextRunAt: nextScheduleTime(schedule, timezone, this.now()),
     })
     if (saved.id === id) this.changed()
-    return { ...scheduleView(saved), outcome: saved.deleted ? 'deleted' : saved.id === id ? 'created' : 'existing' }
+    return { ...saved, outcome: saved.deleted ? 'deleted' : saved.id === id ? 'created' : 'existing' }
   }
 
   manageFromChat(owner: Owner, input: unknown) {
-    if (!isSettingsObject(input)) throw new ScheduleError(400, '请提交有效的定时任务操作')
+    if (!isScheduleInput(input)) throw new ScheduleError(400, '请提交有效的定时任务操作')
     if (input.action === 'create') return this.create(owner, input)
 
-    const current = this.store.schedules.findForSession(owner.sessionId)
+    const current = this.store.findForSession(owner.sessionId)
     if (!current || current.workspaceId !== owner.workspaceId || ('id' in input && current.id !== input.id)) {
       throw new ScheduleError(404, '当前会话没有这条定时任务')
     }
@@ -79,8 +74,8 @@ export class Schedules {
     return { ...this.edit(current.id, patch), outcome: 'updated' }
   }
 
-  edit(id: string, input: unknown): ScheduleView {
-    if (!isSettingsObject(input)) throw new ScheduleError(400, '请提交有效的定时任务操作')
+  edit(id: string, input: unknown): ScheduledPlan {
+    if (!isScheduleInput(input)) throw new ScheduleError(400, '请提交有效的定时任务操作')
     const plan = this.livePlan(id)
     let invalidateReason: string | undefined
     switch (input.action) {
@@ -116,15 +111,15 @@ export class Schedules {
       }
       default: throw new ScheduleError(400, '定时任务操作无效')
     }
-    const saved = this.store.schedules.update(plan, invalidateReason)
+    const saved = this.store.update(plan, invalidateReason)
     this.changed()
-    return scheduleView(saved)
+    return saved
   }
 
-  remove(id: string): ScheduleView {
+  remove(id: string): ScheduledPlan {
     const plan = this.livePlan(id)
-    const saved = this.store.schedules.update({ ...plan, deleted: true, nextRunAt: null }, '计划已删除')
+    const saved = this.store.update({ ...plan, deleted: true, nextRunAt: null }, '计划已删除')
     this.changed()
-    return scheduleView(saved)
+    return saved
   }
 }

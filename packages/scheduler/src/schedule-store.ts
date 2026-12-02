@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import type { ModelSelection } from '@agent-learning/model'
-import type { PermissionMode } from './permissions.js'
-import type { RunRecord } from './types.js'
 
 export type ScheduleRule =
   | { kind: 'daily' | 'weekdays'; time: string }
@@ -27,7 +25,7 @@ export type ScheduledSubmission = {
   sessionId: string
   text: string
   modelSelection?: ModelSelection
-  permissionMode?: PermissionMode
+  permissionMode?: 'normal' | 'read-only'
 }
 
 export type ScheduledRun = {
@@ -42,7 +40,10 @@ export type ScheduledRun = {
   runId?: string
 }
 
-export type ScheduledRunView = ScheduledRun & { runStatus?: RunRecord['status']; acceptedAt?: number }
+export type ScheduledRunView = ScheduledRun & {
+  runStatus?: 'running' | 'completed' | 'failed' | 'aborted' | 'interrupted'
+  acceptedAt?: number
+}
 
 export const scheduleSchema = `
   CREATE TABLE IF NOT EXISTS schedules (
@@ -87,7 +88,7 @@ function readRun(row: Row): ScheduledRunView {
     ...(typeof row.submission === 'string' && { submission: JSON.parse(row.submission) }),
     ...(typeof row.session_id === 'string' && { sessionId: row.session_id }),
     ...(typeof row.run_id === 'string' && { runId: row.run_id }),
-    ...(typeof row.runStatus === 'string' && { runStatus: row.runStatus as RunRecord['status'] }),
+    ...(typeof row.runStatus === 'string' && { runStatus: row.runStatus as ScheduledRunView['runStatus'] }),
     ...(typeof row.acceptedAt === 'number' && { acceptedAt: row.acceptedAt }),
   }
 }

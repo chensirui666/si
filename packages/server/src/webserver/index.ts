@@ -10,21 +10,21 @@ import {
   AgentSession, SessionSubmitError, Sessions, SessionStore, SessionReadError, SessionWriteError, ToolRuntime, createTools, createWebTools, discoverSkills, isPermissionMode, loadExtensions,
   AttachmentInputError, SessionAttachments, ATTACHMENT_TTL_MS, MAX_ATTACHMENT_UPLOAD_BYTES,
   McpManager, McpSettingsError, MemoryStore, MemoryStoreError,
-  type AttachmentScope, type ScheduledRun, type ScheduledSubmission, type ConversationMessage, type ExtensionEntry, type PermissionMode, type SessionPersistence, type SessionSubscriptionEvent, type WebProvider,
+  type AttachmentScope, type ConversationMessage, type ExtensionEntry, type PermissionMode, type SessionPersistence, type SessionSubscriptionEvent, type WebProvider,
 } from '@agent-learning/coding-agent'
 import { Credentials, loadOrCreateBrowserSecret } from '@agent-learning/credentials'
 import { createModelStream, defaultSelection, discoverModels, isModelProvider, type AssistantMessage, type ModelSelection, type ToolCall } from '@agent-learning/model'
+import { ScheduleError, ScheduleRunner, Schedules, type ScheduledPlan, type ScheduledRun, type ScheduledSubmission } from '@agent-learning/scheduler'
 import { pickDirectory, type DirectoryPicker } from '../directory-picker.js'
 import { Workspaces, WorkspaceBindingError } from '../workspaces.js'
 import { WebSettings } from '../web-settings.js'
-import { Schedules, ScheduleError } from '../schedules.js'
-import { ScheduleRunner } from '../schedule-runner.js'
 import { isSettingsObject, readSettingsFile, updateSettingsFile } from '../settings-file.js'
 import { createTavilyProvider } from '../web-providers.js'
 import { BrowserAuth, trustedRequest } from './browser-auth.js'
 import { finishMcpOAuth, handleMcpSettings, isMcpOAuthCallback, isMcpSettingsPath, mcpClientMetadataDocuments } from './mcp.js'
 import { MemorySettings } from './memory.js'
-import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, UserMemoryView } from './protocol.js'
+import { classifyScheduleHandoffError } from './schedule-handoff.js'
+import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, ScheduleView, UserMemoryView } from './protocol.js'
 import type { BashJobsView, StopBashJobResult, ClientFrame, ConversationMessage as BrowserMessage, LanguageSettings, PermissionSettings, SessionPermission, ServerFrame, StartSessionResult, StartSessionRequest, WorkspaceSkills } from './protocol.js'
 
 type SessionTarget = {
@@ -32,6 +32,10 @@ type SessionTarget = {
 } & Partial<Pick<AgentSession, 'submit' | 'abort' | 'close' | 'initialize' | 'selectModel' | 'selectPermissionMode' | 'reviewPlan' | 'getScheduledSettings' | 'submitScheduled'>>
 
 type Notification = Exclude<ServerFrame, { subscriptionId: string }>['type']
+
+function scheduleView({ creationRunId: _run, deleted: _deleted, ...plan }: ScheduledPlan): ScheduleView {
+  return plan
+}
 
 function visibleToolCall({ thoughtSignature: _signature, namespace: _namespace, ...call }: ToolCall): ToolCall {
   return call
@@ -241,7 +245,8 @@ export class WebServer {
         },
         ...(this.schedules && { manageSchedule: (owner, input) => {
           if (!this.schedules) throw new InputError(503, '定时任务服务暂时不可用')
-          return this.schedules.manageFromChat(owner, input)
+          const { outcome, ...plan } = this.schedules.manageFromChat(owner, input)
+          return { ...scheduleView(plan), outcome }
         } }),
         onScheduledRunFinished: id => this.scheduleRunner?.finished(id),
         titleStream: stream, onTitleChanged: () => this.notify('sessions_changed'), attachments: this.attachments,
@@ -268,7 +273,7 @@ export class WebServer {
     this.closing = undefined
     if (!this.options.createSession || this.options.sessionPath) {
       this.store = SessionStore.open(this.sessionPath)
-      this.schedules = new Schedules(this.store, this.options.now ?? Date.now, () => this.notify('sessions_changed'))
+      this.schedules = new Schedules(this.store.schedules, this.options.now ?? Date.now, () => this.notify('sessions_changed'))
     }
     try { this.sessions = this.createSessions(extensions) }
     catch (error) { this.store?.close(); this.store = undefined; throw error }
@@ -329,6 +334,7 @@ export class WebServer {
         this.scheduleRunner = new ScheduleRunner({
           store: this.store.schedules, now: this.options.now ?? Date.now,
           prepare: run => this.prepareScheduled(run), submit: (run, signal) => this.submitScheduled(run, signal),
+          classifyError: classifyScheduleHandoffError,
           changed: () => this.notify('sessions_changed'),
           report: error => console.error('定时任务扫描失败', error),
         })
@@ -425,11 +431,11 @@ export class WebServer {
       try {
         const schedules = this.schedules
         if (!schedules) throw new InputError(503, '定时任务服务暂时不可用')
-        if (!scheduleRoute) this.json(res, 200, { schedules: schedules.list() })
+        if (!scheduleRoute) this.json(res, 200, { schedules: schedules.list().map(scheduleView) })
         else {
           const id = checkedPathId(scheduleRoute[1]!)
-          if (scheduleRoute[2]) this.json(res, 200, { runs: schedules.runs(id) })
-          else if (req.method === 'PATCH') this.json(res, 200, { schedule: schedules.edit(id, await readJson(req)) })
+          if (scheduleRoute[2]) this.json(res, 200, { runs: schedules.runs(id).map(({ submission: _submission, ...run }) => run) })
+          else if (req.method === 'PATCH') this.json(res, 200, { schedule: scheduleView(schedules.edit(id, await readJson(req))) })
           else { schedules.remove(id); this.respond(res, 204, '') }
         }
       } catch (error) { this.sessionError(res, error, '定时任务请求失败，请重试') }

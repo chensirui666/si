@@ -12,7 +12,7 @@ import type { AttachmentScope, MessageAttachment, StagedAttachment } from './ses
 import type { ReferenceSource } from './session-references.js'
 import { numberedSessionTitle, temporarySessionTitle } from './session-title.js'
 import type { CompactionRecord, ConversationMessage, PlanState, RunRecord, SubmissionAccepted, SubmissionInput } from './types.js'
-import { scheduleSchema, ScheduleStore, type ScheduledSubmission } from './schedule-store.js'
+import { scheduleSchema, ScheduleStore, type ScheduledSubmission } from '@agent-learning/scheduler'
 
 export type StoredRun = Omit<RunRecord, 'restored'> & {
   text: string; finalText?: string; acceptedSeq: number; firstPermissionMode?: PermissionMode; approvedPlanId?: string
