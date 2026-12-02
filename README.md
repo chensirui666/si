@@ -17,6 +17,8 @@ SI works in your browser with the model provider you choose. Point it at a proje
 - **DeepSWE v1.1.** As of December 1, 2026, SI passed **25 of 50 graded tasks (50.0%)** using GLM-5.3-Flash at high reasoning effort. The remaining 63 of 113 tasks are pending.
 - **Workflow evaluations.** Of eight scenarios run with real models, **six passed on the first run**, one passed on rerun after an initial blocker, and one did not meet the acceptance criteria. In the published search regression case, SI completed the fix across five turns. An independent rerun passed all six automated tests and six Chromium scenarios. [Case report](docs/eval/case-03/report.md)
 
+[![Eight SI workflow cases plotted by elapsed time and preset difficulty, with symbols for first-run pass, rerun pass, and did not pass.](docs/eval/workflow-evaluation.png)](docs/eval/workflow-evaluation.png)
+
 [Evaluation scope and methodology](docs/eval/results.md)
 
 ## Getting started

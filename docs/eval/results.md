@@ -11,3 +11,18 @@ As of December 1, 2026, SI passed **25 of 50 graded tasks (50.0%)**, with 63 of 
 Eight scenarios were run with real DeepSeek Flash calls across several SI revisions. Some scenarios use fixtures or simulated services. Six passed on the first run, the attachment reconciliation case passed on rerun after an initial blocker, and the release notes case failed because its final draft contradicted the API definition. In the published search regression case, independent verification passed six automated tests and six Chromium scenarios using a synthetic search service. [Case 03 report](case-03/report.md)
 
 8 个案例在不同 SI 版本上调用真实 DeepSeek Flash，部分案例使用测试数据或模拟服务。6 个首次通过，附件对账案例首跑受阻后复跑通过，发布说明案例因最终草稿与接口定义冲突而未通过。已公开的搜索缺陷案例使用合成搜索服务，独立复验的 6 项自动测试和 6 个 Chromium 场景均通过。[Case 03 验收报告](case-03/report.md)
+
+Difficulty was set before each run on a 1–10 scale. Elapsed times are approximate and cover the recorded case runs. Case 08 shows the rerun after the initial blocker.
+
+难度在实跑前按 1–10 分设定。耗时为报告记录的整次会话用时，取约数。Case 08 使用首跑受阻后的复跑数据。
+
+| Case / 案例 | Difficulty / 难度 | Elapsed / 耗时 | Result / 结果 |
+| --- | ---: | ---: | --- |
+| 01 · Equipment checkout / 器材借用 | 5/10 | 193 s | First-run pass / 首跑通过 |
+| 02 · Photo archiving / 照片归档 | 4/10 | 57 s | First-run pass / 首跑通过 |
+| 03 · Search regression / 搜索缺陷修复 | 6/10 | 206 s | First-run pass / 首跑通过 |
+| 04 · Release notes / 发布说明 | 6/10 | 132 s | Did not pass / 未通过 |
+| 05 · Batch recovery / 批量导出中止后续跑 | 7/10 | 75 s | First-run pass / 首跑通过 |
+| 06 · MCP conflict / 工单版本冲突 | 7/10 | 21 s | First-run pass / 首跑通过 |
+| 07 · Check-in list / 压缩后生成签到名单 | 7/10 | 19 s | First-run pass / 首跑通过 |
+| 08 · Attachment reconciliation / 附件与台账对账 | 7/10 | 120 s | Rerun pass / 复跑通过 |
