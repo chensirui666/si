@@ -31,7 +31,7 @@ type SessionTarget = {
   subscribe(signal: AbortSignal): AsyncIterable<SessionSubscriptionEvent>
 } & Partial<Pick<AgentSession, 'submit' | 'abort' | 'close' | 'initialize' | 'selectModel' | 'selectPermissionMode' | 'reviewPlan' | 'getScheduledSettings' | 'submitScheduled' | 'updateQueue' | 'replyToQuestion' | 'freezeQueue' | 'controlGoal' | 'hasActiveWork'>>
 
-type Notification = Exclude<ServerFrame, { subscriptionId: string }>['type']
+type Notification = Exclude<ServerFrame, { subscriptionId: string } | { type: 'pong' }>['type']
 
 function scheduleView({ creationRunId: _run, deleted: _deleted, ...plan }: ScheduledPlan): ScheduleView {
   return plan
@@ -196,7 +196,12 @@ async function messageInput(req: IncomingMessage, target: 'sessionId' | 'workspa
 function validFrame(value: unknown): value is ClientFrame {
   if (!value || typeof value !== 'object') return false
   const frame = value as Partial<ClientFrame>
-  return validId(frame.subscriptionId) && (frame.type === 'unsubscribe' || (frame.type === 'subscribe' && validId(frame.sessionId)))
+  switch (frame.type) {
+    case 'ping': return validId(frame.probeId)
+    case 'subscribe': return validId(frame.subscriptionId) && validId(frame.sessionId)
+    case 'unsubscribe': return validId(frame.subscriptionId)
+    default: return false
+  }
 }
 
 export class WebServer {
@@ -1072,7 +1077,7 @@ export class WebServer {
     const pending = (this.sends.get(client) ?? Promise.resolve()).then(() => new Promise<void>((done, reject) => {
       if (signal?.aborted) { done(); return }
       if (client.readyState !== WebSocket.OPEN || client.bufferedAmount > maxBufferedBytes) { reject(new Error('Connection unavailable')); return }
-      if (!('subscriptionId' in frame)) {
+      if (frame.type !== 'pong' && !('subscriptionId' in frame)) {
         const notifications = this.notifications.get(client)
         notifications?.delete(frame.type)
         if (!notifications?.size) this.notifications.delete(client)
@@ -1106,6 +1111,10 @@ export class WebServer {
       let frame: unknown
       try { frame = binary ? undefined : JSON.parse(data.toString()) } catch { frame = undefined }
       if (!validFrame(frame)) { cleanup(); client.close(1008, 'Invalid subscription frame'); return }
+      if (frame.type === 'ping') {
+        void this.send(client, { type: 'pong', probeId: frame.probeId }).catch(() => { cleanup(); client.terminate() })
+        return
+      }
       if (frame.type === 'unsubscribe') {
         if (current?.id === frame.subscriptionId) cancel()
         return

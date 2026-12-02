@@ -883,6 +883,31 @@ describe('会话订阅转发与清理', () => {
     } finally { exited.resolve() }
   })
 
+  it('在原连接回应探测并继续发送原订阅的更新', async () => {
+    const app = await setup()
+    const credentials = await cookie(app.authUrl)
+    const headers = { Cookie: credentials, 'Content-Type': 'application/json' }
+    const sessionId = await pickSession(app.url, credentials)
+    const socket = await connect(app.url, credentials)
+    const snapshot = nextConversationFrame(socket)
+    socket.send(JSON.stringify({ type: 'subscribe', sessionId, subscriptionId: 'active' }))
+    expect(await snapshot).toMatchObject({ type: 'snapshot', subscriptionId: 'active' })
+
+    const reply = Promise.race([
+      nextConversationFrame(socket),
+      once(socket, 'close').then(([code]) => ({ type: 'closed', code })),
+    ])
+    socket.send(JSON.stringify({ type: 'ping', probeId: 'check-1' }))
+    expect(await reply).toEqual({ type: 'pong', probeId: 'check-1' })
+
+    const update = nextConversationFrame(socket)
+    const response = await http(app.url + '/api/sessions/' + sessionId + '/permission', headers, 'PUT', '{"permissionMode":"read-only"}')
+    expect(response.status).toBe(200)
+    expect(await update).toMatchObject({
+      type: 'update', sessionId, subscriptionId: 'active',
+      update: { change: { type: 'permission', permissionMode: 'read-only' } },
+    })
+  })
   it('握手不订阅，目标编号收到真实空快照，多页面共享会话', async () => {
     const app = await setup()
     const credentials = await cookie(app.authUrl)
@@ -921,7 +946,7 @@ describe('会话订阅转发与清理', () => {
     other.close()
     await vi.waitFor(() => expect(agent.active.size).toBe(0))
   })
-  it.each(['{', '{"type":"subscribe","subscriptionId":""}', '{"type":"subscribe","subscriptionId":2}', '{"type":"subscribe","subscriptionId":"missing-target"}', '{"type":"unknown"}'])('非法帧 %s 关闭所属连接且释放订阅', async frame => {
+  it.each(['{', '{"type":"subscribe","subscriptionId":""}', '{"type":"subscribe","subscriptionId":2}', '{"type":"subscribe","subscriptionId":"missing-target"}', '{"type":"ping","probeId":""}', '{"type":"unknown"}'])('非法帧 %s 关闭所属连接且释放订阅', async frame => {
     const agent = controlledAgent()
     const app = await setup({ createSession: () => agent })
     const credentials = await cookie(app.authUrl)

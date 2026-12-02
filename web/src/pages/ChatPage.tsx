@@ -896,6 +896,68 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
     }
   }
 
+  function sendPlain(input: SubmitMessageRequest, draft: { text: string; clearedRevision: number; quote?: string } | undefined, retry = false) {
+    const { sessionId, clientMessageId: id } = input
+    let request: Promise<SubmitMessageResult>
+    try { request = submitMessage(input) }
+    catch { return false }
+    const quoteSent = !retry && draft?.quote ? Symbol() : undefined
+    if (quoteSent) setQuotes(current => ({ ...current, [sessionId]: quoteSent }))
+    const current = () => submissionsRef.current.find(item => item.clientMessageId === id)
+    updateSubmissions(settleSubmission(submissionsRef.current, id, { state: 'pending', errorMessage: undefined }))
+    let attempt = current()
+    const timer = setTimeout(() => {
+      timers.current.delete(timer)
+      if (!mounted.current || !attempt || current() !== attempt) return
+      updateSubmissions(settleSubmission(submissionsRef.current, id, { state: 'unconfirmed', errorMessage: { key: 'chat.receiptTimeout' } }))
+      attempt = current()
+      syncConversation(sessionId)
+    }, 10_000)
+    timers.current.add(timer)
+    void request.then(accepted => {
+      if (!mounted.current) return
+      if (accepted.kind === 'handled') {
+        updateSubmissions(submissionsRef.current.filter(item => item.clientMessageId !== id))
+        showExtensionNotices(sessionId, accepted.notices)
+        return
+      }
+      updateSubmissions(settleSubmission(submissionsRef.current, id, { accepted, state: 'pending', errorMessage: undefined }))
+    }, error => {
+      if (!mounted.current) return
+      const local = current()
+      if (!local || local !== attempt || local.accepted) return
+      const saveRejected = error?.code === 'save_rejected'
+      const selectionChanged = error?.code === 'model_selection_changed'
+      const status = error?.status
+      const rejected = saveRejected || selectionChanged || typeof status === 'number' && status >= 400 && status < 500
+        && !(retry && (status === 401 || status === 403))
+      const message = errorNotice(saveRejected ? 'request.saveFailed' : selectionChanged ? 'model.selectionChanged' : rejected ? 'chat.sendFailed' : 'chat.notConfirmed', error)
+      const restored = rejected && draft && restoreDraft(sessionId, draft.text, draft.clearedRevision, selected.current === sessionId, selectionChanged)
+      if (restored && draft?.quote) setQuotes(current => current[sessionId] === quoteSent ? { ...current, [sessionId]: draft.quote } : current)
+      if (saveRejected || selectionChanged && restored) {
+        updateSubmissions(submissionsRef.current.filter(item => item.clientMessageId !== id))
+      } else updateSubmissions(settleSubmission(submissionsRef.current, id, { state: rejected ? 'failed' : 'unconfirmed', errorMessage: selectionChanged ? undefined : message }))
+      if (selectionChanged) {
+        setSelectionError({ sessionId, message })
+        syncConversation(sessionId)
+      } else if (saveRejected) setSaveNotice({ sessionId, text: message })
+      if (rejected) {
+        void refreshWorkspaces()
+        if (status === 404) void refreshSessions()
+      } else syncConversation(sessionId)
+    }).finally(() => {
+      clearTimeout(timer)
+      timers.current.delete(timer)
+      if (quoteSent && mounted.current) setQuotes(current => {
+        if (current[sessionId] !== quoteSent) return current
+        const next = { ...current }
+        delete next[sessionId]
+        return next
+      })
+    })
+    return true
+  }
+
   const send = (text: string, fromSchedule = false, mode?: SubmitMessageRequest['mode']) => {
     const draftQuote = fromSchedule ? undefined : quote
     const control = text.trim() === '/compact' && !draftQuote
@@ -957,10 +1019,6 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
     const input: SubmitMessageRequest = {
       clientMessageId: crypto.randomUUID(), ...selection, ...sources, sessionId, text: requestText, ...(mode && { mode }),
     }
-    const clearedRevision = draftRevision(sessionId) + 1
-    const syncTarget = () => {
-      if (selected.current === sessionId) subscription.current?.requestSnapshot?.()
-    }
     const snapshot = stateRef.current.snapshot
     const local: LocalSubmission = {
       ...input, kind: control ? 'compaction' : 'message', state: 'pending',
@@ -981,59 +1039,11 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
       void sendSources(sent)
       return false
     }
-    let request: Promise<SubmitMessageResult>
-    try { request = submitMessage(input) }
-    catch { submissionsRef.current = previous; return false }
-    const quoteSent = draftQuote ? Symbol() : undefined
-    if (quoteSent) setQuotes(current => ({ ...current, [sessionId]: quoteSent }))
-    updateSubmissions(submissionsRef.current)
-    const timer = setTimeout(() => {
-      timers.current.delete(timer)
-      if (!mounted.current || !submissionsRef.current.some(item => item.clientMessageId === input.clientMessageId && item.state !== 'failed')) return
-      updateSubmissions(settleSubmission(submissionsRef.current, input.clientMessageId, { state: 'unconfirmed', errorMessage: { key: 'chat.receiptTimeout' } }))
-      syncTarget()
-    }, 10_000)
-    timers.current.add(timer)
-    void request.then(accepted => {
-      if (!mounted.current) return
-      if (accepted.kind === 'handled') {
-        updateSubmissions(submissionsRef.current.filter(item => item.clientMessageId !== input.clientMessageId))
-        showExtensionNotices(sessionId, accepted.notices)
-        return
-      }
-      updateSubmissions(settleSubmission(submissionsRef.current, input.clientMessageId, { accepted, state: 'pending', errorMessage: undefined }))
-    }, error => {
-      if (!mounted.current) return
-      const saveRejected = error?.code === 'save_rejected'
-      const selectionChanged = error?.code === 'model_selection_changed'
-      const rejected = saveRejected || selectionChanged || typeof error?.status === 'number' && error.status >= 400 && error.status < 500
-      const message = errorNotice(saveRejected ? 'request.saveFailed' : selectionChanged ? 'model.selectionChanged' : rejected ? 'chat.sendFailed' : 'chat.notConfirmed', error)
-      const local = submissionsRef.current.find(item => item.clientMessageId === input.clientMessageId)
-      if (!local || local.accepted) return
-      const restored = rejected && !fromSchedule && restoreDraft(sessionId, text, clearedRevision, selected.current === sessionId, selectionChanged)
-      if (restored && quoteSent) setQuotes(current => current[sessionId] === quoteSent ? { ...current, [sessionId]: draftQuote } : current)
-      if (saveRejected || selectionChanged && restored) {
-        updateSubmissions(submissionsRef.current.filter(item => item.clientMessageId !== input.clientMessageId))
-      } else updateSubmissions(settleSubmission(submissionsRef.current, input.clientMessageId, { state: rejected ? 'failed' : 'unconfirmed', errorMessage: selectionChanged ? undefined : message }))
-      if (selectionChanged) {
-        setSelectionError({ sessionId, message })
-        syncTarget()
-      } else if (saveRejected) setSaveNotice({ sessionId, text: message })
-      if (rejected) {
-        void refreshWorkspaces()
-        if (error.status === 404) void refreshSessions()
-      } else syncTarget()
-    }).finally(() => {
-      clearTimeout(timer)
-      timers.current.delete(timer)
-      if (quoteSent && mounted.current) setQuotes(current => {
-        if (current[sessionId] !== quoteSent) return current
-        const next = { ...current }
-        delete next[sessionId]
-        return next
-      })
-    })
-    return true
+    const originalDraft = fromSchedule ? undefined : { text, clearedRevision: draftRevision(sessionId) + 1, quote: draftQuote }
+    local.retry = () => { sendPlain(input, originalDraft, true) }
+    if (sendPlain(input, originalDraft)) return true
+    submissionsRef.current = previous
+    return false
   }
 
   const sendScheduledPrompt = useEffectEvent((schedule: ScheduleView) => {
@@ -1051,7 +1061,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
     sendScheduledPrompt(schedule)
   }, [scheduleRun, section, selectedSchedule?.id, sessionId, state])
 
-  const retryingSource = submissions.find(item => item.state === 'unconfirmed' && sourceSends.current.has(item.clientMessageId))
+  const retryable = submissions.find(item => item.state === 'unconfirmed' && (item.retry || sourceSends.current.has(item.clientMessageId)))
   const messages = mergeSubmissions(state.snapshot?.messages ?? [], submissions.filter(local => local.kind === 'message'
     && local.accepted?.kind !== 'queued' && (!local.deferred || local.mode === 'steer' || local.state !== 'pending' || local.accepted?.kind === 'message')))
   const waiting = submissions.some(local => local.state !== 'failed' && local.accepted?.kind !== 'queued' && local.accepted?.kind !== 'steering')
@@ -1303,9 +1313,13 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
               stopResult.unconfirmed > 0 && t('chat.stopUnconfirmed', { count: stopResult.unconfirmed })].filter(Boolean).join(' · ') || t('chat.stopEmpty')}
           </p>}
           {draftIssue?.key === draftId && <p className="configuration-error" role="alert"><NoticeText notice={draftIssue.notice} /></p>}
-          {retryingSource && <Button variant="outline" className="self-start" disabled={state.connection !== 'ready'} onClick={() => {
-            const sent = sourceSends.current.get(retryingSource.clientMessageId)
+          {retryable && <Button variant="outline" className="self-start" disabled={state.connection !== 'ready' || !state.snapshot} onClick={() => {
+            if (stateRef.current.connection !== 'ready' || !stateRef.current.snapshot || stateRef.current.sessionId !== retryable.sessionId) return
+            const local = submissionsRef.current.find(item => item.clientMessageId === retryable.clientMessageId && item.state === 'unconfirmed')
+            if (!local) return
+            const sent = sourceSends.current.get(local.clientMessageId)
             if (sent) void sendSources(sent)
+            else local.retry?.()
           }}>{t('chat.retrySend')}</Button>}
           <ChatFileDrop onAddFiles={settingsOpen || openedQuestion ? undefined : addFiles} onDirectoryDrop={() => {
             setDraftIssue({ key: draftId, notice: { key: 'attachment.folderUnsupported' } })
