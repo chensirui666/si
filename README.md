@@ -1,10 +1,23 @@
-# SI
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/si-mark-dark.svg">
+    <img src="web/public/si-mark.svg" width="80" height="98" alt="">
+  </picture>
+</p>
 
-English · [简体中文](README.zh.md)
+<h1 align="center">SI</h1>
 
-SI is a coding agent that runs on your machine and works through a browser. Choose a project folder and a model, then describe what you want done. SI can read and edit files, run commands, and show its progress and results as it works.
+<p align="center"><strong>An open-source coding agent that runs on your machine</strong></p>
+<p align="center">English · <a href="README.zh.md">简体中文</a></p>
 
-SI is written in TypeScript as a project for learning how to build a coding agent. Its backend architecture draws on [Pi](https://github.com/earendil-works/pi), and its web interface and interactions draw on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
+SI works in your browser with the model provider you choose. Point it at a project to inspect and edit code, run commands and tests, and follow tool calls and results in real time.
+
+## Evaluation
+
+- **DeepSWE v1.1.** As of December 1, 2026, SI passed **25 of 50 graded tasks (50.0%)** using GLM-5.3-Flash at high reasoning effort. The remaining 63 of 113 tasks are pending.
+- **Workflow evaluations.** Of eight scenarios run with real models, **six passed on the first run**, one passed on rerun after an initial blocker, and one did not meet the acceptance criteria. In the published search regression case, SI completed the fix across five turns. An independent rerun passed all six automated tests and six Chromium scenarios. [Case report](docs/eval/case-03/report.md)
+
+[Evaluation scope and methodology](docs/eval/results.md)
 
 ## Getting started
 
