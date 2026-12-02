@@ -1,10 +1,26 @@
-# SI
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/si-mark-dark.svg">
+    <img src="web/public/si-mark.svg" width="80" height="98" alt="">
+  </picture>
+</p>
 
-[English](README.md) · 简体中文
+<h1 align="center">SI</h1>
 
-SI 是一个在本机运行、通过浏览器使用的编程 Agent。选好项目文件夹和模型，再告诉 SI 想做什么。它可以读写文件、运行命令，并在网页里实时展示进度和结果。
+<p align="center"><strong>在本机运行的开源编程 Agent</strong></p>
+<p align="center"><a href="README.md">English</a> · 简体中文</p>
 
-SI 用 TypeScript 构建，用于学习和实践编程 Agent 的实现。后端架构主要参考 [Pi](https://github.com/earendil-works/pi)，网页界面与交互参考 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。
+SI 通过浏览器使用，支持选择模型提供方。选定项目后，可以让 SI 检查和修改代码、运行命令与测试，并在网页中实时查看工具调用和执行结果。
+
+## 评测结果
+
+**DeepSWE v1.1。** 截至 2026 年 12 月 1 日，使用 GLM-5.3-Flash 高推理档，已验收的 50 道任务中**通过 25 道（50.0%）**。全套 113 道任务还有 63 道待验收。下图对比的是与 Harness Leaderboard 重合的 49 道题。
+
+[![GLM-5.3-Flash 高推理档在 49 道 DeepSWE v1.1 同题上的通过率。DeepSeek Harness 64.6%，Pi 64.6%，SI 51.0%，Codex 42.9%。](docs/eval/deepswe-harness-comparison.png)](docs/eval/deepswe-harness-comparison.png)
+
+**工作流评测。** 8 个案例均使用真实模型，**6 个首次通过**，1 个首跑受阻后复跑通过，1 个未达到验收标准。已公开的搜索缺陷案例在五轮内完成修复，独立复跑的 6 项自动测试和 6 个 Chromium 场景全部通过。[案例报告](docs/eval/case-03/report.md)
+
+[评测范围与方法](docs/eval/results.md)
 
 ## 快速开始
 
