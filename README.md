@@ -14,10 +14,11 @@ SI works in your browser with the model provider you choose. Point it at a proje
 
 ## Evaluation
 
-- **DeepSWE v1.1.** As of December 1, 2026, SI passed **25 of 50 graded tasks (50.0%)** using GLM-5.3-Flash at high reasoning effort. The remaining 63 of 113 tasks are pending.
-- **Workflow evaluations.** Of eight scenarios run with real models, **six passed on the first run**, one passed on rerun after an initial blocker, and one did not meet the acceptance criteria. In the published search regression case, SI completed the fix across five turns. An independent rerun passed all six automated tests and six Chromium scenarios. [Case report](docs/eval/case-03/report.md)
+**DeepSWE v1.1.** As of December 1, 2026, SI passed **25 of 50 graded tasks (50.0%)** using GLM-5.3-Flash at high reasoning effort. The remaining 63 of 113 tasks are pending. The chart uses the 49 tasks shared with Harness Leaderboard.
 
-[![Eight SI workflow cases plotted by elapsed time and preset difficulty, with symbols for first-run pass, rerun pass, and did not pass.](docs/eval/workflow-evaluation.png)](docs/eval/workflow-evaluation.png)
+[![Pass rates on 49 shared DeepSWE v1.1 tasks with GLM-5.3-Flash High. DeepSeek Harness 64.6%, Pi 64.6%, SI 51.0%, Codex 42.9%.](docs/eval/deepswe-harness-comparison.png)](docs/eval/deepswe-harness-comparison.png)
+
+**Workflow evaluations.** Of eight scenarios run with real models, **six passed on the first run**, one passed on rerun after an initial blocker, and one did not meet the acceptance criteria. In the published search regression case, SI completed the fix across five turns. An independent rerun passed all six automated tests and six Chromium scenarios. [Case report](docs/eval/case-03/report.md)
 
 [Evaluation scope and methodology](docs/eval/results.md)
 

@@ -6,6 +6,19 @@ As of December 1, 2026, SI passed **25 of 50 graded tasks (50.0%)**, with 63 of 
 
 截至 2026 年 12 月 1 日，SI 在已验收的 50 道题中**通过 25 道（50.0%）**，全量 113 道题还有 63 道待验收。评测在本机 Docker 中运行，SI 提交为 `0f7a763f`，题集版本为 `0b9fabb`，模型使用 GLM-5.3-Flash 高推理档。50 道成绩包括 29 道已复核的历史成绩、4 道用评测验证器复验的已有补丁和 17 道本轮模型运行。每道题计一个通过核验的结果。
 
+### Matched-task comparison · 同题对比
+
+The chart uses the 49 tasks common to the SI evaluation and Harness Leaderboard v0.1.12, matched by task name for GLM-5.3-Flash at high reasoning effort. SI contributes one graded result per task from local Docker. The other bars aggregate three runs per task from the leaderboard's Hugging Face environment. [Leaderboard methodology and trial data](https://huggingface.co/spaces/harness-hub/harness-leaderboard/blob/main/README.md#method-in-short)
+
+图表按题名对齐 SI 与 Harness Leaderboard v0.1.12 的 49 道共同题，模型均为 GLM-5.3-Flash 高推理档。SI 的成绩来自本机 Docker，每题计 1 个有效结果。其余三组按公开榜单在 Hugging Face 环境中的逐题结果汇总，每题计 3 次。[榜单方法与逐题数据](https://huggingface.co/spaces/harness-hub/harness-leaderboard/blob/main/README.md#method-in-short)
+
+| Harness | Pass rate / 通过率 | Passes / graded results · 通过数 / 计分数 |
+| --- | ---: | ---: |
+| DeepSeek Harness | 64.6% | 95 / 147 |
+| Pi | 64.6% | 95 / 147 |
+| SI | 51.0% | 25 / 49 |
+| Codex | 42.9% | 63 / 147 |
+
 ## Workflow evaluations · 工作流评测
 
 Eight scenarios were run with real DeepSeek Flash calls across several SI revisions. Some scenarios use fixtures or simulated services. Six passed on the first run, the attachment reconciliation case passed on rerun after an initial blocker, and the release notes case failed because its final draft contradicted the API definition. In the published search regression case, independent verification passed six automated tests and six Chromium scenarios using a synthetic search service. [Case 03 report](case-03/report.md)

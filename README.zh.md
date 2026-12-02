@@ -14,10 +14,11 @@ SI 通过浏览器使用，支持选择模型提供方。选定项目后，可�
 
 ## 评测结果
 
-- **DeepSWE v1.1。** 截至 2026 年 12 月 1 日，使用 GLM-5.3-Flash 高推理档，已验收的 50 道任务中**通过 25 道（50.0%）**。全套 113 道任务还有 63 道待验收。
-- **工作流评测。** 8 个案例均使用真实模型，**6 个首次通过**，1 个首跑受阻后复跑通过，1 个未达到验收标准。已公开的搜索缺陷案例在五轮内完成修复，独立复跑的 6 项自动测试和 6 个 Chromium 场景全部通过。[案例报告](docs/eval/case-03/report.md)
+**DeepSWE v1.1。** 截至 2026 年 12 月 1 日，使用 GLM-5.3-Flash 高推理档，已验收的 50 道任务中**通过 25 道（50.0%）**。全套 113 道任务还有 63 道待验收。下图对比的是与 Harness Leaderboard 重合的 49 道题。
 
-[![SI 的八个工作流案例散点图，横轴为实跑耗时，纵轴为预设难度，标记区分首跑通过、复跑通过和未通过。](docs/eval/workflow-evaluation.png)](docs/eval/workflow-evaluation.png)
+[![GLM-5.3-Flash 高推理档在 49 道 DeepSWE v1.1 同题上的通过率。DeepSeek Harness 64.6%，Pi 64.6%，SI 51.0%，Codex 42.9%。](docs/eval/deepswe-harness-comparison.png)](docs/eval/deepswe-harness-comparison.png)
+
+**工作流评测。** 8 个案例均使用真实模型，**6 个首次通过**，1 个首跑受阻后复跑通过，1 个未达到验收标准。已公开的搜索缺陷案例在五轮内完成修复，独立复跑的 6 项自动测试和 6 个 Chromium 场景全部通过。[案例报告](docs/eval/case-03/report.md)
 
 [评测范围与方法](docs/eval/results.md)
 
