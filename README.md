@@ -2,13 +2,13 @@
 
 English · [简体中文](README.zh.md)
 
-SI is a coding agent that runs on your machine and works through a browser. Choose a project folder and describe what you want done. SI uses DeepSeek to find and edit files and run commands as needed. The browser shows replies, tool calls, and results as they come in.
+SI is a coding agent that runs on your machine and works through a browser. Choose a project folder and a model, then describe what you want done. SI can read and edit files, run commands, and show its progress and results as it works.
 
 SI is written in TypeScript as a project for learning how to build a coding agent. Its backend architecture draws on [Pi](https://github.com/earendil-works/pi), and its web interface and interactions draw on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 
 ## Getting started
 
-You’ll need macOS, Node.js, and a DeepSeek API key. Node.js 24.16.0 is recommended. Adding a workspace opens the macOS folder picker. The web interface currently uses Simplified Chinese.
+You’ll need macOS, Node.js, and an API key from a supported model provider such as DeepSeek, OpenAI, or Google. Node.js 24.16.0 is recommended.
 
 ```sh
 git clone https://github.com/chensirui666/si.git
@@ -19,16 +19,20 @@ npm --prefix packages/server start
 ```
 
 1. Open the full authorization link printed in your terminal. The server runs at `127.0.0.1:3000` by default.
-2. In the sidebar, go to **Settings (设置) → Models (模型) → Add provider (添加提供方) → DeepSeek** and save your API key.
-3. Select **New session (新会话)**, add or choose a workspace above the message box, and send a task. Try “Read this project’s README and tell me how to run it.”
+2. In the sidebar, go to **Settings → Models → Add provider**, choose your provider, and save your API key.
+3. Select **New chat**, choose a workspace and a model above the message box, and send a task. Adding a workspace opens the macOS folder picker. Try “Read this project’s README and tell me how to run it.”
+
+Switch between English and Simplified Chinese in **Settings → General → Language**.
 
 ## What you can do
 
-- **Run a task that takes several steps.** SI can search the code, read relevant files, then edit the code or run a command. Expand the execution details to see each step, or stop the task while it’s running.
-- **Organize sessions by project.** Tasks keep running as you switch sessions. After restarting the server, you can review saved conversations and tool results, then send a message to continue.
-- **Give SI project instructions.** SI reads files such as `AGENTS.md` to learn your project’s conventions.
-- **Keep long conversations going.** SI compacts older messages as a conversation approaches the model’s context limit. Send `/compact` to do this manually. You can still review the original conversation.
-- **Search and read web pages.** Add a Tavily API key in **Settings (设置) → Web tools (网页工具)**.
+- **Work on a project.** SI reads instructions such as `AGENTS.md`. Open **Activity** to see its tool calls and results. Choose normal or read-only permissions, or use `/plan` to investigate and review a plan before approving it.
+- **Pick up where you left off.** Switch between project chats while tasks run, or reopen saved chats after a restart. SI can compact older messages automatically or when you send `/compact`. The original messages remain available. Manage long-term memory in **Settings → Personalization**.
+- **Extend what SI can do.** Choose a Skill from the slash menu to apply a reusable workflow. Open **Plugins** in the sidebar to connect MCP tools, or install **Browser control** to verify web pages in an isolated Chromium session. Add a Tavily API key in **Settings → Web Tools** for web search and page reading.
+- **Collaborate while a task runs.** Queue a follow-up, send guidance for the current task, or answer a question from SI in the chat.
+- **Delegate and combine work.** Ask SI to assign work to subagents and report back. With Code Mode, SI can also combine allowed tools in a single script. [Subagent guide](docs/subagents.md)
+- **Schedule recurring work.** Set a time and review past runs in **Scheduled tasks**.
+- **Set a goal for a longer task.** Send `/goal` with the objective and how to verify it. SI keeps working in the same chat and checks its progress between rounds. You can pause or resume the goal above the message box.
 
 ## Repository layout
 
@@ -36,16 +40,18 @@ npm --prefix packages/server start
 | --- | --- |
 | [`packages/model/`](packages/model/) | Calls the model and streams its response |
 | [`packages/agent/`](packages/agent/) | Runs tools requested by the model and feeds back their results until the task ends |
-| [`packages/coding-agent/`](packages/coding-agent/) | Manages sessions, project instructions, context compaction, and tool implementations |
+| [`packages/coding-agent/`](packages/coding-agent/) | Manages sessions, project instructions, context compaction, tools, and MCP integration |
+| [`packages/mcp/`](packages/mcp/) | Connects to MCP servers, handles authorization, and validates tool arguments |
 | [`packages/credentials/`](packages/credentials/) | Manages local credentials |
+| [`packages/scheduler/`](packages/scheduler/) | Stores and runs scheduled tasks |
 | [`packages/server/`](packages/server/) | Handles browser requests and syncs session and task state |
 | [`web/`](web/) | Provides the chat interface, drafts, and settings |
 
 ## Permissions and data
 
-Tools use the workspace as the starting point for relative paths. File tools and Bash run with the permissions of the user who starts SI and can access files outside the workspace. File changes already written to disk persist when you stop a task.
+Tools use the workspace as the starting point for relative paths. When allowed by the session, file tools and Bash run with the permissions of the user who starts SI and can access files outside the workspace. File changes already written to disk persist when you stop a task.
 
-Sessions, workspace settings, and API keys are stored in `~/.agent-learning/` by default. Model requests send the relevant conversation, project instructions, and tool results to DeepSeek. Web tools send search queries and page URLs to Tavily. Keep the startup authorization link private, since it grants access to the local server.
+Sessions, workspace settings, and API keys are stored in `~/.agent-learning/` by default. SI sends the relevant conversation, project instructions, and tool results to the selected model provider. Web tools send search queries and page URLs to Tavily. Keep the startup authorization link private, since it grants access to the local server.
 
 ## Development
 

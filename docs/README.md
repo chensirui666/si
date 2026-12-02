@@ -14,6 +14,10 @@
 - [systemPrompt（生成压缩摘要）](prompts/compaction/systemPrompt.md)
 - [content（压缩后续接任务）](prompts/compaction/content.md)
 
+## 里程碑 2
+
+[进度与功能索引](../planning/里程碑2/README.md)汇总各功能的设计和验收。常用入口包括[多模型验收](../planning/里程碑2/feature1/feature1-多模型供应商与模型切换验收记录.md)、[插件与浏览器设置](development.md#插件与浏览器验证)、[长期记忆验收](../planning/里程碑2/feature6/feature6-长期Memory验收记录.md)、[人机协同验收](../planning/里程碑2/feature10/feature10-人机协同验收记录.md)和[持续目标验收](../planning/里程碑2/feature15/feature15-持续目标验收记录.md)。
+
 ## 里程碑 1
 
 | 功能 | 设计 | 验收 |
