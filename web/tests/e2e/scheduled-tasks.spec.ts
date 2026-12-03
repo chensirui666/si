@@ -194,6 +194,12 @@ test('重开乱序旧聊天后，目标结论回到原轮次，定时任务和�
       })]) }),
       expect.objectContaining({ role: 'assistant', content: [expect.objectContaining({ text: heading })] }),
     ]))
+    const transcript = await api<{ messages: { role: string; text: string }[] }>(page, `/api/sessions/${sessionId}/export?format=json`)
+    expect(transcript.messages.filter(({ text }) => text.startsWith(heading) || text === prompt)).toEqual([
+      { role: 'assistant', text: expect.stringContaining('项目验证通过，检查已安排。') },
+      { role: 'user', text: prompt },
+      { role: 'assistant', text: heading },
+    ])
     await expect(messages.getByText(prompt, { exact: true })).toBeVisible()
     await expect(messages.getByText(heading, { exact: true })).toHaveCount(2)
     const taskRow = messages.getByRole('listitem').filter({ hasText: heading }).last()
