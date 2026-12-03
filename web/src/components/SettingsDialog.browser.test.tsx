@@ -125,6 +125,7 @@ test('设置弹窗约束键盘焦点，Escape 关闭后返回入口并清空 Key
 test('网页工具分别选择能力服务商，保存共用 Key 后再编辑没有旧 Key', async ({ mount, page }) => {
   const tavily = { id: 'tavily', name: 'Tavily', capabilities: ['search', 'fetch'], status: { state: 'missing' } }
   let view = { searchProvider: 'tavily', fetchProvider: 'tavily', providers: [tavily, { id: 'search-only', name: '测试搜索', capabilities: ['search'], status: { state: 'missing' } }] }
+  let firstKeySave = true
   await page.route('**/api/web/settings', route => {
     if (route.request().method() === 'PUT') view = { ...view, ...route.request().postDataJSON() }
     return route.fulfill({ json: view })
@@ -134,6 +135,10 @@ test('网页工具分别选择能力服务商，保存共用 Key 后再编辑没
     if (!deleting) {
       expect(route.request().method()).toBe('PUT')
       expect(route.request().postDataJSON()).toEqual({ apiKey: 'example-tavily-key' })
+      if (firstKeySave) {
+        firstKeySave = false
+        return route.fulfill({ status: 500, json: { error: '网页工具凭据写入失败' } })
+      }
     }
     view = { ...view, providers: [{ ...tavily, status: { state: deleting ? 'missing' : 'configured' } }, view.providers[1]] }
     return route.fulfill({ json: view })
@@ -157,8 +162,12 @@ test('网页工具分别选择能力服务商，保存共用 Key 后再编辑没
   await edit.click()
   const key = page.getByLabel('API Key', { exact: true })
   await key.fill('example-tavily-key')
-  await page.getByRole('button', { name: '保存', exact: true }).click()
-  await expect(page.getByText('已保存在本机，尚未验证远端有效性')).toBeVisible()
+  const save = card.getByRole('button', { name: '保存', exact: true })
+  await save.click()
+  await expect(card.locator('form').getByRole('alert')).toContainText('网页工具凭据写入失败')
+  await expect(key).toHaveValue('example-tavily-key')
+  await save.click()
+  await expect(card.getByRole('status')).toHaveText('已保存在本机，尚未验证远端有效性')
   await expect(card.getByRole('img', { name: '已配置' })).toHaveCSS('background-color', 'rgb(22, 117, 68)')
   await expect(card.getByText('已配置', { exact: true })).toHaveCount(0)
   await expect(key).toHaveValue('')
@@ -177,6 +186,8 @@ test('网页工具分别选择能力服务商，保存共用 Key 后再编辑没
   await confirm.getByRole('button', { name: '删除', exact: true }).click()
   await expect(confirm).toHaveCount(0)
   await expect(card.getByRole('img', { name: '未配置' })).toBeVisible()
+  await expect(card.getByRole('status')).toHaveText('已删除本机配置')
+  await expect(page.locator('.feedback-toast')).toHaveCount(0)
   await expect(edit).toBeFocused()
   await expect(search).toHaveText('测试搜索')
   await expect(fetch).toHaveText('Tavily')
@@ -325,6 +336,7 @@ test('项目摘要展开显示笔记地址，最后一条删除成功后移除�
   await expect(dialog.getByText(path, { exact: true })).toBeVisible()
   await dialog.getByRole('button', { name: '复制笔记地址' }).click()
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(path)
+  await expect(dialog.getByRole('button', { name: '复制笔记地址' }).locator('svg.lucide-check')).toBeVisible()
   await dialog.getByRole('button', { name: '删除测试数据库' }).click()
   await expect(list).toHaveCount(0)
   await expect(dialog.getByText('暂无项目记忆')).toBeVisible()

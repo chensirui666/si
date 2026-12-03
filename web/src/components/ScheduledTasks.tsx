@@ -1,14 +1,16 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { CalendarClockIcon, ChevronDownIcon, CirclePauseIcon, CirclePlayIcon, EllipsisIcon, PencilIcon, PlayIcon, PlusIcon, Trash2Icon } from 'lucide-react'
 import type { SchedulePatch, ScheduleView, SessionSummary, WorkspaceView } from '@agent-learning/server/protocol'
 import { deleteSchedule, getSchedules, updateSchedule } from '../chat/client'
+import type { ScheduleCreationDraft } from '../chat/drafts'
 import { errorNotice, NoticeText, type Notice } from '../i18n/messages'
 import { Button } from './ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './ui/collapsible'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './ui/dropdown-menu'
+import { InlineFeedback, useToast } from './ui/feedback'
 import { Input } from './ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select'
 import { SidebarDismiss, useSidebar } from './ui/sidebar'
@@ -53,44 +55,46 @@ export function useScheduleCatalog(revision: number, active: boolean) {
   return { view, setView, error, retry: () => setRetry(value => value + 1) }
 }
 
-type CreateAction = { createDisabled: boolean; onCreate(trigger: HTMLButtonElement): void }
+type CreateAction = { createDisabled: boolean; resumeCreation: boolean; onCreate(trigger: HTMLButtonElement): void }
 
-export type ScheduleDialogRequest = { kind: 'edit' | 'delete'; schedule: ScheduleView; trigger: HTMLButtonElement | null }
+export type ScheduleDialogRequest = { kind: 'edit' | 'delete'; schedule: ScheduleView; title: string; trigger: HTMLButtonElement | null }
 
 type TaskActions = {
   onSelect(schedule: ScheduleView): void
-  onRun(schedule: ScheduleView): void
+  onRun(schedule: ScheduleView, onStarted: () => void): void
   onDialog(request: ScheduleDialogRequest): void
   onChanged(schedule?: ScheduleView): void
 }
 
-export function ScheduledTaskSidebar({ schedules, sessions, selectedId, onCreate, createDisabled, ...actions }: CreateAction & TaskActions & {
+export function ScheduledTaskSidebar({ schedules, sessions, selectedId, onCreate, createDisabled, resumeCreation, runError, ...actions }: CreateAction & TaskActions & {
   schedules?: ScheduleView[]
   sessions: SessionSummary[] | null
   selectedId?: string
+  runError?: { scheduleId: string; notice: Notice }
 }) {
   const { t } = useTranslation()
   const titles = new Map(sessions?.map(session => [session.id, session.name]))
   return <>
     <SidebarDismiss>
       <Button type="button" variant="ghost" className="sidebar-section-action" disabled={createDisabled}
-        onClick={event => onCreate(event.currentTarget)}><PlusIcon aria-hidden="true" /><span>{t('schedule.newTask')}</span></Button>
+        onClick={event => onCreate(event.currentTarget)}><PlusIcon aria-hidden="true" /><span>{t(resumeCreation ? 'schedule.resumeCreation' : 'schedule.newTask')}</span></Button>
     </SidebarDismiss>
     <nav className="schedule-groups" aria-label={t('schedule.title')}>
       {scheduleStatuses.map(status => <section key={status} aria-label={t(`schedule.${status}`)}>
         <h2>{t(`schedule.${status}`)}</h2>
         <ul role="list">{schedules?.filter(row => row.status === status).map(row =>
           <ScheduledTaskRow key={row.id} schedule={row} title={titles.get(row.sessionId) || t('chat.title')}
-            selected={row.id === selectedId} {...actions} />)}</ul>
+            selected={row.id === selectedId} runError={runError?.scheduleId === row.id ? runError.notice : undefined} {...actions} />)}</ul>
       </section>)}
     </nav>
   </>
 }
 
-function ScheduledTaskRow({ schedule, title, selected, onSelect, onRun, onDialog, onChanged }: TaskActions & {
+function ScheduledTaskRow({ schedule, title, selected, runError, onSelect, onRun, onDialog, onChanged }: TaskActions & {
   schedule: ScheduleView
   title: string
   selected: boolean
+  runError?: Notice
 }) {
   const { t, i18n } = useTranslation()
   const locale = i18n.resolvedLanguage ?? i18n.language
@@ -99,7 +103,9 @@ function ScheduledTaskRow({ schedule, title, selected, onSelect, onRun, onDialog
   const changing = useRef(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<Notice>()
+  const feedback = error ?? runError
   const isEnabled = schedule.status === 'enabled'
+  const actionsLabel = t('schedule.actions', { name: title })
 
   async function toggle() {
     if (changing.current) return
@@ -119,7 +125,7 @@ function ScheduledTaskRow({ schedule, title, selected, onSelect, onRun, onDialog
   }
 
   function openDialog(kind: ScheduleDialogRequest['kind']) {
-    onDialog({ kind, schedule, trigger: trigger.current })
+    onDialog({ kind, schedule, title, trigger: trigger.current })
     dismissOnMobile()
   }
 
@@ -137,46 +143,61 @@ function ScheduledTaskRow({ schedule, title, selected, onSelect, onRun, onDialog
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
         <Button ref={trigger} type="button" className="schedule-row-actions" variant="ghost" size="icon-sm"
-          aria-label={t('schedule.actions', { name: title })} disabled={pending}><EllipsisIcon aria-hidden="true" /></Button>
+          aria-label={actionsLabel} disabled={pending}><EllipsisIcon aria-hidden="true" /></Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="schedule-row-menu">
         <DropdownMenuItem onSelect={() => { void toggle() }}>
           {isEnabled ? <CirclePauseIcon aria-hidden="true" /> : <CirclePlayIcon aria-hidden="true" />}
           {t(isEnabled ? 'schedule.pause' : 'schedule.resume')}
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => { onRun(schedule); dismissOnMobile() }}><PlayIcon aria-hidden="true" />{t('schedule.runNow')}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => { setError(undefined); onRun(schedule, dismissOnMobile) }}><PlayIcon aria-hidden="true" />{t('schedule.runNow')}</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => openDialog('edit')}><PencilIcon aria-hidden="true" />{t('schedule.edit')}</DropdownMenuItem>
         <DropdownMenuItem className="schedule-delete-action" onSelect={() => openDialog('delete')}><Trash2Icon aria-hidden="true" />{t('schedule.delete')}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-    {error && <p className="schedule-error" role="alert"><NoticeText notice={error} /></p>}
+    {feedback && <InlineFeedback tone="error" className="schedule-error" role="alert"><NoticeText notice={feedback} /></InlineFeedback>}
   </li>
 }
 
-export function ScheduledTasks({ catalog, createDisabled, onCreate }: CreateAction & {
+export function ScheduledTasksReadFeedback({ error, retry }: { error: Notice; retry(): void }) {
+  const { t } = useTranslation()
+  return <div className="schedule-notice">
+    <InlineFeedback tone="error" role="alert"><NoticeText notice={error} /></InlineFeedback>
+    <Button type="button" variant="ghost" onClick={retry}>{t('schedule.retry')}</Button>
+  </div>
+}
+
+export function ScheduleCreationFeedback({ onOpen }: { onOpen(): void }) {
+  const { t } = useTranslation()
+  return <div className="schedule-notice">
+    <InlineFeedback tone="success" role="status">{t('schedule.creationReceived')}</InlineFeedback>
+    <Button type="button" size="sm" variant="outline" onClick={onOpen}>{t('schedule.openCreationChat')}</Button>
+  </div>
+}
+
+export function ScheduledTasks({ catalog, createDisabled, resumeCreation, onCreate, onOpenCreatedSession }: CreateAction & {
   catalog: ReturnType<typeof useScheduleCatalog>
+  onOpenCreatedSession?: () => void
 }) {
   const { t } = useTranslation()
   const { view: schedules, error, retry } = catalog
   return <main className="scheduled-tasks" aria-labelledby="scheduled-tasks-heading">
     <h1 className="sr-only" id="scheduled-tasks-heading">{t('schedule.title')}</h1>
-    {error && <div className="schedule-notice">
-      <p role="alert"><NoticeText notice={error} /></p>
-      <Button type="button" variant="outline" size="sm" onClick={retry}>{t('schedule.retry')}</Button>
-    </div>}
+    {error && <ScheduledTasksReadFeedback error={error} retry={retry} />}
     {schedules === undefined && !error && <p role="status">{t('schedule.loading')}</p>}
+    {onOpenCreatedSession && <ScheduleCreationFeedback onOpen={onOpenCreatedSession} />}
     <div className="schedule-welcome">
       <span className="schedule-welcome-icon"><CalendarClockIcon aria-hidden="true" /></span>
       <h2>{t('schedule.welcome')}</h2>
       <p>{t('schedule.empty')}</p>
       <Button type="button" disabled={createDisabled} onClick={event => onCreate(event.currentTarget)}>
-        <PlusIcon aria-hidden="true" />{t('schedule.createTask')}
+        <PlusIcon aria-hidden="true" />{t(resumeCreation ? 'schedule.resumeCreation' : 'schedule.createTask')}
       </Button>
     </div>
   </main>
 }
 
-type TimingDraft = { kind: ScheduleView['schedule']['kind']; time: string; days: number[] }
+type TimingDraft = ScheduleCreationDraft['timing']
 
 function toSchedule({ kind, time, days }: TimingDraft): ScheduleView['schedule'] {
   return kind === 'weekly' ? { kind, time, weekdays: days } : { kind, time }
@@ -255,21 +276,24 @@ function ScheduleTiming({ timing, onChange, timezone, pending }: {
           {weekdayName(day, locale)}
         </Button>
       })}
-      {!days.length && <p role="status" className="schedule-error">{t('schedule.weekdayRequired')}</p>}
+      {!days.length && <InlineFeedback tone="warning" role="status">{t('schedule.weekdayRequired')}</InlineFeedback>}
     </fieldset>}
     <ScheduleTime time={time} timezone={timezone} disabled={pending} onChange={value => onChange({ ...timing, time: value })} />
   </>
 }
 
-export function ScheduleCreateDialog({ workspaces, preferredWorkspaceId, picking, blocker, error, phase, onPickWorkspace, onSubmit, onRetry, onClose, restoreFocus }: {
+export function ScheduleCreateDialog({ workspaces, preferredWorkspaceId, previous, picking, blocker, error, workspaceError, phase, retryDisabled, onPickWorkspace, onSubmit, onRetry, onClose, restoreFocus }: {
   workspaces: WorkspaceView | null
   preferredWorkspaceId?: string
+  previous?: { workspaceId: string; text: string; draft?: ScheduleCreationDraft }
   picking: boolean
   blocker?: Notice
   error?: Notice | null
+  workspaceError?: Notice | null
   phase: 'sending' | 'unconfirmed' | null
+  retryDisabled: boolean
   onPickWorkspace(): Promise<string | undefined>
-  onSubmit(workspaceId: string, text: string): void
+  onSubmit(workspaceId: string, text: string, draft: ScheduleCreationDraft): void
   onRetry(): void
   onClose(): void
   restoreFocus(): void
@@ -277,14 +301,18 @@ export function ScheduleCreateDialog({ workspaces, preferredWorkspaceId, picking
   const { t, i18n } = useTranslation()
   const locale = i18n.resolvedLanguage ?? i18n.language
   const id = useId()
-  const [prompt, setPrompt] = useState('')
-  const [timing, setTiming] = useState<TimingDraft>({ kind: 'daily', time: '09:00', days: [] })
-  const [project, setProject] = useState<string>()
+  const [prompt, setPrompt] = useState(previous?.draft?.prompt ?? '')
+  const [timing, setTiming] = useState<TimingDraft>(previous?.draft?.timing ?? { kind: 'daily', time: '09:00', days: [] })
+  const [project, setProject] = useState(previous?.workspaceId)
   const available = workspaces?.workspaces.filter(item => item.available) ?? []
   const workspaceId = project ?? available.find(item => item.id === preferredWorkspaceId)?.id ?? available[0]?.id ?? ''
   const hasWorkspace = available.some(item => item.id === workspaceId)
   const busy = phase !== null || picking
   const canSubmit = !busy && !blocker && hasWorkspace && prompt.trim() && timing.time && (timing.kind !== 'weekly' || timing.days.length > 0)
+  const unconfirmed = phase === 'unconfirmed'
+  const previousText = previous?.draft ? undefined : previous?.text
+  const reason: Notice | undefined = error ?? blocker
+    ?? (workspaces && !hasWorkspace && !workspaceError ? { key: 'schedule.workspaceRequired' } : undefined)
 
   return <Dialog open onOpenChange={open => { if (!open && phase !== 'sending') onClose() }}>
     <DialogContent className="form-dialog schedule-create-dialog" closeLabel={t('common.close')}
@@ -295,37 +323,44 @@ export function ScheduleCreateDialog({ workspaces, preferredWorkspaceId, picking
         event.preventDefault()
         if (canSubmit) onSubmit(workspaceId, t('schedule.createMessage', {
           prompt: prompt.trim(), repeat: frequency(toSchedule(timing), locale, t), time: timing.time,
-        }))
+        }), { prompt: prompt.trim(), timing })
       }}>
         <div className="schedule-prompt-field">
           <label htmlFor={`${id}-prompt`}>{t('schedule.prompt')}</label>
-          <Textarea id={`${id}-prompt`} value={prompt} required maxLength={32_000} rows={4} disabled={busy}
+          <Textarea id={`${id}-prompt`} value={previousText ?? prompt} required maxLength={32_000} rows={4} disabled={busy}
             onChange={event => setPrompt(event.target.value)} />
         </div>
         <div className="schedule-fields">
-          <ScheduleTiming timing={timing} onChange={setTiming} pending={busy} timezone={t('schedule.localTime')} />
+          {!previousText && <ScheduleTiming timing={timing} onChange={setTiming} pending={busy} timezone={t('schedule.localTime')} />}
           <div className="schedule-field">
             <label htmlFor={`${id}-project`}>{t('schedule.project')}</label>
             <Select value={hasWorkspace ? workspaceId : ''} disabled={busy || !workspaces} onValueChange={value => {
               if (value === 'add-workspace') void onPickWorkspace().then(id => { if (id) setProject(id) })
               else setProject(value)
             }}>
-              <SelectTrigger id={`${id}-project`}><SelectValue placeholder={t('chat.chooseWorkspace')} /></SelectTrigger>
+              <SelectTrigger id={`${id}-project`} aria-describedby={workspaceError ? `${id}-project-error` : undefined}>
+                <SelectValue placeholder={t('chat.chooseWorkspace')} />
+              </SelectTrigger>
               <SelectContent>
                 {available.map(item => <SelectItem key={item.id} value={item.id} title={item.path}>{item.name}</SelectItem>)}
                 <SelectItem value="add-workspace">{t('chat.addWorkspaceOption')}</SelectItem>
               </SelectContent>
             </Select>
           </div>
+          {workspaceError && <div id={`${id}-project-error`}>
+            <InlineFeedback tone="error" role="alert"><NoticeText notice={workspaceError} /></InlineFeedback>
+          </div>}
         </div>
-        {blocker && <p className="schedule-error" role="status"><NoticeText notice={blocker} /></p>}
-        {error && <p className="schedule-error" role="alert"><NoticeText notice={error} /></p>}
-        {phase === 'unconfirmed' && <p className="schedule-error" role="alert">{t('chat.firstUnconfirmed')}</p>}
+        {unconfirmed ? <InlineFeedback tone="warning" role="status">
+          {t('chat.firstUnconfirmed')}{reason && <> · <NoticeText notice={reason} /></>}
+        </InlineFeedback> : reason && <InlineFeedback tone={error ? 'error' : 'warning'} role={error ? 'alert' : 'status'}>
+          <NoticeText notice={reason} />
+        </InlineFeedback>}
         <div className="schedule-actions">
           <Button type="button" variant="secondary" disabled={phase === 'sending'} onClick={onClose}>
             {t(phase === 'unconfirmed' ? 'common.close' : 'schedule.cancel')}
           </Button>
-          {phase === 'unconfirmed' ? <Button type="button" disabled={blocker?.key === 'schedule.connection'} onClick={onRetry}>
+          {phase === 'unconfirmed' ? <Button type="button" disabled={retryDisabled} onClick={onRetry}>
             {t('chat.retryFirst')}
           </Button> : <Button type="submit" disabled={!canSubmit}>
             {t(phase === 'sending' ? 'schedule.creating' : 'schedule.create')}
@@ -345,57 +380,120 @@ export function ScheduleActionDialog({ request, workspace, onChanged, onDeleted,
   restoreFocus(): void
 }) {
   const { t } = useTranslation()
-  const { kind, schedule } = request
-  const [pending, setPending] = useState(false)
+  const toast = useToast()
+  const { kind, schedule, title } = request
+  const managing = useRef(false)
+  const [pending, setPending] = useState<'saving' | 'checking' | null>(null)
   const [error, setError] = useState<Notice>()
+  const [unconfirmed, setUnconfirmed] = useState<{ action: DialogAction; notice: Notice }>()
+  const [verifiedDeleted, setVerifiedDeleted] = useState(false)
   const timezone = schedule.timezone === 'Asia/Shanghai' ? t('schedule.beijingTime') : schedule.timezone
 
-  async function manage(action: SchedulePatch | { action: 'delete' }) {
-    if (pending) return
-    setPending(true)
+  async function manage(action: DialogAction, previousNotice?: Notice) {
+    if (managing.current) return
+    managing.current = true
+    setPending(previousNotice ? 'checking' : 'saving')
     setError(undefined)
     let saved: ScheduleView | undefined
+    let uncertain = previousNotice
     try {
-      if (action.action === 'delete') {
-        await deleteSchedule(schedule.id)
-        onDeleted(schedule.id)
-      } else saved = await updateSchedule(schedule.id, action)
-      onClose()
-    } catch (failure) {
-      setError(errorNotice('schedule.saveFailed', failure))
+      if (!uncertain) {
+        try {
+          if (action.action === 'delete') {
+            await deleteSchedule(schedule.id)
+            onDeleted(schedule.id)
+            toast(t('schedule.deleted'), { tone: 'success' })
+          } else saved = await updateSchedule(schedule.id, action)
+          onClose()
+          return
+        } catch (failure) {
+          const notice = errorNotice('schedule.saveFailed', failure)
+          if (notice.key !== 'request.network' && notice.key !== 'request.invalid' && (notice.status ?? 0) < 500) {
+            setError(notice)
+            return
+          }
+          uncertain = notice
+          setPending('checking')
+        }
+      }
+      try {
+        const schedules = await getSchedules(AbortSignal.timeout(5000))
+        saved = schedules.find(item => item.id === schedule.id)
+        setUnconfirmed(undefined)
+        if (action.action === 'delete' && !saved) {
+          onDeleted(schedule.id)
+          setVerifiedDeleted(true)
+        } else if (action.action === 'update' && saved && matchesEdit(saved, action)) {
+          onClose()
+        } else {
+          setError(uncertain)
+        }
+      } catch {
+        setUnconfirmed({ action, notice: uncertain })
+      }
     } finally {
-      // A lost response may follow a successful write.
       onChanged(saved)
-      setPending(false)
+      managing.current = false
+      setPending(null)
     }
   }
+
+  const feedback = pending === 'checking' ? <InlineFeedback tone="info" role="status">{t('schedule.checkingChange')}</InlineFeedback>
+    : unconfirmed ? <div className="schedule-notice">
+      <InlineFeedback tone="warning" role="status">
+        {t('schedule.unconfirmedChange')} · <NoticeText notice={unconfirmed.notice} />
+      </InlineFeedback>
+      <Button type="button" variant="ghost" disabled={!!pending} onClick={() => { void manage(unconfirmed.action, unconfirmed.notice) }}>
+        {t('schedule.checkAgain')}
+      </Button>
+    </div> : error && <InlineFeedback tone="error" role="alert"><NoticeText notice={error} /></InlineFeedback>
 
   return <Dialog open onOpenChange={open => { if (!open && !pending) onClose() }}>
     <DialogContent className="form-dialog schedule-action-dialog" closeLabel={t('common.close')}
       onCloseAutoFocus={event => { event.preventDefault(); restoreFocus() }}
-      {...(kind === 'edit' ? { 'aria-describedby': undefined } : {})}>
+      {...(kind === 'edit' || verifiedDeleted ? { 'aria-describedby': undefined } : {})}>
       <DialogTitle>{t(kind === 'edit' ? 'schedule.editTitle' : 'schedule.deleteTitle')}</DialogTitle>
-      {error && <p className="schedule-error" role="alert"><NoticeText notice={error} /></p>}
       {kind === 'edit' ? <ScheduleEditor base={schedule} project={workspace?.name ?? schedule.workspaceId} timezone={timezone}
-        pending={pending} onCancel={onClose} onSave={patch => { void manage(patch) }} />
+        pending={!!pending} unconfirmed={!!unconfirmed} feedback={feedback} onCancel={onClose} onSave={patch => { void manage(patch) }} />
+        : verifiedDeleted ? <>
+          <InlineFeedback tone="success" role="status">{t('schedule.deleted')}</InlineFeedback>
+          <div className="schedule-actions"><Button type="button" onClick={onClose}>{t('common.close')}</Button></div>
+        </>
         : <>
-          <DialogDescription>{t('schedule.deleteDescription')}</DialogDescription>
+          <DialogDescription>{t('schedule.deleteDescription', { name: title })}</DialogDescription>
+          {feedback}
           <div className="schedule-actions">
-            <Button type="button" variant="secondary" size="sm" disabled={pending} onClick={onClose}>{t('schedule.cancel')}</Button>
-            <Button type="button" variant="destructive" size="sm" disabled={pending} onClick={() => { void manage({ action: 'delete' }) }}>{t('schedule.delete')}</Button>
+            <Button type="button" variant="secondary" disabled={!!pending} onClick={onClose}>{t('schedule.cancel')}</Button>
+            <Button type="button" variant="destructive" disabled={!!pending || !!unconfirmed} onClick={() => { void manage({ action: 'delete' }) }}>
+              <Trash2Icon aria-hidden="true" />{t('schedule.delete')}
+            </Button>
           </div>
         </>}
     </DialogContent>
   </Dialog>
 }
 
-function ScheduleEditor({ base, project, timezone, pending, onCancel, onSave }: {
+type ScheduleEdit = Extract<SchedulePatch, { action: 'update' }>
+type DialogAction = ScheduleEdit | { action: 'delete' }
+
+function matchesEdit(saved: ScheduleView, patch: ScheduleEdit) {
+  const timing = patch.schedule
+  return (patch.prompt === undefined || patch.prompt === saved.prompt)
+    && (patch.sessionMode === undefined || patch.sessionMode === saved.sessionMode)
+    && (!timing || (timing.kind === saved.schedule.kind && timing.time === saved.schedule.time
+      && (timing.kind !== 'weekly' || (saved.schedule.kind === 'weekly'
+        && timing.weekdays.join() === saved.schedule.weekdays.join()))))
+}
+
+function ScheduleEditor({ base, project, timezone, pending, unconfirmed, feedback, onCancel, onSave }: {
   base: ScheduleView
   project: string
   timezone: string
   pending: boolean
+  unconfirmed: boolean
+  feedback: ReactNode
   onCancel(): void
-  onSave(patch: SchedulePatch): void
+  onSave(patch: ScheduleEdit): void
 }) {
   const { t } = useTranslation()
   const id = useId()
@@ -419,7 +517,7 @@ function ScheduleEditor({ base, project, timezone, pending, onCancel, onSave }: 
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!canSave) return
+    if (!canSave || pending || unconfirmed) return
     onSave(patch)
   }
 
@@ -447,11 +545,12 @@ function ScheduleEditor({ base, project, timezone, pending, onCancel, onSave }: 
           onCheckedChange={checked => setMode(checked ? 'new' : 'reuse')} />
       </CollapsibleContent>
     </Collapsible>
+    {feedback}
     <div className="schedule-actions">
-      <Button type="submit" size="sm" disabled={pending || !canSave}>
+      <Button type="button" variant="secondary" disabled={pending} onClick={onCancel}>{t('schedule.cancel')}</Button>
+      <Button type="submit" disabled={pending || unconfirmed || !canSave}>
         {t('schedule.save')}
       </Button>
-      <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={onCancel}>{t('schedule.cancel')}</Button>
     </div>
   </form>
 }

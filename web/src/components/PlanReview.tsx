@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { reviewPlan, type PlanReviewAction } from '../chat/client'
 import { errorNotice, NoticeText, type Notice } from '../i18n/messages'
 import { Button } from './ui/button'
+import { InlineFeedback } from './ui/feedback'
 
 export function PlanReview({ sessionId, planId, steps, disabled, onAction, onSync }: {
   sessionId: string; planId: string; steps: string[]; disabled: boolean
@@ -25,6 +26,7 @@ export function PlanReview({ sessionId, planId, steps, disabled, onAction, onSyn
     setNotice(undefined)
     onAction(action)
     const fail = (error?: unknown) => {
+      onSync()
       clearTimeout(attempt.current)
       attempt.current = undefined
       setBusy(false)
@@ -34,14 +36,13 @@ export function PlanReview({ sessionId, planId, steps, disabled, onAction, onSyn
     void reviewPlan(sessionId, planId, action).then(onSync, error => {
       if (attempt.current !== timeout) return
       fail(error)
-      onSync()
     })
   }
 
   return <section className="plan-review" aria-label={t('plan.review')} aria-busy={busy}>
     <h2>{t('plan.review')}</h2>
     <ol>{steps.map((step, index) => <li key={index}>{step}</li>)}</ol>
-    {notice && <p className="configuration-error" role="alert"><NoticeText notice={notice} /></p>}
+    {notice && <InlineFeedback role="alert"><NoticeText notice={notice} /></InlineFeedback>}
     <div className="plan-review-actions">
       <Button type="button" variant="outline" disabled={disabled || busy} onClick={() => decide('discuss')}>{t('plan.discuss')}</Button>
       <Button type="button" disabled={disabled || busy} onClick={() => decide('approve')}>{t('plan.approve')}</Button>

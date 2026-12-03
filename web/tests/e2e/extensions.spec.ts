@@ -31,7 +31,15 @@ test('Feature 4 草稿和正式会话处理 ping，正式工具卡使用实际�
       export default si => {
         let pings = 0
         si.on('input', ({ text }, ctx) => {
-          if (text === 'ping') { ctx.ui.notify('pong ' + ++pings); return { action: 'handled' } }
+          if (text === 'ping') {
+            ctx.ui.notify('pong ' + ++pings)
+            ctx.ui.notify('handled input')
+            return { action: 'handled' }
+          }
+          if (text === '批量通知') {
+            ctx.ui.notify('transforming input')
+            ctx.ui.notify('input transformed')
+          }
           return { action: 'transform', text: '正式文本' }
         })
         si.on('before_agent_start', () => ({
@@ -48,9 +56,15 @@ test('Feature 4 草稿和正式会话处理 ping，正式工具卡使用实际�
     const input = page.getByRole('textbox', { name: '消息', exact: true })
     const button = page.getByRole('button', { name: '发送', exact: true })
     const send = async (text: string) => { await input.fill(text); await expect(button).toBeEnabled(); await button.click() }
+    await page.clock.install()
+    const toast = page.locator('.feedback-toast')
 
     await send('ping')
-    await expect(page.getByText('pong 1', { exact: true })).toBeVisible()
+    await expect(toast).toHaveCount(1)
+    await expect(toast).toContainText('pong 1')
+    await expect(toast).toContainText('handled input')
+    await page.clock.runFor(4100)
+    await expect(toast).toHaveCount(0)
     await expect(input).toHaveText('')
     await expect(page.locator('.workspace-conversation[data-session-id]')).toHaveCount(0)
     expect(requests).toHaveLength(0)
@@ -70,12 +84,20 @@ test('Feature 4 草稿和正式会话处理 ping，正式工具卡使用实际�
     await expect(card).toHaveCount(1)
     await expect(card.locator('[data-state="error"]')).toHaveCount(1)
     await expect(card).not.toContainText('original.txt')
-
     await send('ping')
-    await expect(page.getByText('pong 2', { exact: true })).toBeVisible()
+    await expect(toast).toHaveCount(1)
+    await expect(toast).toContainText('pong 2')
+    await expect(toast).toContainText('handled input')
     await expect(page.getByText('ping', { exact: true })).toHaveCount(0)
     await expect(input).toHaveText('')
     expect(requests).toHaveLength(2)
+
+    await page.clock.runFor(4100)
+    await expect(toast).toHaveCount(0)
+    await send('批量通知')
+    await expect(toast).toHaveCount(1)
+    await expect(toast).toContainText('transforming input')
+    await expect(toast).toContainText('input transformed')
   } finally {
     await server.close()
     await rm(root, { recursive: true, force: true })

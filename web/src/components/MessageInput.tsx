@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
-import { useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
-import { ArrowUpIcon, QuoteIcon, SquareIcon, XIcon } from 'lucide-react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react'
+import { ArrowUpIcon, LoaderCircleIcon, QuoteIcon, SquareIcon, XIcon } from 'lucide-react'
 import { LexicalComposer } from '@lexical/react/LexicalComposer'
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import { ContentEditable } from '@lexical/react/LexicalContentEditable'
@@ -33,10 +33,11 @@ import { mergeRegister } from '@lexical/utils'
 
 import type { SessionSummary, WorkspaceSkills } from '@agent-learning/server/protocol'
 import { getWorkspaceSkills } from '../chat/client'
-import { errorNotice, NoticeText, skillSourceKey, type Notice } from '../i18n/messages'
+import { errorNotice, noticeSummary, NoticeText, skillSourceKey, type Notice } from '../i18n/messages'
 import { Button } from '@/components/ui/button'
 import { ComposerAddMenu } from './ComposerAddMenu'
 import { $styleSkillPrefix, skillPrefix } from './skill-prefix'
+import { InlineFeedback } from './ui/feedback'
 import './message-input.css'
 
 type MessageInputProps = {
@@ -46,9 +47,15 @@ type MessageInputProps = {
   activeRunId?: string
   hidden?: boolean
   action?: 'send' | 'abort' | 'aborting'
+  sending?: boolean
   abortDisabled?: boolean
   onAbort?: () => void
   onStop?: () => boolean
+  abortNotice?: Notice
+  sendError?: Notice
+  addError?: Notice
+  referenceError?: Notice
+  planError?: Notice
   contextMeter?: ReactNode
   permissionControl?: ReactNode
   footerControl?: ReactNode
@@ -119,10 +126,11 @@ export function MessageInput(props: MessageInputProps) {
   )
 }
 
-function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, action = 'send', abortDisabled = false, onAbort, onStop, contextMeter, permissionControl, footerControl, commandsEnabled = true, goalCommandEnabled = false, skillWorkspaceId, draft, onDraftChange, editorRef, quote, onRemoveQuote,
-  attachments, onAddFiles, hasAttachments = false, attachmentsPending = false, referenceDraft,
-  referenceSessions, onSelectReference, onPlan, planActive = false, onExitPlan }: MessageInputProps) {
+function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, action = 'send', sending = false, abortDisabled = false, onAbort, onStop, abortNotice, sendError, contextMeter, permissionControl, footerControl, commandsEnabled = true, goalCommandEnabled = false, skillWorkspaceId, draft, onDraftChange, editorRef, quote, onRemoveQuote,
+  attachments, onAddFiles, addError, hasAttachments = false, attachmentsPending = false, referenceDraft, referenceError,
+  referenceSessions, onSelectReference, onPlan, planActive = false, onExitPlan, planError }: MessageInputProps) {
   const { t } = useTranslation()
+  const actionFeedbackId = useId()
   const [editor] = useLexicalComposerContext()
   const [hasSkillPrefix, setHasSkillPrefix] = useState(() => skillPrefix.test(draft?.text ?? ''))
   const [inputText, setInputText] = useState(draft?.text ?? '')
@@ -233,7 +241,7 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
       closeMenu()
     }, { discrete: true, tag: HISTORY_PUSH_TAG })
   }
-  const label = t(primaryStops ? (action === 'aborting' ? 'chat.aborting' : 'chat.abort') : 'chat.send')
+  const label = t(primaryStops ? (action === 'aborting' ? 'chat.aborting' : 'chat.abort') : sending ? 'chat.firstSending' : 'chat.send')
 
   const submit = useCallback((text: string, steer = false) => {
     let clearedRevision: number | undefined
@@ -250,7 +258,7 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
       } else {
         if (isPlanExit(text)) { if (!steer) onExitPlan?.(text); return }
         if (text.trim() === '/goal' || (isControl(text) || isPlanCommand(text) || isGoalCommand(text)) && (action !== 'send' || steer)) return
-        if (sendDisabled || !text.trim() && !hasAttachments || attachmentsPending && !isControl(text)) return
+        if (sendDisabled || sending || !text.trim() && !hasAttachments || attachmentsPending && !isControl(text)) return
         if (text.trim() === '/plan' && onPlan) {
           onPlan(text)
           return
@@ -277,7 +285,7 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
         editor.getRootElement()?.focus({ preventScroll: true })
       },
     })
-  }, [editor, onPlan, onExitPlan, onSend, onSteer, onStop, action, sendDisabled, hasAttachments, attachmentsPending])
+  }, [editor, onPlan, onExitPlan, onSend, onSteer, onStop, action, sendDisabled, sending, hasAttachments, attachmentsPending])
 
   const pickOption = useCallback((option: string) => {
     if (option.startsWith('@')) {
@@ -450,6 +458,7 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
       </div>}
       {attachments}
       {referenceDraft}
+      {referenceError && <InlineFeedback className="composer-reference-feedback" role="alert"><NoticeText notice={referenceError} /></InlineFeedback>}
       {referenceMenu && <div className="command-menu" role="listbox" aria-label={t('chat.sessionReferences')} id="reference-menu">
         {referenceOptions.map(session => renderOption(`@${session.id}`, <span className="session-reference-name">Session · {session.name}</span>))}
         {!referenceOptions.length && <div className="command-menu-label">{t('chat.referenceEmpty')}</div>}
@@ -472,10 +481,10 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
             <span>{t(skillSourceKey[skill.source])}</span>
           </>))}
           {!currentCatalog && <div className="command-menu-label" role="status">{t('chat.skillsLoading')}</div>}
-          {currentCatalog?.error && <div className="command-menu-label" role="status">
+          {currentCatalog?.error && <InlineFeedback className="command-menu-label" role="status">
             <NoticeText notice={currentCatalog.error} /> · {t('chat.skillsRetry')}
-          </div>}
-          {currentCatalog?.view && !currentCatalog.view.complete && <div className="command-menu-label" role="status">{t('chat.skillsIncomplete')}</div>}
+          </InlineFeedback>}
+          {currentCatalog?.view && !currentCatalog.view.complete && <InlineFeedback className="command-menu-label" tone="warning" role="status">{t('chat.skillsIncomplete')}</InlineFeedback>}
           {currentCatalog?.view?.complete && !skillOptions.length && <div className="command-menu-label">{t('chat.skillsEmpty')}</div>}
         </div>}
       </div>}
@@ -500,24 +509,39 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
       />
       <HistoryPlugin />
       <div className="composer-actions">
-        {(onAddFiles || onPlan || permissionControl || planActive) && <div className="composer-tools">
-          {(onAddFiles || onPlan) && <ComposerAddMenu onAddFiles={onAddFiles} onPlan={onPlan && !planActive ? preparePlan : undefined} />}
+        {(onAddFiles || onPlan || addError || planError || permissionControl || planActive) && <div className="composer-tools">
+          {(onAddFiles || onPlan || addError || !planActive && planError) && <ComposerAddMenu onAddFiles={onAddFiles}
+            onPlan={onPlan && !planActive ? preparePlan : undefined} error={addError ?? (planActive ? undefined : planError)} />}
           {permissionControl}
-          {planActive && <Button variant="ghost" size="xs" type="button" className="plan-chip"
-            aria-label={t('plan.exit')} title={t('plan.exit')} disabled={!onExitPlan} onClick={() => onExitPlan?.()}>
-            Plan <XIcon aria-hidden="true" />
-          </Button>}
+          {planActive && <div className="composer-control-feedback">
+            <Button variant="ghost" size="xs" type="button" className="plan-chip"
+              aria-label={t('plan.exit')} title={t('plan.exit')} disabled={!onExitPlan} onClick={() => onExitPlan?.()}>
+              Plan <XIcon aria-hidden="true" />
+            </Button>
+            {planError && <InlineFeedback role="alert"><NoticeText notice={planError} /></InlineFeedback>}
+          </div>}
         </div>}
         <div className="composer-trailing">
           {footerControl}
           {contextMeter}
-          <Button className="send-button" size="icon" type="button" aria-label={label}
-            title={primaryStops && canAbort && activeRunId ? t('chat.abortShortcut') : label}
-            disabled={primaryStops ? !canAbort : !canSubmit}
-            onMouseDown={event => { if (document.activeElement === editor.getRootElement()) event.preventDefault() }}
-            onClick={primaryStops ? () => { firstEscape.current = undefined; onAbort?.() } : () => submit(editor.read($readDraft))}>
-            {primaryStops ? <SquareIcon aria-hidden="true" fill="currentColor" /> : <ArrowUpIcon aria-hidden="true" />}
-          </Button>
+          <div className="composer-control-feedback composer-submit-control">
+            <Button className="send-button" size="icon" type="button" aria-label={label}
+              title={primaryStops && canAbort && activeRunId ? t('chat.abortShortcut') : label}
+              aria-busy={sending || action === 'aborting' || undefined}
+              aria-describedby={abortNotice || sendError ? actionFeedbackId : undefined}
+              disabled={sending || (primaryStops ? !canAbort : !canSubmit)}
+              onMouseDown={event => { if (document.activeElement === editor.getRootElement()) event.preventDefault() }}
+              onClick={primaryStops ? () => { firstEscape.current = undefined; onAbort?.() } : () => submit(editor.read($readDraft))}>
+              {sending ? <LoaderCircleIcon className="motion-safe:animate-spin" aria-hidden="true" />
+                : primaryStops ? <SquareIcon aria-hidden="true" fill="currentColor" /> : <ArrowUpIcon aria-hidden="true" />}
+            </Button>
+            {(abortNotice || sendError) && <div id={actionFeedbackId}>
+              {abortNotice ? <InlineFeedback tone="warning" role="alert">
+                {abortNotice.key === 'chat.abortUnconfirmed' ? <NoticeText notice={abortNotice} />
+                  : t('chat.abortUnconfirmedDetail', { detail: abortNotice.detail ?? noticeSummary(t, abortNotice) })}
+              </InlineFeedback> : sendError && <InlineFeedback role="alert"><NoticeText notice={sendError} /></InlineFeedback>}
+            </div>}
+          </div>
         </div>
       </div>
     </div>

@@ -1,24 +1,25 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ComponentProps } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ModelDiscovery } from '@agent-learning/model'
 import { deleteApiKey, saveApiKey } from '../chat/client'
 import { SettingsButton, SettingsDialog } from './SettingsDialog'
+import { ToastProvider } from './ui/feedback'
 
 vi.mock('../chat/client', () => ({ saveApiKey: vi.fn(), deleteApiKey: vi.fn() }))
 const missing: ModelDiscovery = { models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'missing' } }] }
 const configured: ModelDiscovery = { models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 65_536 }], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'configured' } }], defaultSelection: { provider: 'deepseek', modelId: 'deepseek-flash' } }
-function Harness({ initial = missing }: { initial?: ModelDiscovery }) {
+function Harness({ initial = missing, initialTarget }: { initial?: ModelDiscovery; initialTarget?: ComponentProps<typeof SettingsDialog>['initialTarget'] }) {
   const [discovery, setDiscovery] = useState(initial)
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
-  return <>
+  return <ToastProvider>
     <SettingsButton ref={trigger} onClick={() => setOpen(true)} />
-    <SettingsDialog discovery={discovery} onChange={setDiscovery} open={open} onOpenChange={setOpen} onCloseAutoFocus={event => {
+    <SettingsDialog initialTarget={initialTarget} discovery={discovery} onChange={setDiscovery} open={open} onOpenChange={setOpen} onCloseAutoFocus={event => {
       event.preventDefault()
       trigger.current?.focus()
     }} />
-  </>
+  </ToastProvider>
 }
 async function openEditor(configured = false) {
   fireEvent.click(screen.getByRole('button', { name: '设置' }))
@@ -34,6 +35,13 @@ async function openEditor(configured = false) {
 }
 beforeEach(() => vi.resetAllMocks())
 describe('SettingsDialog', () => {
+  it('从聊天提醒进入时打开对应提供方设置，并聚焦密钥输入', async () => {
+    render(<Harness initialTarget={{ section: 'models', providerId: 'deepseek' }} />)
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    const dialog = within(await screen.findByRole('dialog', { name: '设置' }))
+    expect(dialog.getByRole('combobox', { name: '提供方' })).toHaveTextContent('DeepSeek')
+    await waitFor(() => expect(dialog.getByLabelText('API Key')).toHaveFocus())
+  })
   it('在所选提供方卡片内编辑，取消后仍可查看其他提供方', async () => {
     render(<Harness initial={{ ...configured, providers: [...configured.providers, {
       id: 'moonshotai-cn', name: 'Moonshot AI CN', status: { state: 'configured' },
@@ -82,7 +90,8 @@ describe('SettingsDialog', () => {
     fireEvent.change(input, { target: { value: 'fake-private-key' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(saveApiKey).toHaveBeenCalledExactlyOnceWith('deepseek', 'fake-private-key'))
-    expect(await screen.findByText(/已保存在本机/)).toBeVisible()
+    const card = within(await screen.findByRole('article', { name: 'DeepSeek' }))
+    expect(await card.findByRole('status')).toHaveTextContent('已保存在本机')
     expect(screen.queryByLabelText('API Key')).not.toBeInTheDocument()
     expect(screen.queryByDisplayValue('fake-private-key')).not.toBeInTheDocument()
     expect(window.localStorage.length).toBe(0)

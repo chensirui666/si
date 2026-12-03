@@ -20,6 +20,7 @@ for (const mode of ['node', 'vite'] as const) test(`${mode} 后台任务卡片�
   let vite: Awaited<ReturnType<typeof startVite>> | undefined
   const lateList = gate(), releaseList = gate(), listReturned = gate()
   const stopped = gate(), releaseStop = gate()
+  const releaseCheck = gate()
   const natural = 'while [[ ! -f finish-a ]]; do sleep 0.03; done # NATURAL_A'
   const manual = 'echo "$$" > stop-a.pid; exec sleep 60 # STOP_A'
   const other = 'echo "$$" > keep-b.pid; exec sleep 60 # KEEP_B'
@@ -60,10 +61,18 @@ for (const mode of ['node', 'vite'] as const) test(`${mode} 后台任务卡片�
     }
     const jobsPath = (id: string) => '/api/sessions/' + id + '/jobs'
     let holdA = false
+    let failInitialReads = true
+    let holdCheck = false
     let requested = 0
     await page.route('**/api/sessions/*/jobs', async route => {
       requested++
-      if (!holdA || new URL(route.request().url()).pathname !== jobsPath(a.id)) { await route.continue(); return }
+      if (new URL(route.request().url()).pathname !== jobsPath(a.id)) { await route.continue(); return }
+      if (failInitialReads) {
+        await route.fulfill({ status: 503, json: { error: '暂时无法读取' } })
+        return
+      }
+      if (holdCheck) await releaseCheck.promise
+      if (!holdA) { await route.continue(); return }
       holdA = false
       const response = await route.fetch()
       lateList.resolve()
@@ -76,7 +85,10 @@ for (const mode of ['node', 'vite'] as const) test(`${mode} 后台任务卡片�
     const trigger = page.getByRole('button', { name: '任务', exact: true })
     const panel = page.getByRole('region', { name: '任务', exact: true })
     await trigger.click()
+    await expect(panel.getByRole('alert')).toContainText('暂时无法读取')
+    failInitialReads = false
     await expect(panel.getByRole('listitem')).toHaveCount(2)
+    await expect(panel.getByRole('alert')).toHaveCount(0)
     holdA = true
     await lateList.promise
     await switchTo(b.id)
@@ -110,7 +122,7 @@ for (const mode of ['node', 'vite'] as const) test(`${mode} 后台任务卡片�
 
     let stopAttempts = 0
     await page.route('**/api/sessions/*/jobs/*/stop', async route => {
-      if (++stopAttempts === 1) { await route.abort(); return }
+      if (++stopAttempts === 1) { holdCheck = true; await route.abort(); return }
       const response = await route.fetch()
       expect(response.status()).toBe(200)
       stopped.resolve()
@@ -118,8 +130,11 @@ for (const mode of ['node', 'vite'] as const) test(`${mode} 后台任务卡片�
       await route.fulfill({ response })
     })
     const stopButton = panel.getByRole('button', { name: '停止', exact: true })
-    const retryRead = page.waitForResponse(response => new URL(response.url()).pathname === jobsPath(a.id))
     await stopButton.click()
+    const checkingRow = panel.getByRole('listitem').filter({ hasText: 'STOP_A' })
+    await expect(checkingRow.getByRole('button', { name: '正在核对', exact: true })).toBeDisabled()
+    const retryRead = page.waitForResponse(response => new URL(response.url()).pathname === jobsPath(a.id))
+    releaseCheck.resolve()
     expect((await (await retryRead).json() as BashJobsView).jobs).toHaveLength(1)
     await expect(stopButton).toBeEnabled()
     await stopButton.click()
@@ -148,6 +163,7 @@ for (const mode of ['node', 'vite'] as const) test(`${mode} 后台任务卡片�
   } finally {
     releaseList.resolve()
     releaseStop.resolve()
+    releaseCheck.resolve()
     await stop(vite)
     await Promise.allSettled([stop(backend?.child), provider.close()])
     await rm(temporary, { recursive: true, force: true })

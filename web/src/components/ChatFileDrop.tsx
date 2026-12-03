@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 
 import dropArt from './drop-art/file-drop.svg'
 import unavailableArt from './drop-art/file-drop-unavailable.svg'
+import { InlineFeedback } from './ui/feedback'
 import './chat-file-drop.css'
 
 export function ChatFileDrop({ onAddFiles, onDirectoryDrop }: {
@@ -92,7 +93,8 @@ export function ChatFileDrop({ onAddFiles, onDirectoryDrop }: {
   return dragging && createPortal(<div className="chat-file-drop" role="status">
     <div className="chat-file-drop-content">
       <img src={onAddFiles ? dropArt : unavailableArt} width={115} height={84} alt="" draggable={false} />
-      <span className="chat-file-drop-title">{t(onAddFiles ? 'attachment.drop' : 'attachment.dropUnavailable')}</span>
+      {onAddFiles ? <span className="chat-file-drop-title">{t('attachment.drop')}</span>
+        : <InlineFeedback as="span" className="chat-file-drop-title" tone="warning">{t('attachment.dropUnavailable')}</InlineFeedback>}
       {onAddFiles && <span className="chat-file-drop-detail">{t('attachment.dropDetails')}</span>}
     </div>
   </div>, document.body)

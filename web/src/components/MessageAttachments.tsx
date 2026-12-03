@@ -5,6 +5,7 @@ import type { AttachmentDraft } from '../chat/attachment-drafts'
 import { attachmentPath, type Attachment } from '../chat/client'
 import { NoticeText } from '../i18n/messages'
 import { Button } from './ui/button'
+import { InlineFeedback } from './ui/feedback'
 
 function PreviewLink({ url, name, image }: { url: string; name: string; image: boolean }) {
   return <a className={image ? 'attachment-preview' : 'attachment-file'} href={url} target="_blank" rel="noreferrer" title={name}>
@@ -22,7 +23,7 @@ export function DraftAttachments({ items, remove, retry }: {
       <PreviewLink url={item.preview} image={item.image} name={item.file.name} />
       {item.status === 'uploading' && <span role="status">{t('attachment.uploading')}</span>}
       {item.status === 'failed' && <>
-        <span className="attachment-error" role="alert"><NoticeText notice={item.error} /></span>
+        <InlineFeedback as="span" className="attachment-error" role="alert"><NoticeText notice={item.error} /></InlineFeedback>
         <Button variant="ghost" size="icon-sm" type="button" aria-label={t('attachment.retry', { name: item.file.name })} onClick={() => retry(item.key)}>
           <RotateCcwIcon aria-hidden="true" />
         </Button>

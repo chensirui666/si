@@ -4,6 +4,130 @@ import { expect, test } from './chinese-fixture'
 import { authorize } from './test-utils'
 import { declaredToolNames, expectMcpDiscovery, mcpTestServer, mcpTools, observeMcpModelRequests, openMcpSettings, registerMcpServer, returnToChat, runMcpTask, setupMcpChat, type McpModelRequest } from './mcp-test-utils'
 
+for (const scenario of ['首次找到移除结果', '回读先失败', '服务仍在列表'] as const) test(`MCP 删除回执丢失后通过列表核对：${scenario}`, async ({ page }) => {
+  const backend = await mcpTestServer()
+  try {
+    await authorize(page, backend.authUrl)
+    const settings = await openMcpSettings(page)
+    const name = 'remove-fixture'
+    const row = await registerMcpServer(settings, { name, url: 'https://example.test/mcp', token: 'fixture-token' })
+    const dialog = page.getByRole('dialog', { name: `删除 ${name}？`, exact: true })
+    let unavailable = false
+    let deletions = 0
+    await page.route('**/api/mcp/servers', route => unavailable && route.request().method() === 'GET' ? route.abort('failed') : route.continue())
+    await page.route('**/api/mcp/servers/*', async route => {
+      if (route.request().method() !== 'DELETE') return route.continue()
+      deletions++
+      if (scenario === '服务仍在列表') return deletions === 1 ? route.abort('failed') : route.continue()
+      unavailable = scenario === '回读先失败'
+      const result = await route.fetch()
+      expect(result.ok()).toBe(true)
+      await route.abort('failed')
+    })
+    await row.getByRole('button', { name: '更多操作', exact: true }).click()
+    await page.getByRole('menuitem', { name: '删除', exact: true }).click()
+    const remove = dialog.getByRole('button', { name: '删除', exact: true })
+    await remove.click()
+    if (scenario === '服务仍在列表') {
+      await expect(dialog.getByRole('alert')).toContainText('网络请求失败')
+      expect(deletions).toBe(1)
+      await remove.click()
+      await expect(dialog).toHaveCount(0)
+      await expect(row).toHaveCount(0)
+      expect(deletions).toBe(2)
+      return
+    }
+    if (scenario === '回读先失败') {
+      await expect(dialog.getByRole('status')).toContainText('暂时无法确认服务是否已移除。')
+      await expect(remove).toBeDisabled()
+      unavailable = false
+      await dialog.getByRole('button', { name: '重新核对', exact: true }).click()
+    }
+    await expect(dialog.getByRole('status')).toContainText('已确认服务登记移除，本机凭据是否清理仍未确认。')
+    await expect(remove).toHaveCount(0)
+    await dialog.getByRole('button', { name: '完成', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(row).toHaveCount(0)
+    await expect(page.getByRole('navigation', { name: '已安装', exact: true }).getByRole('button', { name, exact: true })).toHaveCount(0)
+    await expect(settings.getByRole('button', { name: '添加自定义 MCP 服务器', exact: true })).toBeFocused()
+    expect(deletions).toBe(1)
+  } finally { await backend.close() }
+})
+
+test('MCP 删除核对以先到的新版列表为准，迟到的旧列表不会恢复删除按钮', async ({ page }) => {
+  const backend = await mcpTestServer()
+  let releaseOldRead = () => {}
+  const holdOldRead = new Promise<void>(resolve => { releaseOldRead = resolve })
+  try {
+    await authorize(page, backend.authUrl)
+    const settings = await openMcpSettings(page)
+    const name = 'mcp-delete-order'
+    const row = await registerMcpServer(settings, { name, url: 'https://example.test/mcp', token: 'fixture-token' })
+    await expect(settings.getByText('服务已保存到本机')).toBeVisible()
+    const listRow = page.locator(`article[aria-label="${name}"]`)
+    const dialog = page.getByRole('dialog', { name: `删除 ${name}？`, exact: true })
+    let deletionUrl: string | undefined
+    let holding = false
+    let oldListHasTarget = false
+    await page.route('**/api/mcp/servers/*', route => {
+      if (route.request().method() !== 'DELETE') return route.continue()
+      deletionUrl = route.request().url()
+      return route.abort('failed')
+    })
+    await page.route('**/api/mcp/servers', async route => {
+      if (route.request().method() !== 'GET' || !deletionUrl || holding) return route.continue()
+      holding = true
+      const oldList = await route.fetch()
+      const { servers } = await oldList.json()
+      oldListHasTarget = servers.some((server: { name: string }) => server.name === name)
+      await holdOldRead
+      await route.fulfill({ response: oldList })
+    })
+
+    await row.getByRole('button', { name: '更多操作', exact: true }).click()
+    await page.getByRole('menuitem', { name: '删除', exact: true }).click()
+    const remove = dialog.getByRole('button', { name: '删除', exact: true })
+    await remove.click()
+    await expect.poll(() => oldListHasTarget).toBe(true)
+    await expect(dialog.getByRole('status')).toContainText('正在核对')
+    // Finish the delayed server mutation while the first list response is held.
+    const receipt = await page.request.delete(deletionUrl!, { headers: { origin: new URL(deletionUrl!).origin } })
+    expect(await receipt.json()).toMatchObject({ removed: true })
+    await expect(listRow).toHaveCount(0)
+    releaseOldRead()
+
+    await expect(dialog.getByRole('status')).toContainText('已确认服务登记移除')
+    await expect(remove).toHaveCount(0)
+    await expect(dialog.getByRole('alert')).toHaveCount(0)
+  } finally {
+    releaseOldRead()
+    await backend.close()
+  }
+})
+
+test('MCP 收到成功删除回执后，列表回读失败也会移除对应服务行', async ({ page }) => {
+  const backend = await mcpTestServer()
+  try {
+    await authorize(page, backend.authUrl)
+    const settings = await openMcpSettings(page)
+    const name = 'mcp-delete-acknowledged'
+    const row = await registerMcpServer(settings, { name, url: 'https://example.test/mcp', token: 'fixture-token' })
+    await expect(settings.getByText('服务已保存到本机')).toBeVisible()
+    await page.route('**/api/mcp/servers', route => route.request().method() === 'GET' ? route.abort('failed') : route.continue())
+    await row.getByRole('button', { name: '更多操作', exact: true }).click()
+    await page.getByRole('menuitem', { name: '删除', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: `删除 ${name}？`, exact: true })
+    const receipt = page.waitForResponse(response => response.request().method() === 'DELETE'
+      && new URL(response.url()).pathname.startsWith('/api/mcp/servers/'))
+    await dialog.getByRole('button', { name: '删除', exact: true }).click()
+    expect(await (await receipt).json()).toMatchObject({ removed: true })
+    await expect(dialog).toHaveCount(0)
+    await expect(row).toHaveCount(0)
+    await expect(page.getByRole('navigation', { name: '已安装', exact: true }).getByRole('button', { name, exact: true })).toHaveCount(0)
+    await expect(settings.getByRole('button', { name: '添加自定义 MCP 服务器', exact: true })).toBeFocused()
+  } finally { await backend.close() }
+})
+
 test('MCP 网页按需披露、目录刷新和掉线恢复，依照调用编号回填结果', async ({ page, context }) => {
   const methods: string[] = []
   const toolArguments: unknown[] = []

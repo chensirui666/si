@@ -1,21 +1,25 @@
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
-import { useId, useRef, useState } from 'react'
+import { useId, useRef, useState, type Ref } from 'react'
 import { ChevronDownIcon } from 'lucide-react'
 import type { ModelDiscovery, ModelInfo, ModelSelection } from '@agent-learning/model'
+import { NoticeText, type Notice } from '../i18n/messages'
 import { Button } from './ui/button'
+import { InlineFeedback } from './ui/feedback'
 import { Input } from './ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select'
 
 export const effortLabel = (t: TFunction, effort: string) => t(`model.effort.${effort}`, { defaultValue: effort })
 
-export function ModelPicker({ discovery, selection, model, disabled, placeholder, onSelect }: {
+export function ModelPicker({ discovery, selection, model, disabled, placeholder, onSelect, error, triggerRef }: {
   discovery: ModelDiscovery | null
   selection?: ModelSelection
   model?: ModelInfo
   disabled: boolean
   placeholder: string
   onSelect(selection: ModelSelection): void
+  error?: Notice
+  triggerRef?: Ref<HTMLButtonElement>
 }) {
   const { t } = useTranslation()
   const id = useId()
@@ -30,8 +34,10 @@ export function ModelPicker({ discovery, selection, model, disabled, placeholder
     return models.length ? [{ provider, models }] : []
   })
 
-  return <div className="composer-model-controls">
-    <Button type="button" variant="ghost" role="combobox" aria-label={t('model.label')} aria-haspopup="dialog"
+  return <div className="composer-control-feedback">
+    <div className="composer-model-controls">
+    <Button ref={triggerRef} type="button" variant="ghost" role="combobox" aria-label={t('model.label')} aria-haspopup="dialog"
+      aria-describedby={error ? `${id}-error` : undefined}
       aria-controls={id} aria-expanded={open}
       className="composer-model" popoverTarget={id} disabled={disabled} onClick={() => setQuery('')}>
       <span>{model?.name ?? placeholder}</span><ChevronDownIcon aria-hidden="true" />
@@ -68,5 +74,7 @@ export function ModelPicker({ discovery, selection, model, disabled, placeholder
       <SelectContent align="end">{model.reasoningEfforts.map(effort =>
         <SelectItem key={effort} value={effort}>{effortLabel(t, effort)}</SelectItem>)}</SelectContent>
     </Select>}
+    </div>
+    {error && <div id={`${id}-error`}><InlineFeedback role="status"><NoticeText notice={error} /></InlineFeedback></div>}
   </div>
 }

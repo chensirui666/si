@@ -2,10 +2,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WebServer } from '@agent-learning/server'
-import type { SessionList, StartSessionAccepted, StartSessionRequest, WorkspacePick } from '@agent-learning/server/protocol'
+import type { SessionList, StartSessionAccepted, StartSessionRequest, SubmitMessageRequest, WorkspacePick } from '@agent-learning/server/protocol'
 import { expect, test } from './chinese-fixture'
 import { startModelServer } from './model-server'
-import { addWorkspace, authorize, expectBrowserStorage, observe, openSession, ready, saveKey, startBackend, stop } from './test-utils'
+import { addWorkspace, authorize, expectBrowserStorage, observe, openSession, ready, saveKey, seedSession, startBackend, stop } from './test-utils'
 
 test('未发送的新会话共用一份草稿，首次发送使用最后选中的工作区', async ({ page }) => {
   const temporary = await mkdtemp(join(tmpdir(), 'agent-feature8-first-send-'))
@@ -165,6 +165,51 @@ test('首次发送的回执丢失后，刷新可找回已经开始的同一段�
     await expectBrowserStorage(page, sessionId, workspaceId)
     expect(accepted).toHaveLength(1)
     expect(provider.exchanges).toHaveLength(1)
+  } finally {
+    await Promise.allSettled([stop(backend?.child), provider.close()])
+    await rm(temporary, { recursive: true, force: true })
+  }
+})
+
+test('普通消息未到服务端时刷新保留原文，重试沿用原提交编号', async ({ page }) => {
+  const temporary = await mkdtemp(join(tmpdir(), 'agent-message-recovery-'))
+  const provider = await startModelServer()
+  let backend: Awaited<ReturnType<typeof startBackend>> | undefined
+  try {
+    backend = await startBackend(join(temporary, 'browser-auth.json'), 0, provider.baseURL)
+    const observed = observe(page)
+    await authorize(page, backend.result.authUrl)
+    await seedSession(page, observed, await addWorkspace(page))
+    await saveKey(page, 'controlled-stage3-key')
+    const requests: SubmitMessageRequest[] = []
+    await page.route('**/api/messages', route => {
+      requests.push(route.request().postDataJSON())
+      return requests.length === 1 ? route.abort() : route.continue()
+    })
+    const original = '还未到达服务端的普通消息'
+    const editor = page.getByRole('textbox', { name: '消息', exact: true })
+    const messages = page.getByRole('region', { name: '消息列表' })
+    const originalRow = messages.getByRole('listitem').filter({ hasText: original })
+    const retry = originalRow.getByRole('button', { name: '重试发送' })
+    await editor.fill(original)
+    await page.getByRole('button', { name: '发送', exact: true }).click()
+    await expect(retry).toBeEnabled()
+    expect(provider.exchanges).toHaveLength(0)
+    await editor.fill('刷新前写的新草稿')
+
+    await page.reload()
+    await expect(retry).toBeEnabled()
+    await expect(editor).toHaveText('刷新前写的新草稿')
+    expect(requests).toHaveLength(1)
+    await retry.click()
+    await expect.poll(() => provider.exchanges.length).toBe(1)
+    expect(requests).toEqual([requests[0], requests[0]])
+    provider.exchanges[0].delta({ content: '原消息只处理一次' })
+    provider.exchanges[0].finish()
+    await expect(messages.getByText('原消息只处理一次', { exact: true })).toBeVisible()
+    await expect(retry).toHaveCount(0)
+    await expect(originalRow).toHaveCount(1)
+    await expect(editor).toHaveText('刷新前写的新草稿')
   } finally {
     await Promise.allSettled([stop(backend?.child), provider.close()])
     await rm(temporary, { recursive: true, force: true })

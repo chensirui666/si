@@ -4,6 +4,7 @@ import { ListIcon, SquareIcon } from 'lucide-react'
 import type { BashJobsView, ConversationSnapshot } from '@agent-learning/server/protocol'
 import { getBashJobs, stopBashJob, stopSubagent } from '../chat/client'
 import { Button } from './ui/button'
+import { InlineFeedback } from './ui/feedback'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
 import { errorNotice, NoticeText, type Notice } from '../i18n/messages'
 
@@ -80,7 +81,7 @@ function SubagentRow({ sessionId, child, stopDisabled, onSync }: {
         <TooltipContent className="background-task-tooltip" sideOffset={4}>{t('background.stop')}</TooltipContent>
       </Tooltip> : <span className="background-task-status">{t(`background.${child.status}`)}</span>}
     </div>
-    {unconfirmed && child.status === 'running' && <p className="background-task-error" role="alert">{t('background.stopUnconfirmed')}</p>}
+    {unconfirmed && child.status === 'running' && <InlineFeedback tone="warning" className="background-task-error" role="alert">{t('background.stopUnconfirmed')}</InlineFeedback>}
   </li>
 }
 
@@ -135,7 +136,7 @@ function BackgroundTaskList({ sessionId, panelId, subagents = [], stopDisabled, 
 
   const visible = [...jobs, ...stops.map(({ job }) => job).filter(job => !jobs.some(row => row.jobId === job.jobId))]
   return <section id={panelId} className="background-task-panel" aria-label={t('background.title')}>
-    {readError && <p className="background-task-error" role="alert"><NoticeText notice={readError} /></p>}
+    {readError && <InlineFeedback tone="error" className="background-task-error" role="alert"><NoticeText notice={readError} /></InlineFeedback>}
     {subagents.length > 0 && <>
       <h2 className="background-task-heading">{t('background.subagents')}</h2>
       <TooltipProvider delayDuration={200}>
@@ -154,7 +155,7 @@ function BackgroundTaskList({ sessionId, panelId, subagents = [], stopDisabled, 
             <code>{job.command}</code>
             {!attempt && <span className="background-task-status">{t('background.running')}</span>}
             <Button type="button" variant="outline" size="xs" disabled={!!attempt} onClick={() => { void stop(job) }}>
-              {t(attempt ? attempt.checking ? 'background.checking' : 'background.stopping' : 'background.stop')}
+              <span aria-live="polite">{t(attempt ? attempt.checking ? 'background.checking' : 'background.stopping' : 'background.stop')}</span>
             </Button>
           </li>
         })}

@@ -9,6 +9,7 @@ import type { CopyKey } from '../i18n/en'
 import { errorNotice, NoticeText, type Notice } from '../i18n/messages'
 import { Button } from './ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
+import { InlineFeedback, useToast } from './ui/feedback'
 import { MemorySettings } from './MemorySettings'
 import { PermissionPicker } from './PermissionPicker'
 import { Input } from './ui/input'
@@ -17,13 +18,17 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 type ProviderFormState = {
   apiKey: string
   status: 'idle' | 'saving'
-  errorMessage?: Notice
 }
+
+type WebField = 'searchProvider' | 'fetchProvider'
+type FeedbackTarget = `key:${string}` | WebField
+type SettingFeedback = { target: FeedbackTarget; error: Notice } | { target: FeedbackTarget; success: CopyKey }
 
 type Props = {
   open: boolean
   onOpenChange: (open: boolean) => void
   onCloseAutoFocus: (event: Event) => void
+  initialTarget?: { section: 'models'; providerId?: string }
   discovery: ModelDiscovery | null
   onChange: (discovery: ModelDiscovery) => void
   showQuestionWait?: boolean
@@ -58,15 +63,17 @@ export function SettingsButton(props: ComponentProps<typeof Button>) {
   </Button>
 }
 
-export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery, onChange, permissionSettings, showQuestionWait, webSettings, webSettingsError, onWebSettingsChange }: Props) {
+export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, initialTarget, discovery, onChange, permissionSettings, showQuestionWait, webSettings, webSettingsError, onWebSettingsChange }: Props) {
   const { t } = useTranslation()
+  const toast = useToast()
   const { language, status: languageStatus, detail: languageDetail } = useLanguage()
   const languageBusy = languageStatus === 'loading' || languageStatus === 'saving'
   const [languageMenuOpen, setLanguageMenuOpen] = useState(false)
   const [section, setSection] = useState<Section>('general')
+  const [previousOpen, setPreviousOpen] = useState(false)
   const [editor, setEditor] = useState<Editor | null>(null)
   const [form, setForm] = useState<ProviderFormState>({ apiKey: '', status: 'idle' })
-  const [notice, setNotice] = useState<CopyKey>()
+  const [feedback, setFeedback] = useState<SettingFeedback>()
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<Notice>()
@@ -79,16 +86,32 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
   const configured = discovery?.providers.filter(provider => provider.status.state === 'configured') ?? []
   const addable = discovery?.providers.filter(provider => provider.status.state !== 'configured') ?? []
   const modelProvider = discovery?.providers.find(provider => provider.id === editor?.providerId)
-  const providerError = discovery?.providers.find(provider => provider.status.state === 'error')?.status
   const webProvider = webSettings?.providers.find(provider => provider.id === editor?.providerId)
   const busy = form.status !== 'idle'
+  const keyUpdateFailed = (id: string) => feedback?.target === `key:${id}` && 'error' in feedback
+  const setupIssues = new Map<string, string[]>()
+  for (const provider of addable) {
+    if (provider.status.state !== 'error' || keyUpdateFailed(provider.id)) continue
+    const names = setupIssues.get(provider.status.message) ?? []
+    names.push(provider.name)
+    setupIssues.set(provider.status.message, names)
+  }
+
+  if (open !== previousOpen) {
+    setPreviousOpen(open)
+    if (open && initialTarget) {
+      const target = discovery?.providers.find(provider => provider.id === initialTarget.providerId)
+      setSection(initialTarget.section)
+      setEditor(target ? { kind: target.status.state === 'configured' ? 'edit' : 'add', providerId: target.id } : null)
+    }
+  }
 
   function changeEditor(next: Editor | null) {
     generation.current++
     pending.current = false
     setEditor(next)
     setForm({ apiKey: '', status: 'idle' })
-    setNotice(undefined)
+    setFeedback(undefined)
   }
 
   function navigate(next: Section) {
@@ -103,28 +126,31 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
     navigate('general')
   }
 
-  async function runUpdate(update: () => Promise<void>, message: CopyKey, done?: () => void) {
+  async function runUpdate(target: FeedbackTarget, update: () => Promise<void>, message: CopyKey, done?: () => void) {
     if (pending.current) return
     pending.current = true
     const current = generation.current
-    setForm(previous => ({ ...previous, status: 'saving', errorMessage: undefined }))
-    setNotice(undefined)
+    setForm(previous => ({ ...previous, status: 'saving' }))
+    setFeedback(undefined)
     try {
       await update()
       if (current !== generation.current) return
       setForm(previous => ({ ...previous, status: 'idle' }))
       done?.()
-      setNotice(message)
+      setFeedback({ target, success: message })
     } catch (error) {
       if (current !== generation.current) return
-      setForm(previous => ({ ...previous, status: 'idle', errorMessage: errorNotice('settings.updateFailed', error) }))
+      setForm(previous => ({ ...previous, status: 'idle' }))
+      setFeedback({ target, error: errorNotice('settings.updateFailed', error) })
     } finally {
       if (current === generation.current) pending.current = false
     }
   }
 
   function updateKey() {
-    void runUpdate(async () => {
+    const provider = section === 'web' ? webProvider : modelProvider
+    if (!provider) return
+    void runUpdate(`key:${provider.id}`, async () => {
       if (section === 'web' && webProvider) {
         const settings = await saveWebApiKey(webProvider.id, form.apiKey)
         onWebSettingsChange?.(settings)
@@ -135,7 +161,8 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
       setForm({ apiKey: '', status: 'idle' })
       if (section === 'web') return
       if (document.activeElement === document.body || formRef.current?.contains(document.activeElement)) {
-        const target = editor?.kind === 'add' && addable.length === 1 ? modelTab.current : editorButton.current
+        const trigger = editorButton.current
+        const target = editor?.kind === 'add' && addable.length === 1 || !trigger?.isConnected ? modelTab.current : trigger
         target?.focus()
       }
       setEditor(null)
@@ -147,13 +174,22 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
     const { id } = deleteTarget.provider
     setDeleting(true)
     setDeleteError(undefined)
-    setNotice(undefined)
+    setFeedback(undefined)
     try {
-      if (section === 'web') onWebSettingsChange?.(await deleteWebApiKey(id))
-      else onChange(await deleteApiKey(id))
+      let rowPresent: boolean
+      if (section === 'web') {
+        const next = await deleteWebApiKey(id)
+        onWebSettingsChange?.(next)
+        rowPresent = next.providers.some(provider => provider.id === id)
+      } else {
+        const next = await deleteApiKey(id)
+        onChange(next)
+        rowPresent = next.providers.some(provider => provider.id === id && provider.status.state === 'configured')
+      }
       if (editor?.providerId === id) changeEditor(null)
       setDeleteTarget(null)
-      setNotice('settings.deleted')
+      if (rowPresent) setFeedback({ target: `key:${id}`, success: 'settings.deleted' })
+      else toast(t('settings.deleted'), { tone: 'success' })
     } catch (error) {
       setDeleteError(errorNotice('settings.updateFailed', error))
     } finally {
@@ -161,10 +197,10 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
     }
   }
 
-  function updateSelection(field: 'searchProvider' | 'fetchProvider', value: string) {
+  function updateSelection(field: WebField, value: string) {
     if (!webSettings) return
     const { searchProvider, fetchProvider } = webSettings
-    void runUpdate(async () => {
+    void runUpdate(field, async () => {
       const settings = await saveWebSettings({ searchProvider, fetchProvider, [field]: value })
       onWebSettingsChange?.(settings)
     }, 'settings.savedWeb')
@@ -175,15 +211,28 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
     if (form.apiKey.trim()) updateKey()
   }
 
-  function keyForm(hasKey: boolean) {
+  function feedbackFor(target: FeedbackTarget, kind: 'error' | 'success') {
+    if (feedback?.target !== target) return null
+    if (kind === 'error' && 'error' in feedback) return <InlineFeedback role="alert"><NoticeText notice={feedback.error} /></InlineFeedback>
+    if (kind === 'success' && 'success' in feedback) return <InlineFeedback tone="success" role="status">{t(feedback.success)}</InlineFeedback>
+    return null
+  }
+
+  function keyForm(provider: Provider) {
+    const hasKey = provider.status.state === 'configured'
+    const target = `key:${provider.id}` as const
     return <form className="provider-form" ref={formRef} onSubmit={save}>
       <label htmlFor="provider-key">API Key</label>
-      <div className="provider-key-field"><Input id="provider-key" type="password" value={form.apiKey} autoComplete="off" spellCheck={false} disabled={busy} placeholder={t(hasKey ? 'settings.replaceKey' : 'settings.enterKey')} onChange={event => setForm(previous => ({ ...previous, apiKey: event.target.value, errorMessage: undefined }))} /></div>
+      <div className="provider-key-field"><Input id="provider-key" type="password" value={form.apiKey} autoComplete="off" spellCheck={false} disabled={busy} placeholder={t(hasKey ? 'settings.replaceKey' : 'settings.enterKey')} onChange={event => {
+        setForm(previous => ({ ...previous, apiKey: event.target.value }))
+        if (feedback?.target === target) setFeedback(undefined)
+      }} /></div>
       <p className="settings-help">{t('settings.keyHelp')}</p>
-      {section === 'models' && form.errorMessage && <p className="configuration-error" role="alert"><NoticeText notice={form.errorMessage} /></p>}
+      {feedbackFor(target, 'error')}
       <div className="provider-actions">
         <Button type="button" variant="outline" disabled={busy} onClick={() => {
-          editorButton.current?.focus()
+          const trigger = editorButton.current?.isConnected ? editorButton.current : modelTab.current
+          trigger?.focus()
           changeEditor(null)
         }}>{t('common.cancel')}</Button>
         <Button type="submit" disabled={busy || !form.apiKey.trim()}>{t(form.status === 'saving' ? 'common.saving' : 'common.save')}</Button>
@@ -214,13 +263,23 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
           }}>{t('common.delete')}</Button>}
         </div>
       </div>
-      {provider.status.state === 'error' && <p className="configuration-error" role="alert">{provider.status.message}</p>}
-      {expanded && keyForm(provider.status.state === 'configured')}
+      {!keyUpdateFailed(provider.id) && provider.status.state === 'error' && <InlineFeedback role="alert">
+        <NoticeText notice={{ key: 'settings.error', detail: provider.status.message }} />
+      </InlineFeedback>}
+      {feedbackFor(`key:${provider.id}`, 'success')}
+      {expanded && keyForm(provider)}
     </article>
   }
 
   return <Dialog open={open} onOpenChange={changeOpen}>
-    <DialogContent className="settings-dialog" onCloseAutoFocus={onCloseAutoFocus} onEscapeKeyDown={event => {
+    <DialogContent className="settings-dialog" onCloseAutoFocus={onCloseAutoFocus} onOpenAutoFocus={event => {
+      if (!initialTarget) return
+      const target = formRef.current?.querySelector('input') ?? modelTab.current
+      if (target) {
+        event.preventDefault()
+        target.focus()
+      }
+    }} onEscapeKeyDown={event => {
       if (!deleteTarget) return
       event.preventDefault()
       if (!deleting) setDeleteTarget(null)
@@ -249,14 +308,14 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
                 <SelectItem value="zh-CN" lang="zh-CN">简体中文</SelectItem>
               </SelectContent>
             </Select>
+            {languageStatus === 'saving' && <InlineFeedback className="col-span-full" tone="info" role="status">{t('settings.language.saving')}</InlineFeedback>}
+            {(languageStatus === 'readFailed' || languageStatus === 'saveFailed' || languageStatus === 'unconfirmed') && <div className="col-span-full">
+              <InlineFeedback role="alert"><NoticeText notice={{ key: `settings.language.${languageStatus}`, detail: languageDetail }} /></InlineFeedback>
+              {languageStatus === 'readFailed' && <Button variant="ghost" onClick={() => { void loadLanguage() }}>{t('common.retry')}</Button>}
+            </div>}
           </div>
-          {languageStatus === 'saving' && <p className="settings-help" role="status">{t('settings.language.saving')}</p>}
-          {(languageStatus === 'readFailed' || languageStatus === 'saveFailed' || languageStatus === 'unconfirmed') && <>
-            <p className="configuration-error" role="alert"><NoticeText notice={{ key: `settings.language.${languageStatus}`, detail: languageDetail }} /></p>
-            {languageStatus === 'readFailed' && <Button variant="ghost" onClick={() => { void loadLanguage() }}>{t('common.retry')}</Button>}
-          </>}
           {showQuestionWait && <QuestionWaitSetting />}
-          {permissionSettings && <>
+          {permissionSettings &&
             <div className="settings-option-row">
               <div>
                 <label htmlFor="settings-permission">{t('permission.label')}</label>
@@ -264,16 +323,16 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
               </div>
               <PermissionPicker id="settings-permission" mode={permissionSettings.mode}
                 disabled={permissionSettings.busy || !!permissionSettings.readError} onSelect={permissionSettings.onSelect} />
+              {permissionSettings.busy && <InlineFeedback className="col-span-full" tone="info" role="status">{t('permission.saving')}</InlineFeedback>}
+              {!permissionSettings.readError && permissionSettings.saveError && <InlineFeedback className="col-span-full" role="alert"><NoticeText notice={permissionSettings.saveError} /></InlineFeedback>}
+              {permissionSettings.readError && <div className="col-span-full">
+                <InlineFeedback role="alert"><NoticeText notice={permissionSettings.readError} /></InlineFeedback>
+                <Button variant="ghost" onClick={permissionSettings.onRetry}>{t('common.retry')}</Button>
+              </div>}
             </div>
-            {permissionSettings.busy && <p className="settings-help" role="status">{t('permission.saving')}</p>}
-            {permissionSettings.saveError && <p className="configuration-error" role="alert"><NoticeText notice={permissionSettings.saveError} /></p>}
-            {permissionSettings.readError && <>
-              <p className="configuration-error" role="alert"><NoticeText notice={permissionSettings.readError} /></p>
-              <Button variant="ghost" onClick={permissionSettings.onRetry}>{t('common.retry')}</Button>
-            </>}
-          </>}
-        </> : section === 'personalization' ? <MemorySettings />  : section === 'web' ? <>
-          {webSettingsError && <p className="configuration-error" role="alert"><NoticeText notice={webSettingsError} /></p>}
+          }
+        </> : section === 'personalization' ? <MemorySettings /> : section === 'web' ? <>
+          {webSettingsError && <InlineFeedback role="alert"><NoticeText notice={webSettingsError} /></InlineFeedback>}
           {!webSettings && !webSettingsError && <p className="settings-help">{t('settings.webLoading')}</p>}
           {webSettings && <>
             <section className="web-settings-group" aria-labelledby="web-tools-heading">
@@ -290,6 +349,7 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
                       {webSettings.providers.filter(provider => provider.capabilities.includes(capability)).map(provider => <SelectItem key={provider.id} value={provider.id}>{provider.name}</SelectItem>)}
                     </SelectContent>
                   </Select>
+                  {feedback?.target === field && <div className="col-span-full">{feedbackFor(field, 'error')}{feedbackFor(field, 'success')}</div>}
                 </div>)}
               </div>
             </section>
@@ -298,11 +358,12 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
               <p className="settings-help">{t('settings.webProviderHelp')}</p>
               <div className="provider-list">{webSettings.providers.map(providerCard)}</div>
             </section>
-            {form.errorMessage && <p className="configuration-error" role="alert"><NoticeText notice={form.errorMessage} /></p>}
           </>}
         </> : <>
           <p className="settings-help">{t('settings.modelHelp')}</p>
-          {providerError?.state === 'error' && <p className="configuration-error" role="alert"><NoticeText notice={{ key: 'settings.error', detail: providerError.message }} /></p>}
+          {[...setupIssues].map(([detail, names]) => <InlineFeedback key={detail} role="alert">
+            {names.join(', ')} · <NoticeText notice={{ key: 'settings.error', detail }} />
+          </InlineFeedback>)}
           <div className="provider-list">{configured.map(providerCard)}</div>
           <Button className="provider-add" variant="outline" aria-expanded={editor?.kind === 'add'} disabled={!addable.length && editor?.kind !== 'add'} onClick={event => {
             editorButton.current = event.currentTarget
@@ -318,10 +379,9 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
                 </SelectContent>
               </Select>
             </div>
-            {modelProvider && keyForm(modelProvider.status.state === 'configured')}
+            {modelProvider && keyForm(modelProvider)}
           </div>}
         </>}
-        <div role="status" aria-live="polite">{notice && <p className="configuration-success">{t(notice)}</p>}</div>
       </section>
       {deleteTarget && <Dialog open onOpenChange={next => {
         if (!next && !deleting) setDeleteTarget(null)
@@ -330,12 +390,13 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
           onCloseAutoFocus={event => {
             event.preventDefault()
             const { trigger, fallback } = deleteTarget
-            const focusTarget = trigger.isConnected ? trigger : fallback
+            const focusTarget = trigger.isConnected ? trigger : fallback?.isConnected ? fallback
+              : section === 'web' ? webTab.current : modelTab.current
             focusTarget?.focus()
           }}>
           <DialogTitle>{t('settings.deleteTitle', { name: deleteTarget.provider.name })}</DialogTitle>
           <DialogDescription>{t(section === 'web' ? 'settings.deleteWebDescription' : 'settings.deleteModelDescription', { name: deleteTarget.provider.name })}</DialogDescription>
-          {deleteError && <p className="configuration-error" role="alert"><NoticeText notice={deleteError} /></p>}
+          {deleteError && <InlineFeedback role="alert" className="mt-3"><NoticeText notice={deleteError} /></InlineFeedback>}
           <div className="provider-actions">
             <Button variant="outline" disabled={deleting} onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
             <Button variant="outline" className="delete-provider" disabled={deleting} onClick={() => void confirmDelete()}>{t(deleting ? 'common.deleting' : 'common.delete')}</Button>
@@ -375,8 +436,7 @@ function QuestionWaitSetting() {
     }
   }
 
-  return <>
-    <div className="settings-option-row">
+  return <div className="settings-option-row">
       <label htmlFor="settings-question-wait">{t('question.setting')}</label>
       <Select value={timeout === undefined ? '' : String(timeout)} disabled={busy || timeout === undefined}
         onValueChange={value => { if (value === '120' || value === '-1') void select(value === '120' ? 120 : -1) }}>
@@ -386,8 +446,13 @@ function QuestionWaitSetting() {
           <SelectItem value="-1">{t('question.settingForever')}</SelectItem>
         </SelectContent>
       </Select>
-    </div>
-    {error && <p className="configuration-error" role="alert"><NoticeText notice={error} /> {timeout === undefined &&
-      <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setError(undefined); setBusy(true); retry(value => value + 1) }}>{t('common.retry')}</Button>}</p>}
-  </>
+    {error && <div className="col-span-full">
+      <InlineFeedback role="alert"><NoticeText notice={error} /></InlineFeedback>
+      {timeout === undefined && <Button variant="ghost" size="sm" disabled={busy} onClick={() => {
+        setError(undefined)
+        setBusy(true)
+        retry(value => value + 1)
+      }}>{t('common.retry')}</Button>}
+    </div>}
+  </div>
 }

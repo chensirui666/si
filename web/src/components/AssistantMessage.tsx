@@ -8,6 +8,8 @@ import { CopyMarkdownButton } from './markdown/CopyMarkdownButton'
 import { ModelRequestDetail } from './ModelRequestDetail'
 import { QuestionRecord } from './QuestionRecord'
 import { RunStatus } from './RunStatus'
+import { SaveFailureNotice } from './SaveFailureNotice'
+import { InlineFeedback } from './ui/feedback'
 
 export type AssistantEntry = { id: string; message: Message }
 export type ToolResults = ReadonlyMap<string, ReadonlyMap<number, ConversationMessage>>
@@ -53,7 +55,7 @@ function ToolBlock({ block, argumentsText, running, executing, result, completed
   failure?: string
   unknown?: boolean
   nested?: NestedToolCallRecord
-  unsaved?: SaveFailure['reason']
+  unsaved?: SaveFailure
 }) {
   const { t } = useTranslation()
   const targetKey = Object.hasOwn(toolTargets, block.name) ? toolTargets[block.name] : undefined
@@ -63,7 +65,7 @@ function ToolBlock({ block, argumentsText, running, executing, result, completed
   const firstUrl = Array.isArray(target) ? target.find(value => typeof value === 'string') : undefined
   const label = typeof target === 'string' ? target : firstUrl
   if (unsaved) return <div className="tool-block tool-block-locked">
-    <span>{t(unsaved === 'unconfirmed' ? 'tool.saveUnconfirmed' : 'tool.unsaved')}</span>
+    <SaveFailureNotice failure={unsaved} atTool />
     <span className="tool-status" data-state="error" data-result="failure">{t('tool.status.error')}</span>
   </div>
   const outcome = result?.message.role === 'toolResult' ? result.message : undefined
@@ -75,18 +77,21 @@ function ToolBlock({ block, argumentsText, running, executing, result, completed
     : state === 'unknown' ? t('tool.noSavedResult')
     : state === 'stopped' ? t('tool.cancelled')
     : failure ?? t('tool.noResult')
+  const tone = state === 'error' ? 'error' : state === 'denied' || state === 'stopped' || state === 'unknown' ? 'warning' : undefined
   return <details className="tool-block">
     <summary>
       <span className="process-preview">{action}{label && ` · ${label}`}</span>
-      <span className="tool-status" data-state={state} data-result={state === 'ok' ? 'success' : state === 'error' ? 'failure' : undefined}>{t(`tool.status.${state}`)}</span>
+      <span className="tool-status" data-state={state} data-result={state === 'ok' ? 'success' : state === 'error' ? 'failure' : undefined}>
+        {tone ? <InlineFeedback as="span" tone={tone}>{t(`tool.status.${state}`)}</InlineFeedback> : t(`tool.status.${state}`)}
+      </span>
     </summary>
     <div className="tool-details">
       <div className="tool-detail-label">{t('tool.args')}</div>
       <pre>{argumentsText ?? (block.name === 'codemode' && typeof block.arguments.code === 'string'
         ? [typeof block.arguments.timeoutMs === 'number' ? `timeoutMs: ${block.arguments.timeoutMs}` : '', block.arguments.code].filter(Boolean).join('\n')
         : JSON.stringify(block.arguments, null, 2))}</pre>
-      {block.argumentsError && <p className="message-error">{block.argumentsError}</p>}
-      {reason && <p className="message-error">{reason}</p>}
+      {block.argumentsError && <InlineFeedback tone="error" className="message-error">{block.argumentsError}</InlineFeedback>}
+      {reason && <InlineFeedback tone={state === 'error' ? 'error' : 'warning'} className="message-error">{reason}</InlineFeedback>}
       {output !== undefined && <>
         <div className="tool-detail-label">{t('tool.result')}</div>
         <pre className="tool-result">{output}</pre>
@@ -154,7 +159,8 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
   const last = messages.at(-1)?.message
   const detailMessage = last && (last.stopReason === 'length' || last.stopReason === 'aborted'
     || last.stopReason === 'error' && last.failure) ? last : undefined
-  const separateSummary = retry || detailMessage
+  const outcomeMatches = last && (last.stopReason === 'error' && run?.status === 'failed' || last.stopReason === 'aborted' && run?.status === 'aborted')
+  const separateSummary = retry || detailMessage || outcomeMatches
   let activityRun = separateSummary ? undefined : run
   function flushProcess() {
     if (!process.length) return
@@ -213,7 +219,7 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
           running={running !== null}
           executing={!!executing}
           unknown={!running && restored && (message.stopReason === 'toolUse' || message.stopReason === 'stop')}
-          unsaved={unsaved?.assistantMessageId === id && unsaved.contentIndex === index ? saveFailure?.reason : undefined}
+          unsaved={unsaved?.assistantMessageId === id && unsaved.contentIndex === index ? saveFailure : undefined}
           stopped={!running && terminal?.stopReason === 'aborted'}
           failure={message.stopReason === 'length' ? t('tool.truncated') : !running && terminal?.stopReason === 'error' ? t('tool.taskFailed') : undefined}
           result={result} completedOutput={block.name === 'subagent' ? completedOutputs?.get(id)?.get(index) : undefined} />)
@@ -228,13 +234,15 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
       }
     })
     const recoveringOverflow = message.errorCode === 'context_overflow' && !message.failure && (message !== last || running)
-    if (message === detailMessage || recoveringOverflow) continue
+    if (message === detailMessage || recoveringOverflow || message === last && outcomeMatches) continue
     const ending = message.stopReason === 'length' ? 'assistant.length'
       : message.stopReason === 'aborted' ? 'assistant.aborted'
       : message.stopReason === 'error' ? 'assistant.failed' : null
     if (ending) {
       flushProcess()
-      rows.push(<p key={`${id}:ending`} className="message-ending" role={message.stopReason === 'error' || message.stopReason === 'aborted' ? 'alert' : undefined}><NoticeText notice={{ key: ending, detail: message.errorMessage }} /></p>)
+      rows.push(<InlineFeedback key={`${id}:ending`} className="message-ending" tone={message.stopReason === 'error' ? 'error' : 'warning'} role="status">
+        <NoticeText notice={{ key: ending, detail: message.errorMessage }} />
+      </InlineFeedback>)
     }
   }
   flushProcess()
@@ -256,8 +264,11 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
   const summaryRun = separateSummary ? run : activityRun
   const markdown = reply.join('\n\n')
   return <div className="assistant-message" ref={response}>
-    {summaryRun && <p className="run-status-line"><RunStatus run={summaryRun} /></p>}
-    <ModelRequestDetail retry={retry} ending={detailMessage} />
+    {summaryRun && <div className="run-status-line">
+      {outcomeMatches && detailMessage && <ModelRequestDetail ending={detailMessage} />}
+      <RunStatus run={summaryRun} durationOnly={Boolean(outcomeMatches && detailMessage)} reason={outcomeMatches && !detailMessage ? last.errorMessage : undefined} />
+    </div>}
+    {!(summaryRun && outcomeMatches && detailMessage) && <ModelRequestDetail retry={retry} ending={detailMessage} />}
     {rows.map(row => 'steps' in row
       ? <ProcessGroup key={row.key} running={running !== null} run={row.run}>{row.steps}</ProcessGroup> : row)}
     {goalAnswer}

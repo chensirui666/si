@@ -6,6 +6,7 @@ import { saveMcpServer } from '../chat/client'
 import { errorNotice, NoticeText, type Notice } from '../i18n/messages'
 import { Button } from './ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
+import { InlineFeedback } from './ui/feedback'
 import { Input } from './ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select'
 
@@ -147,7 +148,7 @@ export function McpSettings({ original, servers, refresh, onClose, onSaved, rest
             <Input id="mcp-token" type="password" required={!retainedToken} autoComplete="off" spellCheck={false} value={token} disabled={busy}
               placeholder={retainedToken ? t('mcp.replaceToken') : undefined} onChange={event => setToken(event.target.value)} />
           </> : <>
-            {http?.authMode === 'oauth' && <p className="settings-help">{t(http.hasCredential ? 'mcp.oauthSaved' : 'mcp.oauthMissing')}</p>}
+            {http?.authMode === 'oauth' && <InlineFeedback tone="info">{t(http.hasCredential ? 'mcp.oauthSaved' : 'mcp.oauthMissing')}</InlineFeedback>}
             <label htmlFor="mcp-client-id">{t('mcp.clientId')}</label>
             <Input id="mcp-client-id" autoComplete="off" spellCheck={false} value={clientId} disabled={busy}
               onChange={event => { setClientId(event.target.value); setClientSecret('') }} />
@@ -158,7 +159,7 @@ export function McpSettings({ original, servers, refresh, onClose, onSaved, rest
             </>}
           </>}
         </>}
-        {notice && <p className="configuration-error" role="alert"><NoticeText notice={notice} /></p>}
+        {notice && <InlineFeedback role="alert"><NoticeText notice={notice} /></InlineFeedback>}
         <div className="provider-actions">
           <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>{t('common.cancel')}</Button>
           <Button type="submit" disabled={busy}>{t(busy ? 'common.saving' : 'common.save')}</Button>
