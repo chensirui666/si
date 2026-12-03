@@ -10,6 +10,7 @@ export const skillSourceKey = {
   'user-si': 'chat.skillPersonal',
   'user-agents': 'chat.skillPersonal',
   bundled: 'chat.skillBundled',
+  plugin: 'chat.skillPlugin',
 } as const satisfies Record<SkillSource, CopyKey>
 
 export function questionStatusKey(batch: UserQuestionBatch): CopyKey {

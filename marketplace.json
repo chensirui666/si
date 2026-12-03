@@ -1,0 +1,273 @@
+{
+  "name": "si",
+  "plugins": [
+    {
+      "name": "superpowers",
+      "category": "Developer Tools",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/openai/plugins.git",
+        "path": "./plugins/superpowers",
+        "sha": "981b02c0c44058b595f3b4180002c3ae3c806d40"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "interface": {
+        "displayName": "Superpowers",
+        "logoUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/superpowers/.codex-plugin/assets/logo.png",
+        "composerIconUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/superpowers/.codex-plugin/assets/composer-icon.svg"
+      },
+      "publisher": "obra",
+      "description": "提供系统化调试、编写计划和验证改动等开发 Skill。"
+    },
+    {
+      "name": "vercel",
+      "category": "Developer Tools",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/openai/plugins.git",
+        "path": "./plugins/vercel",
+        "sha": "981b02c0c44058b595f3b4180002c3ae3c806d40"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "interface": {
+        "logoUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/vercel/assets/logo.png",
+        "composerIconUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/vercel/assets/composer-icon.png"
+      }
+    },
+    {
+      "name": "notion",
+      "category": "Productivity",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/openai/plugins.git",
+        "path": "./plugins/notion",
+        "sha": "981b02c0c44058b595f3b4180002c3ae3c806d40"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "interface": {
+        "logoUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/notion/assets/notion.png",
+        "composerIconUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/notion/assets/notion-small.svg",
+        "logoDarkUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/notion/assets/notion-dark.png"
+      }
+    },
+    {
+      "name": "linear",
+      "category": "Productivity",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/openai/plugins.git",
+        "path": "./plugins/linear",
+        "sha": "981b02c0c44058b595f3b4180002c3ae3c806d40"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "interface": {
+        "logoUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/linear/assets/logo.png",
+        "composerIconUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/linear/assets/composer-icon.svg"
+      }
+    },
+    {
+      "name": "sentry",
+      "category": "Developer Tools",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/openai/plugins.git",
+        "path": "./plugins/sentry",
+        "sha": "981b02c0c44058b595f3b4180002c3ae3c806d40"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "interface": {
+        "logoUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/sentry/assets/sentry.png",
+        "composerIconUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/sentry/assets/sentry-small.svg"
+      }
+    },
+    {
+      "name": "cloudflare",
+      "category": "Developer Tools",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/openai/plugins.git",
+        "path": "./plugins/cloudflare",
+        "sha": "981b02c0c44058b595f3b4180002c3ae3c806d40"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "interface": {
+        "logoUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/cloudflare/assets/cloudflare.png",
+        "composerIconUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/cloudflare/assets/cloudflare-small.svg"
+      }
+    },
+    {
+      "name": "clickup",
+      "category": "Productivity",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/openai/plugins.git",
+        "path": "./plugins/clickup",
+        "sha": "981b02c0c44058b595f3b4180002c3ae3c806d40"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "interface": {
+        "logoUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/clickup/assets/logo.png",
+        "composerIconUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/clickup/assets/composer-icon.png"
+      }
+    },
+    {
+      "name": "supabase",
+      "category": "Developer Tools",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/openai/plugins.git",
+        "path": "./plugins/supabase",
+        "sha": "981b02c0c44058b595f3b4180002c3ae3c806d40"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "interface": {
+        "logoUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/supabase/assets/logo.png"
+      }
+    },
+    {
+      "name": "stripe",
+      "category": "Finance",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/openai/plugins.git",
+        "path": "./plugins/stripe",
+        "sha": "981b02c0c44058b595f3b4180002c3ae3c806d40"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "interface": {
+        "logoUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/stripe/assets/logo.png",
+        "composerIconUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/stripe/assets/logo.png"
+      }
+    },
+    {
+      "name": "github",
+      "category": "Developer Tools",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/openai/plugins.git",
+        "path": "./plugins/github",
+        "sha": "981b02c0c44058b595f3b4180002c3ae3c806d40"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "interface": {
+        "displayName": "GitHub",
+        "logoUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/github/assets/github.png",
+        "composerIconUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/github/assets/github-small.svg",
+        "logoDarkUrl": "https://raw.githubusercontent.com/openai/plugins/981b02c0c44058b595f3b4180002c3ae3c806d40/plugins/github/assets/github-dark.png"
+      },
+      "publisher": "GitHub",
+      "description": "通过 SI MCP GitHub App 读取已授权仓库中的 Issue。"
+    },
+    {
+      "name": "browser",
+      "category": "Developer Tools",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/chensirui666/SI-plugin.git",
+        "path": "./plugins/browser",
+        "sha": "a108b5e8775bd2e23d923b5d25ecfb77e7177796"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "interface": {
+        "logoUrl": "https://raw.githubusercontent.com/chensirui666/SI-plugin/a108b5e8775bd2e23d923b5d25ecfb77e7177796/plugins/browser/assets/icon.svg",
+        "composerIconUrl": "https://raw.githubusercontent.com/chensirui666/SI-plugin/a108b5e8775bd2e23d923b5d25ecfb77e7177796/plugins/browser/assets/icon.svg"
+      }
+    },
+    {
+      "name": "gitlab",
+      "category": "Developer Tools",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/chensirui666/SI-plugin.git",
+        "path": "./plugins/gitlab",
+        "sha": "a108b5e8775bd2e23d923b5d25ecfb77e7177796"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "interface": {
+        "logoUrl": "https://raw.githubusercontent.com/chensirui666/SI-plugin/a108b5e8775bd2e23d923b5d25ecfb77e7177796/plugins/gitlab/assets/icon.svg",
+        "composerIconUrl": "https://raw.githubusercontent.com/chensirui666/SI-plugin/a108b5e8775bd2e23d923b5d25ecfb77e7177796/plugins/gitlab/assets/icon.svg"
+      }
+    },
+    {
+      "name": "atlassian",
+      "category": "Productivity",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/chensirui666/SI-plugin.git",
+        "path": "./plugins/atlassian",
+        "sha": "a108b5e8775bd2e23d923b5d25ecfb77e7177796"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "interface": {
+        "logoUrl": "https://raw.githubusercontent.com/chensirui666/SI-plugin/a108b5e8775bd2e23d923b5d25ecfb77e7177796/plugins/atlassian/assets/icon.svg",
+        "composerIconUrl": "https://raw.githubusercontent.com/chensirui666/SI-plugin/a108b5e8775bd2e23d923b5d25ecfb77e7177796/plugins/atlassian/assets/icon.svg"
+      }
+    }
+  ],
+  "markets": [
+    {
+      "url": "https://github.com/openai/plugins.git",
+      "branch": "main",
+      "plugins": [
+        "superpowers",
+        "vercel",
+        "notion",
+        "linear",
+        "sentry",
+        "cloudflare",
+        "clickup",
+        "supabase",
+        "stripe",
+        "github"
+      ]
+    },
+    {
+      "url": "https://github.com/chensirui666/SI-plugin.git",
+      "branch": "main",
+      "plugins": [
+        "browser",
+        "gitlab",
+        "atlassian"
+      ]
+    }
+  ]
+}

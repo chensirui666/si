@@ -79,7 +79,7 @@ function gate(name: string, execute: CodingTool['execute']): CodingTool {
   return { name, parameters: Type.Object({}), description: name, execute }
 }
 
-function fakeMcp() {
+function fakeMcp(connected = true) {
   const binding: McpToolBinding = {
     name: 'mcp__tracker__lookup_ticket', serverId: 'tracker', credentialRef: 'fixture', revision: 1,
     tool: { name: 'lookup_ticket', description: 'Read a ticket by id',
@@ -87,12 +87,15 @@ function fakeMcp() {
   }
   let enabled = true
   const sent = vi.fn((_args: Record<string, unknown>) => {})
+  const discover = vi.fn(async (_signal: AbortSignal, targets?: readonly string[]) => {
+    if (!targets || targets.includes('tracker')) connected = true
+  })
   return {
-    binding, sent, disable: () => { enabled = false },
+    binding, discover, sent, disable: () => { enabled = false },
     source: {
-      isCurrentTool: () => enabled, listToolsForAgent: () => enabled ? [binding] : [],
-      listDiscoveryServers: () => [{ id: 'tracker', name: 'Tracker' }],
-      subscribeToolCatalog: () => () => {}, waitForToolDiscovery: async () => {},
+      isCurrentTool: () => enabled && connected, listToolsForAgent: () => enabled && connected ? [binding] : [],
+      listDiscoveryServers: () => [{ id: 'tracker', name: 'Tracker' }, { id: 'unrelated', name: 'Other service' }],
+      subscribeToolCatalog: () => () => {}, waitForToolDiscovery: discover,
       async callTool(_binding: McpToolBinding, args: Record<string, unknown>, _signal: AbortSignal, checkPermission: () => void) {
         checkPermission()
         sent(args)
@@ -296,6 +299,33 @@ it.each([false, true])('16/17 keeps MCP discovery local and rechecks availabilit
   expect(remote.sent.mock.calls).toEqual(disable ? [] : [[{ id: 'T-42' }]])
   expect(fixture.requests.every(request => !request.tools?.some(tool => tool.name === remote.binding.name))).toBe(true)
   expect(fixture.store.listMcpToolLoads(fixture.summary.id)).toEqual([])
+})
+
+it('resolves and calls a disconnected MCP tool from inside a running sandbox', async () => {
+  const remote = fakeMcp(false)
+  const fixture = await setup(`
+    if (ALL_TOOLS.some(tool => tool.name === "mcp__tracker__lookup_ticket")) throw Error("declared before recovery");
+    const [{name}] = await searchTools("Tracker ticket");
+    const description = await describeTool(name);
+    if (!description.inputSchema.required.includes("id")) throw Error("expected id parameter");
+    return await callTool(name, {id:"T-42"});
+  `, { session: { mcp: remote.source } })
+  await fixture.start()
+  const history = await fixture.idle()
+  expect(remote.discover.mock.calls.map(([, targets]) => targets)).toEqual([['tracker']])
+  expect(remote.sent).toHaveBeenCalledExactlyOnceWith({ id: 'T-42' })
+  expect(history.nestedToolCalls?.at(-1)).toMatchObject({
+    name: remote.binding.name, status: 'succeeded', resultPreview: expect.stringContaining('Ticket T-42'),
+  })
+  expect(fixture.store.listMcpToolLoads(fixture.summary.id)).toEqual([])
+})
+
+it('leaves MCP connections idle for a sandbox script using only local tools', async () => {
+  const remote = fakeMcp(false)
+  const fixture = await setup('return await tools.find({ pattern: "*.md" });', { session: { mcp: remote.source } })
+  await fixture.start()
+  await fixture.idle()
+  expect(remote.discover).not.toHaveBeenCalled()
 })
 
 it('limits active sandbox workers, counts queue time, and reuses slots after stopping', async () => {

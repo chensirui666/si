@@ -1,6 +1,6 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import type { McpToolBinding } from '../src/mcp/manager.js'
-import { createMcpToolSearch, isMcpToolSearchDetails, type McpToolSearchCandidate } from '../src/mcp/tool-search.js'
+import { createMcpToolSearch, discoverMcpCandidates, isMcpToolSearchDetails, type McpToolSearchCandidate } from '../src/mcp/tool-search.js'
 
 function candidate(name: string, description = '', properties: Record<string, unknown> = {}): McpToolSearchCandidate {
   const binding: McpToolBinding = {
@@ -94,6 +94,47 @@ it('returns a plain no-match response without recording a tool selection', async
   const { result, details } = await search([candidate('issue', 'Read a GitHub issue.')], 'spaceship')
   expect(result).toBe('No matching tools found.')
   expect(details).toEqual([])
+})
+
+it('searches healthy candidates before starting an unrelated recovery', async () => {
+  const signal = new AbortController().signal
+  const github = candidate('issue_read', 'Find GitHub issues.')
+  const wait = vi.fn(async () => {})
+  const input = {
+    servers: [{ id: 'server', name: 'GitHub' }, { id: 'deployments', name: 'Deployment Server' }],
+    candidates: () => [github], wait,
+  }
+  expect(await discoverMcpCandidates('issue', false, signal, input)).toEqual([github])
+  expect(wait).not.toHaveBeenCalled()
+  await discoverMcpCandidates('Deployment Server status', false, signal, input)
+  expect(wait).toHaveBeenNthCalledWith(1, signal, ['deployments'])
+  await discoverMcpCandidates('mcp__github__other_issue', true, signal, input)
+  expect(wait).toHaveBeenNthCalledWith(2, signal, ['server'])
+  await discoverMcpCandidates('unmatched query', false, signal, input)
+  expect(wait).toHaveBeenNthCalledWith(3, signal)
+})
+
+it('discovers more enabled services when a healthy tool matches only part of the search', async () => {
+  const signal = new AbortController().signal
+  const notion = candidate('search_documents', 'Search Notion documents')
+  notion.binding.name = 'mcp__notion__search_documents'
+  notion.binding.serverId = 'notion'
+  notion.namespace = { name: 'Notion' }
+  const github = candidate('search_issues', 'Find GitHub issues')
+  const candidates = [notion]
+  const wait = vi.fn(async () => { candidates.push(github) })
+  const tool = createMcpToolSearch((signal, query) => discoverMcpCandidates(query, false, signal, {
+    servers: [{ id: 'notion', name: 'Notion' }, { id: 'server', name: 'GitHub' }],
+    candidates: () => [...candidates], wait,
+  }))
+  const recordDetails = vi.fn()
+
+  await expect(tool.execute({ query: 'search issues', limit: 1 }, { signal, recordDetails }))
+    .resolves.toContain('mcp__github__search_issues')
+  expect(wait).toHaveBeenCalledExactlyOnceWith(signal)
+  expect(recordDetails).toHaveBeenCalledExactlyOnceWith({
+    kind: 'mcp-tools-loaded', bindings: [github.binding],
+  })
 })
 
 it('does not record a selection if the session stops while getting candidates', async () => {

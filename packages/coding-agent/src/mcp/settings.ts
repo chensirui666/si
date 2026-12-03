@@ -7,6 +7,10 @@ import {
   writeCredentialFile,
 } from '@agent-learning/credentials';
 import type { McpOAuthState } from '@agent-learning/mcp';
+import {
+  commitPattern, localRevisionPattern, packageSubpath, repositoryPattern, safePath, validPluginId,
+  type InstalledPluginPackage,
+} from '../plugins/source.js';
 
 interface StoredMcpService {
   id: string;
@@ -15,6 +19,7 @@ interface StoredMcpService {
   connectRequested?: boolean;
   credentialRef: string;
   pluginId?: string;
+  pluginComponentId?: string;
 }
 
 export interface StoredHttpMcpServer extends StoredMcpService {
@@ -32,6 +37,21 @@ export interface StoredStdioMcpServer extends StoredMcpService {
 }
 
 export type StoredMcpServer = StoredHttpMcpServer | StoredStdioMcpServer;
+
+export type InstalledPlugin = {
+  id: string;
+  installationId: string;
+  enabled: boolean;
+  disabledSkills: string[];
+  mcpServerIds: string[];
+  package?: InstalledPluginPackage;
+};
+
+export type PluginSettings = {
+  servers: StoredMcpServer[];
+  plugins: InstalledPlugin[];
+  disabledPersonalSkills: string[];
+};
 
 export class McpSettingsError extends Error {
   constructor(message: string, readonly statusCode = 400) { super(message); }
@@ -94,7 +114,9 @@ function validServer(server: unknown): server is StoredMcpServer {
       typeof server.credentialRef !== 'string' ||
       typeof server.name !== 'string' || !server.name.trim() || server.name.length > 80 ||
       typeof server.enabled !== 'boolean' ||
-      (server.pluginId !== undefined && (typeof server.pluginId !== 'string' || !/^[a-z0-9-]+$/.test(server.pluginId))) ||
+      (server.pluginId !== undefined && !validPluginId(server.pluginId)) ||
+      (server.pluginComponentId !== undefined && (!server.pluginId || typeof server.pluginComponentId !== 'string' ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(server.pluginComponentId))) ||
       (server.connectRequested !== undefined && typeof server.connectRequested !== 'boolean')) return false;
   if (server.transport === 'stdio') {
     const command = stdioCommand(server.command);
@@ -110,11 +132,65 @@ function validServer(server: unknown): server is StoredMcpServer {
 
 function uniqueServerFields(servers: StoredMcpServer[]): boolean {
   const custom = servers.filter(server => !server.pluginId);
-  const official = servers.filter(server => server.pluginId);
   const http = servers.filter(server => server.transport !== 'stdio');
   return new Set(custom.map(server => server.name.toLowerCase())).size === custom.length
-    && new Set(official.map(server => server.pluginId)).size === official.length
     && new Set(http.map(server => server.credentialRef)).size === http.length;
+}
+
+function uniqueStrings(value: unknown, predicate: (item: string) => boolean): value is string[] {
+  return Array.isArray(value) && value.every(item => typeof item === 'string' && predicate(item))
+    && new Set(value).size === value.length;
+}
+
+function validInstalledPackage(value: unknown, pluginId: string): boolean {
+  if (!isRecord(value) || !safePath(value.directory) || value.directory.split('/').length !== 2 ||
+    !value.directory.startsWith(pluginId + '/') ||
+    (value.version !== undefined && typeof value.version !== 'string') ||
+    typeof value.revision !== 'string') return false;
+  try {
+    packageSubpath(value.path);
+    return value.kind === 'github'
+      ? typeof value.repository === 'string' && repositoryPattern.test(value.repository) && commitPattern.test(value.revision)
+      : value.kind === 'local' && localRevisionPattern.test(value.revision);
+  } catch {
+    return false;
+  }
+}
+
+function validSettings(value: PluginSettings): boolean {
+  const { plugins, servers, disabledPersonalSkills } = value;
+  if (!Array.isArray(plugins) || !Array.isArray(servers) || !servers.every(validServer) ||
+    new Set(servers.map(server => server.id)).size !== servers.length || !uniqueServerFields(servers) ||
+    !uniqueStrings(disabledPersonalSkills, id => /^[0-9a-f]{64}$/.test(id))) return false;
+  const ownership = new Map<string, string>();
+  const ids = new Set<string>();
+  for (const plugin of plugins) {
+    if (!isRecord(plugin) || !validPluginId(plugin.id) || ids.has(plugin.id) ||
+      typeof plugin.installationId !== 'string' || !uuid.test(plugin.installationId) ||
+      typeof plugin.enabled !== 'boolean' ||
+      !uniqueStrings(plugin.disabledSkills, safePath) ||
+      !uniqueStrings(plugin.mcpServerIds, id => uuid.test(id)) ||
+      (plugin.package !== undefined && !validInstalledPackage(plugin.package, plugin.id))) return false;
+    ids.add(plugin.id);
+    for (const id of plugin.mcpServerIds) {
+      if (ownership.has(id)) return false;
+      ownership.set(id, plugin.id);
+    }
+  }
+  const components = new Set<string>();
+  for (const server of servers) {
+    if (server.pluginId !== ownership.get(server.id)) return false;
+    ownership.delete(server.id);
+    if (!server.pluginComponentId) continue;
+    const key = server.pluginId + ':' + server.pluginComponentId;
+    if (components.has(key)) return false;
+    components.add(key);
+  }
+  return ownership.size === 0;
+}
+
+function credentialRefs(servers: StoredMcpServer[]) {
+  return new Set(servers.filter(server => server.transport !== 'stdio').map(server => server.credentialRef));
 }
 
 export function credentialBinding(server: StoredHttpMcpServer) {
@@ -130,12 +206,37 @@ export class McpSettingsStore {
     this.credentials = new McpCredentialStore(directory);
   }
 
-  async load(): Promise<Committed<StoredMcpServer[]>> {
-    return this.change(value => ({ value, write: false }), true);
+  async load(): Promise<Committed<StoredMcpServer[]> & { plugins: InstalledPlugin[] }> {
+    const settings = await this.changeSettings(value => ({ value, write: false }), true);
+    return { ...settings, value: settings.value.servers, plugins: settings.value.plugins };
+  }
+
+  loadPluginSettings(): Promise<Committed<PluginSettings>> {
+    return this.changeSettings(value => ({ value, write: false }));
+  }
+
+  commitPluginChange<T>(update: (settings: PluginSettings) => T | Promise<T>, onCommit?: (value: T) => void): Promise<Committed<T>> {
+    return this.changeSettings(async settings => ({ value: await update(settings), write: true }), true, onCommit);
   }
 
   async save(input: unknown, id: string | undefined, onCommit?: (server: StoredMcpServer) => void): Promise<Committed<StoredMcpServer>> {
     if (!isRecord(input)) throw new McpSettingsError('Invalid MCP service settings.');
+    if (id !== undefined && Object.keys(input).length === 1 && 'token' in input) {
+      const token = field(input.token, 'access token', 8192);
+      if (!token) throw new McpSettingsError('Enter an access token for this MCP URL.');
+      return this.changeSettings(async settings => {
+        const index = settings.servers.findIndex(server => server.id === id);
+        const previous = settings.servers[index];
+        if (!previous) throw new McpSettingsError('MCP service not found.', 404);
+        if (!previous.pluginId || previous.transport === 'stdio' || previous.authMode !== 'token') {
+          throw new McpSettingsError('MCP service does not accept a plugin access token.');
+        }
+        const server = { ...previous, credentialRef: randomUUID(), connectRequested: true };
+        await this.credentials.create({ ...credentialBinding(server), accessToken: token });
+        settings.servers[index] = server;
+        return { value: server, write: true };
+      }, true, onCommit);
+    }
     const name = field(input.name, 'service name', 80);
     if (!name) throw new McpSettingsError('Enter an MCP service name.');
     if (input.transport === 'stdio') return this.saveStdio(name, input, id, onCommit);
@@ -200,19 +301,6 @@ export class McpSettingsStore {
     }, true, onCommit);
   }
 
-  commitOfficial(server: StoredMcpServer, onCommit?: (server: StoredMcpServer) => void,
-    prepare?: () => Promise<void>): Promise<Committed<StoredMcpServer>> {
-    if (!server.pluginId || !server.enabled || !validServer(server)) throw new McpSettingsError('Invalid official MCP plugin.');
-    return this.change(async servers => {
-      if (servers.some(current => current.pluginId === server.pluginId || current.id === server.id)) {
-        throw new McpSettingsError('The MCP plugin is already installed.', 409);
-      }
-      await prepare?.();
-      servers.push(server);
-      return { value: server, write: true };
-    }, false, onCommit);
-  }
-
   setEnabled(id: string, enabled: boolean, onCommit?: (server: StoredMcpServer) => void): Promise<Committed<StoredMcpServer>> {
     return this.update(id, server => server.enabled === enabled && server.connectRequested === enabled
       ? server
@@ -220,9 +308,18 @@ export class McpSettingsStore {
   }
 
   remove(id: string, onCommit?: () => void): Promise<Committed<undefined>> {
-    return this.change(servers => {
-      const index = servers.findIndex(server => server.id === id);
-      if (index >= 0) servers.splice(index, 1);
+    return this.changeSettings(settings => {
+      const index = settings.servers.findIndex(server => server.id === id);
+      if (index >= 0) {
+        const [server] = settings.servers.splice(index, 1);
+        const owner = settings.plugins.find(plugin => plugin.id === server.pluginId);
+        if (owner) {
+          owner.mcpServerIds = owner.mcpServerIds.filter(serverId => serverId !== id);
+          if (!owner.package && owner.mcpServerIds.length === 0) {
+            settings.plugins = settings.plugins.filter(plugin => plugin !== owner);
+          }
+        }
+      }
       return { value: undefined, write: index >= 0 };
     }, true, onCommit);
   }
@@ -242,18 +339,33 @@ export class McpSettingsStore {
     }, false, onCommit);
   }
 
-  private async read(): Promise<StoredMcpServer[]> {
+  private async read(): Promise<{ settings: PluginSettings; migrate: boolean; previousRefs?: Set<string> }> {
     const content = await readCredentialFile(this.filename);
-    if (content === undefined) return [];
+    if (content === undefined) return { settings: { servers: [], plugins: [], disabledPersonalSkills: [] }, migrate: false };
     try {
       const file = JSON.parse(content);
-      if (file.version === 1 && Array.isArray(file.servers) && file.servers.every(validServer)
-        && new Set(file.servers.map((server: StoredMcpServer) => server.id)).size === file.servers.length
-        && uniqueServerFields(file.servers)) {
-        // Earlier versions saved new services as enabled before the user connected them.
-        return file.servers.map((server: StoredMcpServer) => server.transport !== 'stdio' && !server.pluginId && server.enabled && !server.connectRequested
-          ? { ...server, enabled: false }
-          : server);
+      if (file.version === 1 && Array.isArray(file.servers) && file.servers.every(validServer) &&
+        new Set(file.servers.map((server: StoredMcpServer) => server.id)).size === file.servers.length &&
+        uniqueServerFields(file.servers)) {
+        const legacy = file.servers as StoredMcpServer[];
+        const servers = legacy.filter(server => server.pluginId !== 'vercel').map(server =>
+          server.transport !== 'stdio' && !server.pluginId && server.enabled && !server.connectRequested
+            ? { ...server, enabled: false }
+            : server);
+        const plugins: InstalledPlugin[] = [];
+        for (const server of servers) {
+          if (!server.pluginId) continue;
+          if (plugins.some(plugin => plugin.id === server.pluginId)) throw new Error('Duplicate legacy plugin.');
+          plugins.push({
+            id: server.pluginId, installationId: randomUUID(), enabled: server.enabled,
+            disabledSkills: [], mcpServerIds: [server.id],
+          });
+        }
+        return { settings: { servers, plugins, disabledPersonalSkills: [] }, migrate: true, previousRefs: credentialRefs(legacy) };
+      }
+      if (file.version === 2 && validSettings(file)) {
+        const { servers, plugins, disabledPersonalSkills } = file;
+        return { settings: { servers, plugins, disabledPersonalSkills }, migrate: false };
       }
     } catch {
       // Leave malformed settings in place for the owner to repair.
@@ -261,22 +373,43 @@ export class McpSettingsStore {
     throw new Error('The local MCP settings file is invalid.');
   }
 
-  private async change<T>(
+  private change<T>(
     update: (servers: StoredMcpServer[]) => Change<T> | Promise<Change<T>>,
+    prune = false,
+    onCommit?: (value: T) => void,
+  ) {
+    return this.changeSettings(settings => update(settings.servers), prune, onCommit);
+  }
+
+  private async changeSettings<T>(
+    update: (settings: PluginSettings) => Change<T> | Promise<Change<T>>,
     prune = false,
     onCommit?: (value: T) => void,
   ): Promise<Committed<T>> {
     let committed: Committed<T> | undefined;
     try {
       return await withCredentialFileLock(this.filename, async () => {
-        const servers = await this.read();
-        const { value, write } = await update(servers);
-        if (write) await writeCredentialFile(this.filename, JSON.stringify({ version: 1, servers }) + '\n');
-        committed = { value };
-        onCommit?.(value);
-        if (prune) {
+        const { settings, migrate, previousRefs } = await this.read();
+        const before = previousRefs ?? credentialRefs(settings.servers);
+        let change: Change<T>;
+        try {
+          change = await update(settings);
+          if (change.write || migrate) {
+            if (!validSettings(settings)) throw new McpSettingsError('Invalid local plugin settings or service ownership.');
+            await writeCredentialFile(this.filename, JSON.stringify({ version: 2, ...settings }) + '\n');
+          }
+        } catch (error) {
+          if (prune) {
+            try { await this.credentials.prune(before); }
+            catch { console.error('Unable to clean up credentials after a failed MCP settings change.'); }
+          }
+          throw error;
+        }
+        committed = { value: change.value };
+        onCommit?.(change.value);
+        if (prune || migrate) {
           try {
-            await this.credentials.prune(new Set(servers.filter(server => server.transport !== 'stdio').map(server => server.credentialRef)));
+            await this.credentials.prune(credentialRefs(settings.servers));
           } catch {
             committed.error = cleanupError;
           }

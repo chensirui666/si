@@ -63,6 +63,8 @@ async function setup(page: Page) {
 }
 
 test('断线后读取同一轮最新重试，收到新正文才替换旧片段', async ({ page }) => {
+  // Only the test WebSocket drops. Chromium's host network status must not suppress its retries.
+  await page.addInitScript(() => Object.defineProperty(navigator, 'onLine', { get: () => true }))
   let socket: WebSocketRoute | undefined
   let upstream: WebSocketRoute | undefined
   let block = false

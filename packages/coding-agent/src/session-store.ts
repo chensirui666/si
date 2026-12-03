@@ -791,7 +791,7 @@ export class SessionStore {
         const invocation = entry.skillInvocation
         if (invocation !== undefined && (!invocation || message.role !== 'user' || typeof message.content !== 'string'
           || typeof invocation.name !== 'string' || skillCommand.exec(message.content)?.[1] !== invocation.name
-          || !['project-si', 'project-agents', 'user-si', 'user-agents', 'bundled'].includes(invocation.source)
+          || !['project-si', 'project-agents', 'user-si', 'user-agents', 'bundled', 'plugin'].includes(invocation.source)
           || (invocation.status === 'loaded'
             ? typeof invocation.body !== 'string' || typeof invocation.directory !== 'string' || !invocation.directory
             : invocation.status !== 'failed' || typeof invocation.reason !== 'string'))) throw new Error('Invalid Skill invocation')

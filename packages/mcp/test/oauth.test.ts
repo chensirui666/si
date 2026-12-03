@@ -123,6 +123,43 @@ it('rejects an insecure token endpoint before requesting browser authorization',
   expect(requests.some(url => url.endsWith('/register') || url.endsWith('/token'))).toBe(false)
 })
 
+it('binds GitHub App consent, code exchange and refresh to GitHub and to the registered callback', async () => {
+  const callback = 'http://127.0.0.1:3000/api/mcp/oauth/callback'
+  const resource = 'https://api.githubcopilot.com/mcp/x/issues/readonly'
+  const { options } = fixture()
+  const exchanges: URLSearchParams[] = []
+  const signIn: McpSignInOptions = {
+    ...options, serverUrl: resource, redirectUrl: callback, githubApp: true,
+    settings: { clientId: 'fixture-github-app', clientSecret: 'fixture-github-secret' },
+    challenge: { scope: 'repo', resourceMetadataUrl: new URL('https://untrusted.example.test/metadata') },
+    fetch: async (target, init) => {
+      expect(String(target)).toBe('https://github.com/login/oauth/access_token')
+      expect(init?.redirect).toBe('error')
+      const form = new URLSearchParams(String(init?.body))
+      exchanges.push(form)
+      expect(form.get('client_secret')).toBe('fixture-github-secret')
+      expect(form.has('resource')).toBe(false)
+      return Response.json({ access_token: 'git-token', refresh_token: 'git-refresh', token_type: 'Bearer', expires_in: 3600 })
+    },
+  }
+  const authorization = await startMcpSignIn(signIn)
+  if (authorization.kind !== 'redirect') throw new Error('Expected GitHub redirect')
+  const url = new URL(authorization.authorizationUrl)
+  expect(url.origin + url.pathname).toBe('https://github.com/login/oauth/authorize')
+  expect(url.searchParams.get('redirect_uri')).toBe(callback)
+  expect(url.searchParams.get('scope')).toBe('offline_access')
+  expect(url.searchParams.has('resource')).toBe(false)
+  expect(url.searchParams.has('client_secret')).toBe(false)
+  const response = { code: 'fixture-code', state: authorization.state }
+  await completeMcpSignIn({ ...signIn, authorization, response })
+  expect(exchanges[0].get('redirect_uri')).toBe(callback)
+  expect(createHash('sha256').update(exchanges[0].get('code_verifier')!).digest('base64url'))
+    .toBe(url.searchParams.get('code_challenge'))
+  await expect(startMcpSignIn({ ...signIn, challenge: undefined })).resolves.toEqual({ kind: 'authorized' })
+  expect(exchanges.map(form => form.get('grant_type'))).toEqual(['authorization_code', 'refresh_token'])
+  expect((await options.store.load())?.clientInformation).toEqual({ client_id: 'fixture-github-app' })
+})
+
 it('shares OAuth refresh after concurrent 401s and never automatically resends tool POSTs', async () => {
   const { options, exchanges } = fixture()
   const authorization = await startMcpSignIn(options)

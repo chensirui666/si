@@ -15,6 +15,7 @@ export type ToolExecutionContext = {
   nestedToolCallId?: string
   recordDetails(details: unknown): void
   nestedTools?(): readonly ExecutableTool[]
+  discoverNestedTools?(query: string, exact: boolean, signal: AbortSignal): Promise<readonly ExecutableTool[]>
   executeTool?(name: string, args: unknown, signal: AbortSignal): Promise<NestedToolOutcome>
 }
 
@@ -58,6 +59,7 @@ export type AgentRunInput = {
     | (Extract<AgentEvent, { type: 'tool_result' }> & { executed: boolean })
   ): void | Promise<void>
   resolveNestedTools?(): readonly ExecutableTool[]
+  discoverNestedTools?: ToolExecutionContext['discoverNestedTools']
   saveNestedToolCheckpoint?(checkpoint: NestedToolCheckpoint): void | Promise<void>
   afterStep?(reply: AssistantMessage, hasTools: boolean): boolean | Promise<boolean>
   beforeToolCall?(call: ToolCall, tool?: ExecutableTool, nested?: boolean): { code: string; message: string } | undefined

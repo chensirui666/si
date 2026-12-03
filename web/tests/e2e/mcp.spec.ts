@@ -1,8 +1,11 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { createServer, type ServerResponse } from 'node:http'
 import { expect, test } from './chinese-fixture'
 import { authorize } from './test-utils'
-import { declaredToolNames, expectMcpDiscovery, mcpTestServer, mcpTools, observeMcpModelRequests, openMcpSettings, registerMcpServer, returnToChat, runMcpTask, setupMcpChat, type McpModelRequest } from './mcp-test-utils'
+import { declaredToolNames, expectMcpDiscovery, mcpTestServer, mcpService, mcpTools, observeMcpModelRequests, openMcpSettings, openPluginCatalog, registerMcpServer, returnToChat, runMcpTask, setupMcpChat, type McpModelRequest } from './mcp-test-utils'
 
 for (const scenario of ['首次找到移除结果', '回读先失败', '服务仍在列表'] as const) test(`MCP 删除回执丢失后通过列表核对：${scenario}`, async ({ page }) => {
   const backend = await mcpTestServer()
@@ -48,7 +51,7 @@ for (const scenario of ['首次找到移除结果', '回读先失败', '服务�
     await dialog.getByRole('button', { name: '完成', exact: true }).click()
     await expect(dialog).toHaveCount(0)
     await expect(row).toHaveCount(0)
-    await expect(page.getByRole('navigation', { name: '已安装', exact: true }).getByRole('button', { name, exact: true })).toHaveCount(0)
+    await expect(settings.getByRole('list', { name: '自定义 MCP', exact: true }).getByRole('button', { name, exact: true })).toHaveCount(0)
     await expect(settings.getByRole('button', { name: '添加自定义 MCP 服务器', exact: true })).toBeFocused()
     expect(deletions).toBe(1)
   } finally { await backend.close() }
@@ -123,7 +126,7 @@ test('MCP 收到成功删除回执后，列表回读失败也会移除对应服�
     expect(await (await receipt).json()).toMatchObject({ removed: true })
     await expect(dialog).toHaveCount(0)
     await expect(row).toHaveCount(0)
-    await expect(page.getByRole('navigation', { name: '已安装', exact: true }).getByRole('button', { name, exact: true })).toHaveCount(0)
+    await expect(settings.getByRole('list', { name: '自定义 MCP', exact: true }).getByRole('button', { name, exact: true })).toHaveCount(0)
     await expect(settings.getByRole('button', { name: '添加自定义 MCP 服务器', exact: true })).toBeFocused()
   } finally { await backend.close() }
 })
@@ -227,8 +230,7 @@ test('MCP 网页按需披露、目录刷新和掉线恢复，依照调用编号�
     const toggle = row.getByRole('switch', { name: '启用 github', exact: true })
     const peerToggle = peerRow.getByRole('switch', { name: '启用 github', exact: true })
     await expect.poll(() => methods.includes('tools/list')).toBe(true)
-    await expect(toggle).toBeChecked()
-    await expect(peerToggle).toBeChecked()
+    await expect.poll(() => mcpService(page, 'github')).toMatchObject({ enabled: true })
     expect(await mcpTools(page, 'github')).toEqual([])
 
     await row.getByRole('button', { name: '更多操作', exact: true }).click()
@@ -290,17 +292,21 @@ test('MCP 网页按需披露、目录刷新和掉线恢复，依照调用编号�
     connection = 'hold'
     const interrupted = await runMcpTask(page, observed, '读取 Issue 8', toolName, 'error')
     expect(interrupted.resultText).toContain('The remote MCP tool result is unknown')
-    await expect.poll(() => methods.filter(method => method === 'initialize').length).toBe(2)
     await openMcpSettings(page, 'github')
-    await expect(toggle).toBeChecked()
-    await expect(peerToggle).toBeChecked()
+    await expect.poll(() => mcpService(page, 'github')).toMatchObject({ status: 'disconnected', enabled: true })
+    await expect(toggle).not.toBeChecked()
+    await expect(peerToggle).not.toBeChecked()
+    expect(methods.filter(method => method === 'initialize')).toHaveLength(1)
+    await returnToChat(page)
+    const recovering = runMcpTask(page, observed, '读取 Issue 9', toolName)
+    await expect.poll(() => methods.filter(method => method === 'initialize').length).toBe(2)
+    await expect.poll(() => mcpService(peer, 'github')).toMatchObject({ status: 'recovering', enabled: true })
     connection = 'accept'
     releaseRecovery()
+    const recovered = await recovering
     await expect.poll(() => methods.filter(method => method === 'tools/list').length).toBe(priorDiscoveries + 1)
-    await returnToChat(page)
-    const recovered = await runMcpTask(page, observed, '读取 Issue 9', toolName)
     expect(recovered.resultText).toContain(remoteResult(9))
-    expect(recovered.calls.map(call => call.name)).toEqual([toolName])
+    expect(recovered.calls.map(call => call.name)).toEqual(['tool_search', toolName])
     const callArguments = (issue_number: number) => ({ name: 'issue_read', arguments: {
       issue_number, ...(issue_number === 7 ? {} : { format: 'short' }),
     } })
@@ -312,6 +318,9 @@ test('MCP 网页按需披露、目录刷新和掉线恢复，依照调用编号�
     await expect(toggle).not.toBeChecked()
     expect(await mcpTools(page, 'github')).toEqual([])
     await peerToggle.click()
+    const connectionCard = peer.getByRole('dialog', { name: '连接 github', exact: true })
+    await expect.poll(() => mcpService(peer, 'github')).toMatchObject({ status: 'connected', enabled: true })
+    await expect(connectionCard).toHaveCount(0)
     await expect(toggle).toBeChecked()
     await expect(peerToggle).toBeChecked()
     expect(explicitToggles).toEqual([{ enabled: false }, { enabled: true }])
@@ -322,8 +331,8 @@ test('MCP 网页按需披露、目录刷新和掉线恢复，依照调用编号�
     const finalAttempt = await runMcpTask(page, observed, '读取 Issue 10', toolName, 'error')
     expect(finalAttempt.calls.map(call => call.name)).toEqual([toolName])
     expect(declaredToolNames(requests[beforeReenabling])).toContain(toolName)
-    await expect.poll(() => methods.filter(method => method === 'initialize').length).toBeGreaterThan(3)
-    await expect(peerToggle).not.toBeChecked({ timeout: 15_000 })
+    await expect.poll(() => mcpService(peer, 'github')).toMatchObject({ status: 'disconnected', enabled: true })
+    await expect(peerToggle).not.toBeChecked()
     await openMcpSettings(page, 'github')
     await expect(toggle).not.toBeChecked()
     expect(await mcpTools(page, 'github')).toEqual([])
@@ -425,40 +434,42 @@ for (const registration of ['DCR', 'CIMD'] as const) test(`MCP 保存后自动�
     const peerRow = await openMcpSettings(peer, 'notion')
     const toggle = row.getByRole('switch', { name: '启用 notion', exact: true })
     const peerToggle = peerRow.getByRole('switch', { name: '启用 notion', exact: true })
-    const fallback = row.getByRole('link', { name: '打开授权页', exact: true })
-    await expect(toggle).toBeChecked()
-    await expect(peerToggle).toBeChecked()
+    const connection = page.getByRole('dialog', { name: '连接 notion', exact: true })
+    const fallback = connection.getByRole('link', { name: '打开授权页', exact: true })
+    await expect(peerToggle).not.toBeChecked()
+    await expect.poll(() => mcpService(page, 'notion')).toMatchObject({ enabled: true })
     await expect(peerRow.getByRole('link', { name: '打开授权页', exact: true })).toHaveCount(0)
     if (popupBlocked) {
       await expect(fallback).toBeVisible()
-      await expect(row.getByRole('button', { name: '取消授权', exact: true })).toBeVisible()
+      await expect(connection.getByRole('button', { name: '取消授权', exact: true })).toBeVisible()
       expect(context.pages()).toHaveLength(2)
       opened = context.waitForEvent('page')
       await fallback.click()
     }
     const popup = await opened!
     await expect(popup.getByRole('link', { name: '同意授权' })).toBeVisible()
-    if (!popupBlocked) {
-      await expect(fallback).toHaveCount(0)
-      await expect(row.getByRole('button', { name: '取消授权', exact: true })).toBeVisible()
-    }
+    await expect(fallback).toHaveAttribute('href', popup.url())
+    await expect(connection.getByRole('button', { name: '取消授权', exact: true })).toBeVisible()
     expect(new URL(popup.url()).searchParams.get('client_id')).toBe(clientId)
     expect(await popup.evaluate(() => window.opener === null)).toBe(true)
     await popup.getByRole('link', { name: '同意授权' }).click()
     await expect(popup).toHaveURL(url => url.origin === new URL(backend!.url).origin && (mcpClientMetadataBaseUrl
       ? url.pathname === '/api/mcp/oauth/callback' : url.pathname.startsWith('/api/mcp/oauth/callback/')))
+    await expect.poll(() => mcpTools(page, 'notion')).toEqual(['mcp__notion__notion_fetch'])
+    await expect(connection).toHaveCount(0)
     await expect(toggle).toBeChecked()
     await expect(peerToggle).toBeChecked()
     await expect(fallback).toHaveCount(0)
-    await expect.poll(() => mcpTools(page, 'notion')).toEqual(['mcp__notion__notion_fetch'])
     expect([registrations, exchanges, discoveries]).toEqual([mcpClientMetadataBaseUrl ? 0 : 1, 1, 1])
     expect(context.pages()).toHaveLength(3)
     if (registration === 'DCR') {
       await expect.poll(() => !!eventStream).toBe(true)
       revoked = true
       eventStream!.destroy()
+      await expect.poll(() => mcpService(page, 'notion')).toMatchObject({ status: 'disconnected', enabled: true })
       await expect(toggle).not.toBeChecked()
       await expect(peerToggle).not.toBeChecked()
+      await expect(connection).toHaveCount(0)
       await expect(fallback).toHaveCount(0)
       expect(await mcpTools(page, 'notion')).toEqual([])
       expect(context.pages()).toHaveLength(3)
@@ -471,19 +482,77 @@ for (const registration of ['DCR', 'CIMD'] as const) test(`MCP 保存后自动�
   }
 })
 
-test('官方插件显式登录、拒绝后可从原按钮再试，并能用卡片取消隔离窗口授权', async ({ page, context }) => {
-  const notion = 'https://mcp.notion.com'
-  const oauth = 'https://oauth.notion-fixture.test'
+async function oauthPluginPackages(vendor: string, ...plugins: string[]) {
+  const applicationRoot = await mkdtemp(join(tmpdir(), 'si-oauth-packages-'))
+  await writeFile(join(applicationRoot, 'marketplace.json'), JSON.stringify({
+    name: 'si', plugins: plugins.map(name => ({ name, source: { source: 'local', path: './' + name } })),
+  }))
+  for (const name of plugins) {
+    const directory = join(applicationRoot, name)
+    await mkdir(directory, { recursive: true })
+    await writeFile(join(directory, 'plugin.json'), JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name, version: '1.0.0',
+    }))
+    await writeFile(join(directory, 'mcp.json'), JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+      mcpServers: { [name]: { type: 'streamable-http', url: vendor + '/mcp' } },
+    }))
+  }
+  return applicationRoot
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve
+    reject = onReject
+  })
+  return { promise, resolve, reject }
+}
+
+test('Vercel 授权完成后关闭卡片，工具加载失败在 MCP 行内提示并可直接恢复', async ({ page, context }) => {
+  const vendor = 'https://mcp.vercel.com'
+  const oauth = 'https://oauth.vercel-fixture.test'
+  const applicationRoot = await oauthPluginPackages(vendor, 'vercel')
+  const skillDirectory = join(applicationRoot, 'vercel', 'skills', 'vercel-cli')
+  await mkdir(skillDirectory, { recursive: true })
+  await writeFile(join(skillDirectory, 'SKILL.md'), '---\nname: vercel-cli\ndescription: Vercel fixture skill\n---\nRead deployment status.\n')
   const network = globalThis.fetch
   let exchanges = 0
   let isolated = false
+  let attempts = 0
+  let discoveries = 0
+  let failDiscovery = false
+  let rejectCredential = false
+  let rejectedCredentials = 0
+  let holdDiscovery: Promise<void> | undefined
+  let releaseDiscovery = () => {}
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input)
-    if (url.href === notion + '/mcp') return new Response(null, { status: 401, headers: {
-      'www-authenticate': `Bearer resource_metadata="${notion}/.well-known/oauth-protected-resource"`,
-    } })
-    if (url.href === notion + '/.well-known/oauth-protected-resource') {
-      return Response.json({ resource: notion + '/mcp', authorization_servers: [oauth] })
+    if (url.href === vendor + '/mcp') {
+      const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+      const hasCredential = headers.get('authorization') === 'Bearer fixture-authorized'
+      if (hasCredential && rejectCredential) rejectedCredentials++
+      if (!hasCredential || rejectCredential) return new Response(null, { status: 401, headers: {
+        'www-authenticate': `Bearer resource_metadata="${vendor}/.well-known/oauth-protected-resource"`,
+      } })
+      if ((init?.method ?? (input instanceof Request ? input.method : undefined)) !== 'POST') return new Response(null, { status: 405 })
+      const { id, method, params } = JSON.parse(String(init?.body ?? (input instanceof Request ? await input.text() : '')))
+      const reply = (result: unknown) => Response.json({ jsonrpc: '2.0', id, result })
+      if (method === 'initialize') return reply({
+        protocolVersion: params.protocolVersion, serverInfo: { name: 'vercel-fixture', version: '1' }, capabilities: { tools: {} },
+      })
+      if (method === 'tools/list') {
+        discoveries++
+        await holdDiscovery
+        if (failDiscovery) return Response.json({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Tool listing unavailable' } })
+        return reply({ tools: [{ name: 'deployment-status', inputSchema: { type: 'object' } }] })
+      }
+      return new Response(null, { status: 202 })
+    }
+    if (url.href === vendor + '/.well-known/oauth-protected-resource') {
+      return Response.json({ resource: vendor + '/mcp', authorization_servers: [oauth] })
     }
     if (url.href === oauth + '/.well-known/oauth-authorization-server') return Response.json({
       issuer: oauth, authorization_endpoint: oauth + '/authorize', token_endpoint: oauth + '/token',
@@ -491,18 +560,22 @@ test('官方插件显式登录、拒绝后可从原按钮再试，并能用卡�
       code_challenge_methods_supported: ['S256'], authorization_response_iss_parameter_supported: true,
     })
     if (url.href === oauth + '/register') return Response.json({ ...JSON.parse(String(init?.body)), client_id: 'test-client' })
-    if (url.href === oauth + '/token') { exchanges++; return new Response(null, { status: 400 }) }
+    if (url.href === oauth + '/token') {
+      exchanges++
+      return Response.json({ access_token: 'fixture-authorized', token_type: 'Bearer' })
+    }
     return network(input, init)
   }
   let backend: Awaited<ReturnType<typeof mcpTestServer>> | undefined
   try {
-    backend = await mcpTestServer()
+    backend = await mcpTestServer({ plugins: { applicationRoot } })
     const appOrigin = new URL(backend.url).origin
     await context.route(url => url.pathname === '/authorize' && [oauth, appOrigin].includes(url.origin), route => route.fulfill({
       contentType: 'text/html; charset=utf-8', body: '<!doctype html><h1>测试授权</h1>',
       ...(isolated && { headers: { 'Cross-Origin-Opener-Policy': 'same-origin' } }),
     }))
-    await context.route(appOrigin + '/api/plugins/notion/oauth', async route => {
+    await context.route(/\/api\/mcp\/servers\/[^/]+\/oauth$/, async route => {
+      attempts++
       if (isolated) { await route.continue(); return }
       const response = await route.fetch()
       const attempt = await response.json()
@@ -513,24 +586,26 @@ test('官方插件显式登录、拒绝后可从原按钮再试，并能用卡�
       } })
     })
     await authorize(page, backend.authUrl)
-    const plugins = await openMcpSettings(page)
-    await plugins.getByRole('list', { name: '推荐', exact: true }).getByRole('button', { name: 'Notion', exact: true }).click()
-    const detail = plugins.getByRole('article', { name: 'Notion', exact: true })
-    const install = detail.getByRole('button', { name: '安装', exact: true })
-    const dialog = page.getByRole('dialog', { name: '安装 Notion', exact: true })
-    const login = dialog.getByRole('button', { name: '使用 Notion 登录', exact: true })
-    const cancel = dialog.getByRole('button', { name: '关闭', exact: true })
-    const installed = page.getByRole('navigation', { name: '已安装', exact: true }).getByRole('button', { name: 'Notion', exact: true })
-
-    await install.click()
+    const plugins = await openPluginCatalog(page)
+    await plugins.getByRole('button', { name: 'Vercel', exact: true }).click()
+    const detail = plugins.getByRole('article', { name: 'Vercel', exact: true })
+    const installed = page.getByRole('navigation', { name: '已安装', exact: true }).getByRole('button', { name: 'Vercel', exact: true })
+    await detail.getByRole('button', { name: '安装', exact: true }).click()
+    const service = page.getByRole('dialog', { name: /^连接 vercel$/i })
+    await expect(service).toBeVisible()
+    const login = service.getByRole('button', { name: '使用 Vercel 登录', exact: true })
+    const authorizationLink = service.getByRole('link', { name: '打开授权页', exact: true })
+    const cancel = service.getByRole('button', { name: '取消授权', exact: true })
     await expect(login).toBeEnabled()
     expect(context.pages()).toHaveLength(1)
+    expect(attempts).toBe(0)
     const openAuthorization = async () => {
       const opened = context.waitForEvent('page')
       await login.click()
       const popup = await opened
       await expect(popup).toHaveURL(url => url.origin === (isolated ? oauth : appOrigin) && url.pathname === '/authorize')
       await expect(popup.getByRole('heading', { name: '测试授权' })).toBeVisible()
+      await expect(authorizationLink).toHaveAttribute('href', popup.url())
       const authorization = new URL(popup.url())
       const callback = new URL(authorization.searchParams.get('redirect_uri')!)
       callback.search = new URLSearchParams({
@@ -544,7 +619,9 @@ test('官方插件显式登录、拒绝后可从原按钮再试，并能用卡�
     rejected.searchParams.delete('code')
     rejected.searchParams.set('error', 'access_denied')
     expect((await context.request.get(rejected.href)).status()).toBe(400)
-    await expect(dialog.getByRole('alert')).toBeVisible()
+    await expect(service.getByRole('alert')).toHaveText('授权已被拒绝，请重新登录。')
+    await expect(authorizationLink).toHaveCount(0)
+    await expect(service.getByRole('button', { name: /重试/ })).toHaveCount(0)
     await expect(login).toBeEnabled()
     if (!first.popup.isClosed()) await first.popup.close()
 
@@ -554,15 +631,174 @@ test('官方插件显式登录、拒绝后可从原按钮再试，并能用卡�
     await expect(cancel).toBeVisible()
     expect(second.popup.isClosed()).toBe(false)
     await cancel.click()
-    await expect(dialog).toHaveCount(0)
+    await expect(cancel).toHaveCount(0)
     if (!second.popup.isClosed()) await second.popup.close()
-    await expect(install).toBeEnabled()
-    await expect(installed).toHaveCount(0)
+    await expect(login).toBeEnabled()
+    await page.keyboard.press('Escape')
+    await expect(service).toHaveCount(0)
+    await expect(detail.getByRole('switch', { name: '启用 Vercel', exact: true })).toBeFocused()
+    await expect(installed).toBeVisible()
+    await installed.click()
+    await expect(detail.getByRole('button', { name: 'vercel-cli', exact: true })).toBeVisible()
+    const mcpSection = detail.getByRole('region', { name: 'MCP', exact: true })
+    const detailToggle = mcpSection.getByRole('switch')
+    await expect(detailToggle).not.toBeChecked()
+    await detailToggle.click()
+    await expect(service).toBeVisible()
+    expect(attempts).toBe(2)
+    const third = await openAuthorization()
+    expect(third.callback.searchParams.get('state')).not.toEqual(second.callback.searchParams.get('state'))
     expect((await context.request.get(first.callback.href)).status()).toBe(400)
     expect((await context.request.get(second.callback.href)).status()).toBe(400)
     expect(exchanges).toBe(0)
+    holdDiscovery = new Promise<void>(resolve => { releaseDiscovery = resolve })
+    failDiscovery = true
+    expect((await context.request.get(third.callback.href)).status()).toBe(200)
+    await expect.poll(() => discoveries).toBe(1)
+    await expect(service).toHaveCount(0)
+    await expect(detailToggle).toHaveAttribute('aria-busy', 'true')
+    await expect(detailToggle).not.toBeChecked()
+    expect(await mcpTools(page, 'vercel')).toEqual([])
+    await third.popup.close()
+
+    releaseDiscovery()
+    await expect.poll(() => mcpService(page, 'vercel')).toMatchObject({ status: 'connection_failed', hasCredential: true })
+    const issue = mcpSection.getByRole('alert')
+    await expect(issue).toContainText('暂时无法连接')
+    await expect(service).toHaveCount(0)
+    await expect(detailToggle).toBeEnabled()
+    expect(await mcpTools(page, 'vercel')).toEqual([])
+
+    failDiscovery = false
+    await detailToggle.click()
+    await expect(detailToggle).toBeChecked()
+    await expect.poll(() => mcpTools(page, 'vercel')).toEqual(['mcp__vercel__deployment_status'])
+    await expect(issue).toHaveCount(0)
+    await expect(service).toHaveCount(0)
+    expect(context.pages()).toHaveLength(1)
+    expect([attempts, exchanges]).toEqual([3, 1])
+
+    await detailToggle.click()
+    await expect.poll(() => mcpService(page, 'vercel')).toMatchObject({ status: 'disabled', hasCredential: true })
+    await expect(detailToggle).not.toBeChecked()
+    rejectCredential = true
+    await detailToggle.click()
+    await expect.poll(() => rejectedCredentials).toBeGreaterThan(0)
+    await expect(login).toBeEnabled()
+    await expect(authorizationLink).toHaveCount(0)
+    expect(context.pages()).toHaveLength(1)
+    expect([attempts, exchanges]).toEqual([3, 1])
   } finally {
+    releaseDiscovery()
     globalThis.fetch = network
-    await backend?.close()
+    try { await backend?.close() }
+    finally { await rm(applicationRoot, { recursive: true, force: true }) }
+  }
+})
+
+test('跨标签页卸载关闭原连接卡，迟到的授权回执不影响下一次安装', async ({ page, context }) => {
+  const vendor = 'https://mcp.vercel.com'
+  const oauth = 'https://oauth.vercel-fixture.test'
+  const applicationRoot = await oauthPluginPackages(vendor, 'vercel', 'notion')
+  const network = globalThis.fetch
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input)
+    if (url.href === vendor + '/mcp') return new Response(null, { status: 401, headers: {
+      'www-authenticate': `Bearer resource_metadata="${vendor}/.well-known/oauth-protected-resource"`,
+    } })
+    if (url.href === vendor + '/.well-known/oauth-protected-resource') {
+      return Response.json({ resource: vendor + '/mcp', authorization_servers: [oauth] })
+    }
+    if (url.href === oauth + '/.well-known/oauth-authorization-server') return Response.json({
+      issuer: oauth, authorization_endpoint: oauth + '/authorize', token_endpoint: oauth + '/token',
+      registration_endpoint: oauth + '/register', response_types_supported: ['code'], token_endpoint_auth_methods_supported: ['none'],
+    })
+    if (url.href === oauth + '/register') return Response.json({ ...JSON.parse(String(init?.body)), client_id: 'test-client' })
+    return network(input, init)
+  }
+  const oldAuthorization = deferred<URL>()
+  const allowOldResponse = deferred<void>()
+  const oldResponseDelivered = deferred<void>()
+  const allowCatalogRefresh = deferred<void>()
+  let backend: Awaited<ReturnType<typeof mcpTestServer>> | undefined
+  try {
+    backend = await mcpTestServer({ plugins: { applicationRoot } })
+    const { origin } = new URL(backend.url)
+    await authorize(page, backend.authUrl)
+    const plugins = await openPluginCatalog(page)
+    await plugins.getByRole('button', { name: 'Vercel', exact: true }).click()
+    const vercel = plugins.getByRole('article', { name: 'Vercel', exact: true })
+    await vercel.getByRole('button', { name: '安装', exact: true }).click()
+    const oldCard = page.getByRole('dialog', { name: /^连接 vercel$/i })
+    await expect(oldCard).toBeVisible()
+    const registered = (await mcpService(page, 'vercel'))!
+    expect(registered.status).toBe('authorization_required')
+    let oldDeletes = 0
+    await page.route(url => url.pathname.startsWith(`/api/mcp/servers/${registered.id}/oauth/`), route => {
+      if (route.request().method() === 'DELETE') oldDeletes++
+      return route.continue()
+    })
+    await page.route(`**/api/mcp/servers/${registered.id}/oauth`, async route => {
+      try {
+        const response = await route.fetch()
+        const attempt = await response.json()
+        oldAuthorization.resolve(new URL(attempt.authorizationUrl))
+        await allowOldResponse.promise
+        await route.fulfill({ response })
+      } catch (error) {
+        oldAuthorization.reject(error)
+        throw error
+      } finally { oldResponseDelivered.resolve() }
+    }, { times: 1 })
+    await context.route(url => url.origin === oauth && url.pathname === '/authorize', route =>
+      route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<h1>测试授权</h1>' }))
+    const opened = context.waitForEvent('page')
+    await oldCard.getByRole('button', { name: '使用 Vercel 登录', exact: true }).click()
+    const placeholder = await opened
+    const authorization = await oldAuthorization.promise
+    expect(placeholder.url()).toBe('about:blank')
+
+    const peer = await context.newPage()
+    await peer.goto(backend.url)
+    const peerPlugins = await openPluginCatalog(peer)
+    await peerPlugins.getByRole('button', { name: 'Vercel', exact: true }).click()
+    await peerPlugins.getByRole('article', { name: 'Vercel', exact: true }).getByRole('button', { name: '更多操作', exact: true }).click()
+    await peer.getByRole('menuitem', { name: '卸载', exact: true }).click()
+    await page.route('**/api/plugins', async route => {
+      if (route.request().method() === 'GET') await allowCatalogRefresh.promise
+      await route.continue()
+    })
+    await peer.getByRole('dialog', { name: '卸载 Vercel？', exact: true }).getByRole('button', { name: '卸载', exact: true }).click()
+    await expect.poll(() => mcpService(page, 'vercel')).toBeUndefined()
+    await expect(oldCard).toBeVisible()
+    allowCatalogRefresh.resolve()
+    await expect(oldCard).toHaveCount(0)
+    await expect(vercel.getByRole('button', { name: '安装', exact: true })).toBeEnabled()
+
+    await openPluginCatalog(page)
+    await plugins.getByRole('button', { name: 'Notion', exact: true }).click()
+    await plugins.getByRole('article', { name: 'Notion', exact: true }).getByRole('button', { name: '安装', exact: true }).click()
+    const newCard = page.getByRole('dialog', { name: /^连接 notion$/i })
+    await expect(newCard.getByRole('button', { name: '使用 Notion 登录', exact: true })).toBeEnabled()
+    await expect.poll(() => placeholder.isClosed()).toBe(true)
+    const newPopup = context.waitForEvent('page')
+    await newCard.getByRole('button', { name: '使用 Notion 登录', exact: true }).click()
+    const browser = await newPopup
+    await expect(browser.getByRole('heading', { name: '测试授权' })).toBeVisible()
+
+    allowOldResponse.resolve()
+    await oldResponseDelivered.promise
+    const oldCallback = new URL(authorization.searchParams.get('redirect_uri')!, origin)
+    oldCallback.search = new URLSearchParams({ state: authorization.searchParams.get('state')!, code: 'old-code', iss: oauth }).toString()
+    expect((await context.request.get(oldCallback.href)).status()).toBe(400)
+    await expect(newCard.getByRole('link', { name: '打开授权页', exact: true })).toHaveAttribute('href', browser.url())
+    expect(context.pages()).toHaveLength(3)
+    expect(oldDeletes).toBe(0)
+  } finally {
+    allowCatalogRefresh.resolve()
+    allowOldResponse.resolve()
+    globalThis.fetch = network
+    try { await backend?.close() }
+    finally { await rm(applicationRoot, { recursive: true, force: true }) }
   }
 })

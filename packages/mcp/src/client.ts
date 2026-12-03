@@ -29,6 +29,7 @@ interface CallAttempt {
   status?: number
   sessionExpired?: boolean
   networkFailed?: boolean
+  resumeSessionExpired?: boolean
 }
 
 export class McpOutcomeUnknownError extends Error {
@@ -78,7 +79,7 @@ export class McpClient {
     this.transport = new HttpTransport({
       url,
       headers: token ? { authorization: `Bearer ${token}` } : undefined,
-      reconnect: { maxRetries: 0 },
+      reconnect: { maxRetries: 2, initialDelayMs: 250, maxDelayMs: 1_000 },
       authProvider: authProvider && {
         token: authProvider.token,
         onUnauthorized: async context => {
@@ -136,10 +137,10 @@ export class McpClient {
         if (!attempt.sent || error instanceof McpAuthRequiredError ||
           error instanceof McpOAuthAuthorizationRequiredError || error instanceof McpRequestFailedError) throw error
         if (error instanceof McpSessionExpiredError && attempt.sessionExpired) throw error
-        if (attempt.networkFailed || (error instanceof TypeError && !signal.aborted)) this.disconnect()
         if (isExplicitFailure(error, attempt.status)) {
           throw new McpRequestFailedError()
         }
+        if (!signal.aborted && (attempt.networkFailed || attempt.resumeSessionExpired || error instanceof TypeError)) this.disconnect()
         throw new McpOutcomeUnknownError()
       } finally {
         controller.abort()
@@ -156,6 +157,8 @@ export class McpClient {
     }
     const message = isRpc && typeof init?.body === 'string' ? JSON.parse(init.body) as { method?: string } : undefined
     const attempt = message?.method === 'tools/call' ? this.calls.getStore() : undefined
+    const headers = new Headers(init?.headers)
+    const resumed = method === 'GET' && headers.has('last-event-id') ? this.calls.getStore() : undefined
     let signal = init?.signal
     if (attempt) {
       if (attempt.sent) throw new McpRequestFailedError('The MCP tool request has already been sent')
@@ -167,17 +170,24 @@ export class McpClient {
     } else if (message?.method === 'notifications/initialized') {
       const timeout = AbortSignal.timeout(this.timeoutMs)
       signal = signal ? AbortSignal.any([signal, timeout]) : timeout
+    } else if (resumed) {
+      signal = signal ? AbortSignal.any([signal, resumed.signal]) : resumed.signal
     }
     try {
       const response = await network(target, { ...init, signal, redirect: 'error' })
-      if (attempt) {
-        const session = new Headers(init?.headers).get('mcp-session-id')
-        attempt.status = response.status
-        attempt.sessionExpired = response.status === 404 && session !== null && /^[!-~]+$/.test(session)
+      if (attempt || resumed) {
+        const session = headers.get('mcp-session-id')
+        const expired = response.status === 404 && session !== null && /^[!-~]+$/.test(session)
+        if (resumed && expired) resumed.resumeSessionExpired = true
+        if (attempt) {
+          attempt.status = response.status
+          attempt.sessionExpired = expired
+        }
       }
       return response
     } catch (error) {
-      if (attempt && !signal?.aborted) attempt.networkFailed = true
+      const call = attempt ?? resumed
+      if (call && !signal?.aborted) call.networkFailed = true
       throw error
     }
   }

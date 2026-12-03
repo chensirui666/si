@@ -67,7 +67,7 @@ it('reports cleanup failure after commit and retries it on startup without rever
   vi.spyOn(store.credentials, 'prune').mockRejectedValueOnce(new Error('injected cleanup failure'));
   const result = await store.save({ ...input, token: 'replacement-token' }, first.id);
   expect(result.error).toContain('could not be cleaned up');
-  expect(await store.load()).toEqual({ value: [result.value] });
+  expect(await store.load()).toEqual({ value: [result.value], plugins: [] });
   await expect(store.credentials.load(credentialBinding(first))).rejects.toThrow(/missing/);
 
   vi.spyOn(store.credentials, 'prune').mockRejectedValueOnce(new Error('injected cleanup failure'));

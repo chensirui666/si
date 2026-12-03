@@ -1,17 +1,30 @@
+import { createHash } from 'node:crypto'
 import { readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { isMap, parseDocument } from 'yaml'
 import { gitBoundary } from './project-context.js'
 import { errorCode, readRegularFile, tooLarge } from './regular-file.js'
 
-export type SkillSource = 'project-si' | 'project-agents' | 'user-si' | 'user-agents' | 'bundled'
+export type SkillSource = 'project-si' | 'project-agents' | 'user-si' | 'user-agents' | 'bundled' | 'plugin'
 export type SkillSummary = {
   name: string
   description: string
   source: SkillSource
   path: string
+  packageRoot?: string
   disableModelInvocation: boolean
+}
+export type PluginSkillSource = { path: string; root: string }
+export type PersonalSkill = SkillSummary & { source: 'user-si' | 'user-agents'; id: string }
+export type SkillDiscoveryOptions = {
+  home?: string
+  applicationRoot?: string
+  disabledPersonalSkills?: readonly string[]
+  pluginSkills?: readonly PluginSkillSource[]
+  pluginSkillsComplete?: boolean
+  personalSkillSettingsUnknown?: boolean
+  personalOnly?: boolean
 }
 export type SkillInvocation = Pick<SkillSummary, 'name' | 'source'> & (
   | { status: 'loaded'; body: string; directory: string }
@@ -25,7 +38,7 @@ const validName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 class InvalidSkill extends Error {}
 
-async function readSkill(path: string) {
+export async function readSkill(path: string) {
   const buffer = await readRegularFile(path, maxSkillBytes)
   if (buffer === tooLarge) throw new InvalidSkill('说明文件超过 256 KiB。')
   if (!buffer) throw new InvalidSkill('说明文件必须是普通文件。')
@@ -55,9 +68,20 @@ function failureReason(error: unknown) {
   return '无法读取说明文件。'
 }
 
-export async function loadSkill({ name, source, path }: SkillSummary): Promise<SkillInvocation> {
+async function checkedSkillPath(path: string, packageRoot?: string): Promise<string> {
+  const real = await realpath(path)
+  if (packageRoot !== undefined) {
+    const relativePath = relative(packageRoot, real)
+    if (!relativePath || relativePath === '..' || relativePath.startsWith('..' + sep) || isAbsolute(relativePath)) {
+      throw new InvalidSkill('说明文件必须位于所属插件包内。')
+    }
+  }
+  return real
+}
+
+export async function loadSkill({ name, source, path, packageRoot }: SkillSummary): Promise<SkillInvocation> {
   try {
-    const skill = await readSkill(path)
+    const skill = await readSkill(packageRoot ? await checkedSkillPath(path, packageRoot) : path)
     if (skill.name !== name) throw new InvalidSkill('说明文件中的 Skill 名称已变更。')
     return { name, source, status: 'loaded', body: skill.body, directory: dirname(path) }
   } catch (error) {
@@ -65,27 +89,39 @@ export async function loadSkill({ name, source, path }: SkillSummary): Promise<S
   }
 }
 
-export async function discoverSkills(cwd: string, options: { home?: string; applicationRoot?: string } = {}) {
+export function managedSkillId(kind: 'personal' | 'plugin', ...identity: string[]): string {
+  return createHash('sha256').update(JSON.stringify([kind, ...identity])).digest('hex')
+}
+
+async function scanSkills(cwd: string, options: SkillDiscoveryOptions) {
   const home = options.home ?? homedir()
   const personalSi = join(home, '.si', 'skills')
   const personalAgents = join(home, '.agents', 'skills')
   const personalRoots = new Set(await Promise.all([personalSi, personalAgents].map(path => realpath(path).catch(() => path))))
   const skills = new Map<string, SkillSummary>()
   const files = new Set<string>()
+  const personalSkills: PersonalSkill[] = []
+  const disabledPersonalSkills = new Set(options.disabledPersonalSkills)
   const diagnostics: { path: string; reason: string }[] = []
-  let complete = true
+  let complete = options.pluginSkillsComplete !== false
   function report(path: string, reason: string, incomplete: boolean) {
     diagnostics.push({ path, reason })
     if (incomplete) complete = false
   }
 
-  async function add(path: string, source: SkillSource) {
+  async function add(path: string, source: SkillSource, packageRoot?: string) {
     try {
-      const real = await realpath(path)
+      if (packageRoot) packageRoot = await realpath(packageRoot)
+      const real = await checkedSkillPath(path, packageRoot)
       if (files.has(real)) return
-      const { body: _body, ...skill } = await readSkill(path)
+      const { body: _body, ...skill } = await readSkill(packageRoot ? real : path)
       files.add(real)
-      if (!skills.has(skill.name)) skills.set(skill.name, { ...skill, source, path })
+      const personal = source === 'user-si' || source === 'user-agents'
+      const id = personal || disabledPersonalSkills.size ? managedSkillId('personal', real) : undefined
+      if (personal && id) personalSkills.push({ ...skill, source, path, id })
+      if (id && disabledPersonalSkills.has(id)) return
+      if (personal && options.personalSkillSettingsUnknown) skill.disableModelInvocation = true
+      if (!skills.has(skill.name)) skills.set(skill.name, { ...skill, source, path, ...(packageRoot && { packageRoot }) })
     } catch (error) {
       report(path, failureReason(error), !(error instanceof InvalidSkill))
     }
@@ -123,14 +159,27 @@ export async function discoverSkills(cwd: string, options: { home?: string; appl
     await visit(root)
   }
 
-  const workspace = resolve(cwd)
-  await scan(join(workspace, '.si', 'skills'), 'project-si')
-  for (let current = workspace;; current = dirname(current)) {
-    await scan(join(current, '.agents', 'skills'), 'project-agents')
-    if (current === dirname(current) || await gitBoundary(current)) break
+  if (!options.personalOnly) {
+    const workspace = resolve(cwd)
+    await scan(join(workspace, '.si', 'skills'), 'project-si')
+    for (let current = workspace;; current = dirname(current)) {
+      await scan(join(current, '.agents', 'skills'), 'project-agents')
+      if (current === dirname(current) || await gitBoundary(current)) break
+    }
   }
   await scan(personalSi, 'user-si')
   await scan(personalAgents, 'user-agents')
   if (options.applicationRoot) await scan(join(options.applicationRoot, 'resources', 'skills'), 'bundled')
-  return { skills: [...skills.values()], complete, diagnostics }
+  for (const source of options.pluginSkills ?? []) await add(source.path, 'plugin', source.root)
+  return { skills: [...skills.values()], personalSkills, complete, diagnostics }
+}
+
+export async function discoverSkills(cwd: string, options: SkillDiscoveryOptions = {}) {
+  const { personalSkills: _personal, ...catalog } = await scanSkills(cwd, options)
+  return catalog
+}
+
+export async function discoverPersonalSkills(home = homedir()) {
+  const { personalSkills: skills, complete, diagnostics } = await scanSkills(home, { home, personalOnly: true })
+  return { skills, complete, diagnostics }
 }

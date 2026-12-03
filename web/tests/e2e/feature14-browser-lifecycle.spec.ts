@@ -3,7 +3,7 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from './chinese-fixture'
-import { installBrowserPlugin, mcpTestServer, openMcpSettings, runMcpTask, type McpModelRequest } from './mcp-test-utils'
+import { installBrowserPlugin, mcpTestServer, openPluginCatalog, runMcpTask, type McpModelRequest } from './mcp-test-utils'
 import { addWorkspace, authorize, observe, openSession, saveKey, seedSession } from './test-utils'
 
 test('Feature 14 Chromium per-session state survives a switch and resets after idle cleanup', async ({ page, context }) => {
@@ -53,6 +53,7 @@ test('Feature 14 Chromium per-session state survives a switch and resets after i
         ...snapshot] as const
     }
     backend = await mcpTestServer({
+      browserPackageFixture: true,
       sessionIdleMs: 900,
       modelOptions: { fetch: async (_url, init) => {
         const body = JSON.parse(String(init?.body)) as McpModelRequest
@@ -122,22 +123,19 @@ test('Feature 14 Chromium per-session state survives a switch and resets after i
     expect(fresh.resultText).toContain(empty)
     expect(fresh.resultText).not.toContain(marker)
 
-    const catalog = await openMcpSettings(page)
-    await page.getByRole('button', { name: '官方插件', exact: true }).click()
-    const toggle = (group: string) => catalog.getByRole('list', { name: group, exact: true })
-      .getByRole('switch', { name: '启用 浏览器操控', exact: true })
-    const recommendedToggle = toggle('推荐')
-    const categoryToggle = toggle('网页验证与排错')
-    await expect(recommendedToggle).toBeChecked()
-    await expect(categoryToggle).toBeChecked()
-    await expect(catalog.getByText('已安装', { exact: true })).toHaveCount(0)
-    await recommendedToggle.click()
-    await expect(recommendedToggle).not.toBeChecked()
-    await expect(categoryToggle).not.toBeChecked()
-    await categoryToggle.click()
-    await expect(recommendedToggle).toBeChecked({ timeout: 20_000 })
-    await expect(categoryToggle).toBeChecked()
-    await expect(catalog.getByRole('article', { name: '浏览器操控', exact: true })).toHaveCount(0)
+    const catalog = await openPluginCatalog(page)
+    await expect(catalog.getByRole('button', { name: '浏览器操控', exact: true })).toHaveCount(1)
+    await catalog.getByRole('button', { name: '插件设置', exact: true }).click()
+    const installed = catalog.getByRole('tabpanel', { name: '插件', exact: true })
+    const toggle = installed.getByRole('switch', { name: '启用 浏览器操控', exact: true })
+    await expect(toggle).toBeChecked()
+    await toggle.click()
+    await expect(toggle).not.toBeChecked()
+    await installed.getByRole('button', { name: '浏览器操控', exact: true }).click()
+    await catalog.getByRole('button', { name: '管理 browser', exact: true }).click()
+    const mcp = catalog.getByRole('article', { name: 'browser', exact: true })
+    await expect(mcp.getByRole('switch')).not.toBeChecked()
+    await expect(mcp.getByRole('switch')).toBeDisabled()
   } finally {
     try { await backend?.close() }
     finally {

@@ -1,8 +1,15 @@
 import type { McpOAuthServerStore, McpOAuthState, McpSignInRedirect } from '@agent-learning/mcp';
 
 export interface McpOAuthStartView {
+  /** The outcome for this attempt appears in the service snapshot. */
   attemptId: string;
-  authorizationUrl: string;
+  /** Omitted when the stored grant could be refreshed without a browser. */
+  authorizationUrl?: string;
+}
+
+export interface McpOAuthResult {
+  attemptId: string;
+  status: 'succeeded' | 'denied' | 'expired' | 'failed' | 'cancelled';
 }
 
 export function temporaryOAuthStore(durable: McpOAuthServerStore, state: McpOAuthState | undefined) {

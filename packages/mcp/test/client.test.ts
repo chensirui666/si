@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   McpClient, McpOutcomeUnknownError, McpRequestFailedError, McpSessionExpiredError,
   validateMcpArguments, type McpFetch,
@@ -14,12 +14,15 @@ function rpcResult(id: number | undefined, result: unknown, headers?: Record<str
   return Response.json({ jsonrpc: '2.0', id, result }, { headers })
 }
 
-async function connected(reply: Reply, session = 'test-session', tools: unknown[] = [definition]) {
+async function connected(reply: Reply, session = 'test-session', tools: unknown[] = [definition], resume?: (event: string) => Response) {
   const calls: RpcMessage[] = []
   const fetch: McpFetch = async (target, init) => {
     expect(String(target)).toBe(url)
     expect(init?.redirect).toBe('error')
-    if (init?.method === 'GET' || init?.method === 'DELETE') return new Response(null, { status: 405 })
+    if (init?.method === 'GET' || init?.method === 'DELETE') {
+      const event = new Headers(init.headers).get('last-event-id')
+      return event && resume ? resume(event) : new Response(null, { status: 405 })
+    }
     const message = JSON.parse(String(init?.body)) as RpcMessage
     if (message.method === 'initialize') {
       return rpcResult(message.id, {
@@ -71,6 +74,100 @@ describe('Streamable HTTP', () => {
     await client.close()
     expect(closes).toBe(1)
     expect(calls).toHaveLength(1)
+  })
+
+  it('resumes the response of a sent tool call with its event ID without sending it twice', async () => {
+    const events: string[] = []
+    let id: number | undefined
+    const sse = (body: string) => new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+    const { client, calls } = await connected(message => {
+      id = message.id
+      return sse('retry: 1\nid: cursor-1\ndata: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n\n')
+    }, undefined, [definition], cursor => {
+      events.push(cursor)
+      if (events.length === 1) throw new TypeError('fetch failed')
+      return sse(`data: ${JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'resumed' }] } })}\n\n`)
+    })
+    try {
+      await expect(client.callTool('lookup', {})).resolves.toMatchObject({ content: [{ text: 'resumed' }] })
+      expect(events).toEqual(['cursor-1', 'cursor-1'])
+      expect(calls).toHaveLength(1)
+      await expect(client.listTools()).resolves.toEqual([definition])
+    } finally { await client.close() }
+  })
+
+  it('disconnects when both response resume requests fail without sending the tool again', async () => {
+    const resume = vi.fn(() => { throw new TypeError('fetch failed') })
+    const { client, calls } = await connected(() => new Response('retry: 1\nid: cursor\ndata:\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    }), undefined, [definition], resume)
+    const closed = vi.fn()
+    client.onClose(closed)
+    try {
+      await expect(client.callTool('lookup', {})).rejects.toBeInstanceOf(McpOutcomeUnknownError)
+      expect(resume.mock.calls).toEqual([['cursor'], ['cursor']])
+      expect(calls).toHaveLength(1)
+      await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce(), { timeout: 500 })
+    } finally { await client.close() }
+  })
+
+  it('leaves the connection usable when the caller aborts after a failed resume', async () => {
+    const controller = new AbortController()
+    const resume = vi.fn()
+      .mockImplementationOnce(() => { throw new TypeError('fetch failed') })
+      .mockImplementationOnce(() => { controller.abort(); throw controller.signal.reason })
+    const { client, calls } = await connected(() => new Response('retry: 1\nid: cursor\ndata:\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    }), undefined, [definition], resume)
+    try {
+      await expect(client.callTool('lookup', {}, { signal: controller.signal })).rejects.toBeInstanceOf(McpOutcomeUnknownError)
+      expect(resume).toHaveBeenCalledTimes(2)
+      expect(calls).toHaveLength(1)
+      await expect(client.listTools()).resolves.toEqual([definition])
+    } finally { await client.close() }
+  })
+
+  it('leaves the connection usable when a later resume delivers a definite tool error', async () => {
+    let id: number | undefined
+    const sse = (body: string) => new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+    const resume = vi.fn()
+      .mockImplementationOnce(() => { throw new TypeError('fetch failed') })
+      .mockImplementationOnce(() => sse(`data: ${JSON.stringify({
+        jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid arguments' },
+      })}\n\n`))
+    const { client, calls } = await connected(message => {
+      id = message.id
+      return sse('retry: 1\nid: cursor\ndata:\n\n')
+    }, undefined, [definition], resume)
+    try {
+      await expect(client.callTool('lookup', {})).rejects.toBeInstanceOf(McpRequestFailedError)
+      expect(resume).toHaveBeenCalledTimes(2)
+      expect(calls).toHaveLength(1)
+      await expect(client.listTools()).resolves.toEqual([definition])
+    } finally { await client.close() }
+  })
+
+  it('keeps a sent tool call with no recoverable stream cursor as unknown', async () => {
+    const { client, calls } = await connected(() => new Response(': stream ended\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    }))
+    try {
+      await expect(client.callTool('lookup', {})).rejects.toBeInstanceOf(McpOutcomeUnknownError)
+      expect(calls).toHaveLength(1)
+    } finally { await client.close() }
+  })
+
+  it('keeps the result unknown when the resume request finds the session expired', async () => {
+    const { client, calls } = await connected(() => new Response('id: cursor\ndata:\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    }), undefined, [definition], () => new Response(null, { status: 404 }))
+    let closes = 0
+    client.onClose(() => { closes++ })
+    try {
+      await expect(client.callTool('lookup', {})).rejects.toBeInstanceOf(McpOutcomeUnknownError)
+      expect(calls).toHaveLength(1)
+    } finally { await client.close() }
+    expect(closes).toBe(1)
   })
 
   it('preserves explicit remote error results without disconnecting', async () => {

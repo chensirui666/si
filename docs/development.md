@@ -104,7 +104,9 @@ MODEL_LIVE_KEY_FILE=/absolute/path/to/test.env npm --prefix packages/server run 
 
 从主侧栏「插件」安装浏览器操控，或添加 HTTP、stdio MCP。浏览器工具在当前聊天首次调用时才启动独立 Chromium。安装优先复用后端机器上的 Chrome，找不到时会在安装卡片中请用户确认下载。普通聊天可以通过 `tool_search` 找到 `browser_navigate`、`browser_click` 和 `browser_snapshot`。
 
-安装需要授权的官方插件时，先等待「安装」按钮完成前置检查，再在安装卡片中点击服务商登录按钮。登录链接准备好后，后台最多等待浏览器返回授权结果 10 分钟。授权失败时可在同一张卡片再次点登录。连接失败时，卡片会根据授权是否仍有效提供下一步操作。
+「插件」页从 `marketplace.json` 读取发行目录。点击「安装」后，SI 将固定提交的包下载到本机并校验。登记完成后，包内启用的 Skill 可在聊天中使用。进入「插件设置 → MCP」可以准备浏览器依赖、填写访问令牌或登录厂商。登录链接打开后有效期为 5 分钟，取消或拒绝授权后可以在同一处重新登录。
+
+启动时，SI 在后台更新 Git 市场，再检查本机插件是否有新版本。包更新失败时，插件详情的「更新」可重试，期间继续使用已安装版本。插件、MCP 和 Skill 均可分别启停。浏览器操控、GitLab.com 与 Atlassian v2 从 [SI-plugin](https://github.com/chensirui666/SI-plugin) 的固定提交下载。应用源码中的 `resources/plugins/` 用于受控测试。
 
 受控模型和真实浏览器使用同一个保存按钮修复流程。提供测试 dotenv 文件位置后，也会由真实 DeepSeek 执行该流程。
 
@@ -125,3 +127,5 @@ npm --prefix web run test:e2e -- mcp.spec.ts
 ```
 
 复跑 Notion 真实验收时，在 `web/tests/e2e/mcp.live.spec.ts` 的用例 30 所需变量之外设置 `MCP_CLIENT_METADATA_BASE_URL`。用例会核对浏览器实际使用该文件的 URL，并确认零次自动登记、成功换取令牌以及页面工具返回真实结果。
+
+GitHub 插件使用 SI MCP GitHub App。测试时通过服务端环境配置 `SI_GITHUB_MCP_CLIENT_ID` 和 `SI_GITHUB_MCP_CLIENT_SECRET`，在端口 3000 启动 SI。GitHub App 中登记的回调须为 `http://127.0.0.1:3000/api/mcp/oauth/callback`。用已授予该 App 访问权限的测试仓库验证只读 Issue 查询。

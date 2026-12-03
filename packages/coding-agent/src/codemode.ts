@@ -81,14 +81,14 @@ export function createCodeModeTool(discover?: (tools: readonly ExecutableTool[])
       + 'Use await tools.read({path}), tools.find({pattern}), or other tools listed in ALL_TOOLS as {name, description}. '
       + 'Text tools return strings. Calls reject on failure. Return a value or use text(value) and image(block) to emit output. '
       + 'For delegation, use tools.subagent({action:"run", background:false, tasks:[...]}). The returned tasks are in request order. Each item has sessionId (when created), status, and reply or error.'
-      + (discover ? ' Use await searchTools(query, {limit:8}) to find MCP tools, await describeTool(name) for the input schema, then await tools[name](args).' : ''),
+      + (discover ? ' Use await searchTools(query, {limit:8}) to find MCP tools, await describeTool(name) for the input schema, then await callTool(name, args).' : ''),
     promptSnippet: '用 JavaScript 组合工具并筛选结果。脚本用 await 处理有先后依赖的调用。',
     nestedExecution: true,
     executionMode: 'sequential',
     validateArguments: args => Check(parameters, args) && Boolean(args.code.trim()),
     async execute(args, execution) {
       if (!Check(parameters, args) || !args.code.trim()) throw new Error('Code Mode 需要非空代码，timeoutMs 必须为 1 至 600000 的整数。')
-      const { signal, executeTool, nestedTools } = execution
+      const { signal, executeTool, nestedTools, discoverNestedTools } = execution
       if (!executeTool || !nestedTools) throw new Error('Code Mode 缺少会话工具入口。')
       const timeout = args.timeoutMs ?? DEFAULT_TIMEOUT
       const start = performance.now()
@@ -105,7 +105,20 @@ export function createCodeModeTool(discover?: (tools: readonly ExecutableTool[])
         const bindings = nestedTools()
         const remaining = Math.ceil(timeout - (performance.now() - start))
         if (remaining <= 0) throw new Error(`Code Mode 超时（${timeout} 毫秒）。`)
-        const currentMcp = () => discover?.(bindings) ?? []
+        const currentMcp = async (query: string, exact: boolean, signal: AbortSignal) => {
+          if (!discover) return []
+          return discover(discoverNestedTools ? await discoverNestedTools(query, exact, signal) : bindings)
+        }
+        const execute = async (name: string, input: unknown, toolSignal: AbortSignal) => {
+          const outcome = await executeTool(name, input === undefined ? {} : input, toolSignal)
+          const blocks = outcome.result.content
+          const text = blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
+          if (outcome.result.isError) throw new Error(text || `${name} 未成功执行。`)
+          const structured = name === 'subagent' && outcome.details.find(isScriptDelegation)
+          if (structured && !outcome.rewritten) return { tasks: structured.tasks }
+          if (blocks.every(block => block.type === 'text')) return text
+          return blocks.length === 1 ? blocks[0] : blocks
+        }
         sandbox = new CodemodeSandbox({
           timeoutMs: remaining,
           memoryLimitBytes: MAX_MEMORY,
@@ -117,35 +130,34 @@ export function createCodeModeTool(discover?: (tools: readonly ExecutableTool[])
           },
           tools: bindings.map(tool => ({
             name: tool.name, description: tool.description, inputSchema: tool.parameters as CodemodeJsonSchema,
-            async execute(input, { signal: toolSignal }) {
-              const outcome = await executeTool(tool.name, input === undefined ? {} : input, toolSignal)
-              const blocks = outcome.result.content
-              const text = blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
-              if (outcome.result.isError) throw new Error(text || `${tool.name} 未成功执行。`)
-              const structured = tool.name === 'subagent' && outcome.details.find(isScriptDelegation)
-              if (structured && !outcome.rewritten) return { tasks: structured.tasks }
-              if (blocks.every(block => block.type === 'text')) return text
-              return blocks.length === 1 ? blocks[0] : blocks
-            },
+            execute: (input, { signal }) => execute(tool.name, input, signal),
           })),
           globals: [{
             name: 'searchTools', spread: true,
-            execute(args) {
+            async execute(args, { signal }) {
               const [query, options] = args as [unknown, { limit?: unknown }?]
               if (typeof query !== 'string') throw new Error('searchTools 需要字符串查询。')
               const limit = options?.limit ?? 8
               if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit <= 0) throw new Error('limit 必须为正整数。')
-              return rankCandidates(query, currentMcp(), limit).map(({ binding, description }) =>
+              return rankCandidates(query, await currentMcp(query, false, signal), limit).map(({ binding, description }) =>
                 ({ name: binding.name, description: description.split('\n', 1)[0] }))
             },
           }, {
             name: 'describeTool',
-            execute(name) {
+            async execute(name, { signal }) {
               if (typeof name !== 'string') throw new Error('describeTool 需要工具名称。')
-              const candidate = currentMcp().find(item => item.binding.name === name)
+              const candidate = (await currentMcp(name, true, signal)).find(item => item.binding.name === name)
               if (!candidate) return undefined
               const { binding } = candidate
               return { name, description: binding.tool.description ?? '', inputSchema: binding.tool.inputSchema }
+            },
+          }, {
+            name: 'callTool', spread: true,
+            async execute(args, { signal }) {
+              const [name, input] = args as [unknown, unknown]
+              if (typeof name !== 'string') throw new Error('callTool 需要工具名称。')
+              if (!nestedTools().some(tool => tool.name === name)) await currentMcp(name, true, signal)
+              return execute(name, input, signal)
             },
           }],
         })

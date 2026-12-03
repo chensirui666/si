@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WebServer, type WebServerOptions } from '@agent-learning/server'
@@ -6,6 +6,7 @@ import type { McpServerView } from '@agent-learning/server/protocol'
 import type { ToolCall } from '@agent-learning/model'
 import { expect, type Page } from './chinese-fixture'
 import { addWorkspace, authorize, observe, saveKey, seedSession } from './test-utils'
+import { siPluginSourceFixture } from './si-plugin-source'
 
 export type McpModelRequest = {
   messages: { role: string; content?: string | null; tool_call_id?: string }[]
@@ -27,18 +28,26 @@ export function declaredToolNames(request: McpModelRequest) {
   return (request.tools ?? []).map(tool => tool.function.name)
 }
 
-export async function mcpTestServer(options: Pick<WebServerOptions, 'modelOptions' | 'mcpClientMetadataBaseUrl' | 'sessionIdleMs'> = {}) {
+export async function mcpTestServer({ browserPackageFixture, ...options }: Pick<WebServerOptions,
+  'modelOptions' | 'mcpClientMetadataBaseUrl' | 'sessionIdleMs' | 'plugins'> & { browserPackageFixture?: boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'si-mcp-e2e-'))
   const cwd = join(root, 'workspace')
-  await mkdir(cwd)
-  const server = new WebServer({
-    port: 0, directoryPicker: async () => cwd, globalContextDirectory: root, skillHome: join(root, 'home'),
-    extensionsDirectory: join(root, 'extensions'), mcpConfigDirectory: join(root, 'mcp'),
-    browserSecretPath: join(root, 'browser.json'), modelAuthPath: join(root, 'auth.json'),
-    sessionPath: join(root, 'sessions.sqlite'), workspacePath: join(root, 'workspaces.json'),
-    webSettingsPath: join(root, 'settings.json'), ...options,
-  })
   try {
+    await mkdir(cwd)
+    const plugins: WebServerOptions['plugins'] = { refreshOnStart: false, ...options.plugins }
+    if (browserPackageFixture) {
+      const source = await siPluginSourceFixture(['browser'])
+      await writeFile(join(root, 'marketplace.json'), JSON.stringify({ name: 'si-fixture', plugins: source.entries }))
+      plugins.applicationRoot = root
+      plugins.fetch = async input => source.respond(input) ?? new Response(null, { status: 404 })
+    }
+    const server = new WebServer({
+      port: 0, directoryPicker: async () => cwd, globalContextDirectory: root, skillHome: join(root, 'home'),
+      extensionsDirectory: join(root, 'extensions'), mcpConfigDirectory: join(root, 'mcp'),
+      browserSecretPath: join(root, 'browser.json'), modelAuthPath: join(root, 'auth.json'),
+      sessionPath: join(root, 'sessions.sqlite'), workspacePath: join(root, 'workspaces.json'),
+      webSettingsPath: join(root, 'settings.json'), ...options, plugins,
+    })
     const entry = await server.start()
     return { ...entry, cwd, home: join(root, 'home'), async close() {
       try { await server.close() }
@@ -55,16 +64,58 @@ async function selectContentArea(page: Page, name: '首页' | '插件') {
   await page.getByRole('option', { name, exact: true }).click()
 }
 
+async function showPluginArea(page: Page) {
+  const plugins = page.getByRole('region', { name: '插件', exact: true })
+  if (!(await plugins.isVisible())) await selectContentArea(page, '插件')
+  return plugins
+}
+
+export async function openPluginCatalog(page: Page) {
+  const plugins = await showPluginArea(page)
+  if (!(await plugins.getByRole('heading', { name: '官方插件', exact: true }).isVisible())) {
+    const back = plugins.getByRole('button', { name: '官方插件', exact: true })
+    if (await back.isVisible()) await back.click()
+    else await page.getByRole('complementary', { name: '侧栏', exact: true })
+      .getByRole('button', { name: '官方插件', exact: true }).click()
+  }
+  return plugins
+}
+
 export async function openMcpSettings(page: Page, name?: string) {
-  const settings = page.getByRole('region', { name: '插件', exact: true })
-  if (!(await settings.isVisible())) await selectContentArea(page, '插件')
+  const plugins = await showPluginArea(page)
+  const panel = plugins.getByRole('tabpanel', { name: 'MCP', exact: true })
+  if (await panel.isVisible()) {
+    if (name) await selectMcpServer(page, name)
+    else {
+      const back = panel.getByRole('button', { name: '返回 MCP', exact: true })
+      if (await back.isVisible()) await back.click()
+    }
+    return plugins
+  }
+  const tab = plugins.getByRole('tab', { name: 'MCP', exact: true })
+  if (!(await tab.isVisible())) {
+    const settings = plugins.getByRole('button', { name: '插件设置', exact: true })
+    if (await settings.isVisible()) await settings.click()
+    else {
+      await openPluginCatalog(page)
+      await plugins.getByRole('button', { name: '插件设置', exact: true }).click()
+    }
+  }
+  if (await tab.getAttribute('aria-selected') !== 'true') await tab.click()
   if (name) await selectMcpServer(page, name)
-  return settings
+  return plugins
 }
 
 export async function selectMcpServer(page: Page, name: string) {
-  await page.getByRole('navigation', { name: '已安装', exact: true }).getByRole('button', { name, exact: true }).click()
-  return page.getByRole('region', { name: '插件', exact: true }).getByRole('article', { name, exact: true })
+  const panel = page.getByRole('tabpanel', { name: 'MCP', exact: true })
+  const detail = panel.getByRole('article', { name, exact: true })
+  if (!(await detail.isVisible())) {
+    const back = panel.getByRole('button', { name: '返回 MCP', exact: true })
+    if (await back.isVisible()) await back.click()
+    await panel.getByRole('button', { name, exact: true }).click()
+  }
+  await expect(detail).toBeVisible()
+  return detail
 }
 
 export async function returnToChat(page: Page) {
@@ -72,15 +123,23 @@ export async function returnToChat(page: Page) {
 }
 
 export async function installBrowserPlugin(page: Page) {
-  const plugins = await openMcpSettings(page)
-  await plugins.getByRole('list', { name: '推荐', exact: true }).getByRole('button', { name: '浏览器操控', exact: true }).click()
-  await plugins.getByRole('button', { name: '安装', exact: true }).click()
-  const toggle = plugins.getByRole('switch', { name: '启用 浏览器操控', exact: true })
-  const download = page.getByRole('dialog', { name: '安装 浏览器操控', exact: true })
-    .getByRole('button', { name: '下载并安装', exact: true })
-  await expect(download.or(toggle).first()).toBeVisible({ timeout: 40_000 })
-  if (await download.isVisible()) await download.click()
-  await expect(toggle).toBeChecked({ timeout: 200_000 })
+  const plugins = await openPluginCatalog(page)
+  await plugins.getByRole('button', { name: '浏览器操控', exact: true }).click()
+  const plugin = plugins.getByRole('article', { name: '浏览器操控', exact: true })
+  await plugin.getByRole('button', { name: '安装', exact: true }).click()
+  const connection = page.getByRole('dialog', { name: /^连接 browser$/i })
+  const installed = plugin.getByRole('switch', { name: '启用 浏览器操控', exact: true })
+  await expect(installed.or(connection).first()).toBeVisible({ timeout: 120_000 })
+  const prepare = connection.getByRole('button', { name: '下载并安装', exact: true })
+  const ready = () => mcpService(page, 'browser')
+  const configured = async () => {
+    const service = await ready()
+    return service?.status === 'connected' || await prepare.isVisible()
+  }
+  await expect.poll(configured, { timeout: 45_000 }).toBe(true)
+  if (await prepare.isVisible()) await prepare.click()
+  await expect.poll(ready, { timeout: 200_000 }).toMatchObject({ status: 'connected' })
+  if (await connection.isVisible()) await page.keyboard.press('Escape')
   await returnToChat(page)
 }
 
@@ -88,9 +147,8 @@ export async function registerMcpServer(settings: Awaited<ReturnType<typeof open
   name: string; url: string; token?: string
 }) {
   const page = settings.page()
-  const add = settings.getByRole('button', { name: '添加自定义 MCP 服务器', exact: true })
-  if (!(await add.isVisible())) await page.getByRole('button', { name: '官方插件', exact: true }).click()
-  await add.click()
+  await openMcpSettings(page)
+  await settings.getByRole('button', { name: '添加自定义 MCP 服务器', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '添加自定义 MCP 服务器', exact: true })
   await dialog.getByLabel('服务名称').fill(config.name)
   await dialog.getByLabel('服务地址').fill(config.url)
@@ -102,16 +160,20 @@ export async function registerMcpServer(settings: Awaited<ReturnType<typeof open
     await page.getByRole('option', { name: '浏览器 OAuth', exact: true }).click()
   }
   await dialog.getByRole('button', { name: '保存', exact: true }).click()
-  const detail = settings.getByRole('article', { name: config.name, exact: true })
+  const detail = page.getByRole('article', { name: config.name, exact: true, includeHidden: true })
   await expect(detail).toBeVisible()
   return detail
 }
 
-export async function mcpTools(page: Page, name: string) {
+export async function mcpService(page: Page, name: string) {
   const response = await page.request.get(new URL('/api/mcp/servers', page.url()).href)
   expect(response.ok()).toBe(true)
   const { servers } = await response.json() as { servers: McpServerView[] }
-  return servers.find(server => server.name === name)?.tools.map(tool => tool.name)
+  return servers.find(server => server.name === name)
+}
+
+export async function mcpTools(page: Page, name: string) {
+  return (await mcpService(page, name))?.tools.map(tool => tool.name)
 }
 
 export async function setupMcpChat(page: Page, authUrl: string, modelKey: string) {

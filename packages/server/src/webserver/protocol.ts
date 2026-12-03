@@ -13,7 +13,7 @@ export type {
 export { isPermissionMode } from '@agent-learning/coding-agent/permissions'
 export type { WorkspaceView } from '../workspaces.js'
 export type { WebSettingsView } from '../web-settings.js'
-export type { McpOAuthStartView, McpServerView, OfficialPluginView } from '@agent-learning/coding-agent'
+export type { McpOAuthResult, McpOAuthStartView, McpServerView, ManagedSkillView, PluginView } from '@agent-learning/coding-agent'
 
 export type SaveMcpServerRequest = { name: string } & ({
   transport?: 'http'
@@ -24,7 +24,7 @@ export type SaveMcpServerRequest = { name: string } & ({
   clientSecret?: string
 } | { transport: 'stdio'; command: string; args: string[] })
 
-export type WorkspaceSkills = { skills: Omit<SkillSummary, 'path'>[]; complete: boolean }
+export type WorkspaceSkills = { skills: Omit<SkillSummary, 'path' | 'packageRoot'>[]; complete: boolean }
 export type SkillInvocationView = Pick<SkillInvocation, 'name' | 'source'> &
   ({ status: 'loaded' } | { status: 'failed'; reason: string })
 export type ConversationMessage = Omit<StoredMessage, 'skillInvocation' | 'references'> & {
