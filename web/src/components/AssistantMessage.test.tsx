@@ -88,16 +88,6 @@ it('W1.1 启动前中止显示已停止及未启动原因，不伪造工具结�
   expect(screen.queryByText('结果')).toBeNull()
 })
 
-it('执行失败与模型失败原因只在同一个轮次摘要中显示', () => {
-  const run = { id: 'user', sessionId: 'session', clientMessageId: 'client', modelId: 'model',
-    kind: 'task', status: 'failed', startedAt: 0, finishedAt: 1000 } as const
-  const ending: Message = { ...message, stopReason: 'error', failure: { kind: 'unknown' } }
-  const { container } = render(<AssistantMessage messages={[{ id: 'a', message: ending }]} run={run} />)
-  expect(container.querySelector('.run-status-line')).toContainElement(container.querySelector('[data-run-detail="failed"]') as HTMLElement)
-  expect(screen.queryByText(/执行失败/)).toBeNull()
-  expect(screen.getByText(/用时 1 秒/)).toBeVisible()
-})
-
 it.each([
   { code: 'permission_denied', isError: true, status: '未执行', text: '只读模式下未执行此工具。' },
   { code: 'file_locked', isError: true, status: '失败', text: '文件暂时不可用' },

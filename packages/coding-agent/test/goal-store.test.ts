@@ -108,3 +108,84 @@ it('does not turn an internal continuation into a user instruction in session re
     expect(store.readReferenceSource(summary.id)?.messages).toEqual([{ role: 'user', text: run.text }])
   } finally { store.close() }
 })
+
+const answer = { role: 'assistant', api: 'openai-completions', provider: 'deepseek', model: run.modelId,
+  timestamp: 2, stopReason: 'stop', content: [{ type: 'text', text: '目标工作已做完。' }] } as const
+const goalCall: ConversationMessage = { id: 'goal-call', message: { ...answer, stopReason: 'toolUse',
+  content: [{ type: 'toolCall', id: 'goal-bash', name: 'bash', arguments: {} }] } }
+const goalResult: ConversationMessage = {
+  id: 'goal-result', toolCall: { assistantMessageId: goalCall.id, contentIndex: 0 },
+  message: { role: 'toolResult', toolCallId: 'goal-bash', toolName: 'bash', content: [{ type: 'text', text: '目标验证通过' }],
+    isError: false, timestamp: 3 },
+}
+const conclusionText = '目标已完成。\n\n目标通过核验。\n\n验证记录\n\n- bash · 目标验证通过（goal-result）'
+const conclusion: ConversationMessage = { id: 'conclusion', runId: run.id,
+  message: { ...answer, timestamp: 8, content: [{ type: 'text', text: conclusionText }] } }
+const workAnswer: ConversationMessage = { id: 'goal-answer', message: { ...answer, timestamp: 4,
+  content: [{ type: 'text', text: '目标工作已做完。' }] } }
+const secondRun: StoredRun = { ...run, id: 'run-2', clientMessageId: 'ordinary', goal: undefined,
+  text: '接着做普通任务', status: 'completed', startedAt: 5, finishedAt: 10, acceptedSeq: 2 }
+const secondSteering: ConversationMessage = { id: 'ordinary-steering', clientMessageId: 'ordinary-hint', runId: secondRun.id,
+  steering: true, message: { role: 'user', content: '保留之前的补充消息', timestamp: 5 } }
+const secondUser: ConversationMessage = { id: secondRun.id, clientMessageId: secondRun.clientMessageId,
+  message: { role: 'user', content: secondRun.text, timestamp: 5 } }
+const secondCall: ConversationMessage = { id: 'ordinary-call', message: { ...answer, timestamp: 6, stopReason: 'toolUse',
+  content: [{ type: 'toolCall', id: 'ordinary-bash', name: 'bash', arguments: {} }] } }
+const secondResult: ConversationMessage = {
+  id: 'ordinary-result', toolCall: { assistantMessageId: secondCall.id, contentIndex: 0 },
+  message: { role: 'toolResult', toolCallId: 'ordinary-bash', toolName: 'bash', content: [{ type: 'text', text: '普通任务工具结果' }],
+    isError: false, timestamp: 9 },
+}
+const secondAnswer: ConversationMessage = { id: 'ordinary-answer',
+  message: { ...answer, timestamp: 10, content: [{ type: 'text', text: conclusionText }], usage: { input: 42 } } }
+
+function saveLateConclusion(store: SessionStore, entry: ConversationMessage) {
+  store.save(summary.id, { summary, goal, run: { ...run, status: 'completed', finishedAt: 4 },
+    messages: [user, goalCall, goalResult, workAnswer] })
+  store.save(summary.id, { run: secondRun, messages: [secondSteering, secondUser, secondCall] })
+  store.save(summary.id, { run: { ...run, status: 'completed', finishedAt: 4,
+    goalCheck: { outcome: 'done', reason: '目标通过核验。', evidence: [goalResult.id] } },
+    goal: { ...goal, status: 'done', revision: 2, lastVerdict: 'done', reason: '目标通过核验。', evidence: [goalResult.id] },
+    messages: [entry] })
+  store.save(summary.id, { runId: secondRun.id, messages: [secondResult, secondAnswer] })
+}
+
+it('reopens a legacy goal conclusion written during a later run without moving its ordinary answer or changing SQLite rows', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'agent-late-goal-conclusion-'))
+  const path = join(directory, 'sessions.sqlite')
+  let store: SessionStore | undefined = SessionStore.open(path)
+  try {
+    saveLateConclusion(store, conclusion)
+    const legacyCompaction = { id: 'legacy-compaction', status: 'success', trigger: 'auto', startedAt: 7, finishedAt: 9, summary: '旧摘要',
+      firstKeptMessageId: secondUser.id, contextLastMessageId: conclusion.id, estimatedBefore: 100, estimatedAfter: 20,
+      followupMessageId: secondAnswer.id } as const
+    store.save(summary.id, { runId: secondRun.id, compaction: legacyCompaction })
+
+    const expected = [user, goalCall, goalResult, workAnswer, conclusion, secondSteering, secondUser, secondCall, secondResult, secondAnswer]
+    expect(store.loadSession(summary.id)).toMatchObject({ messages: expected, compactions: [legacyCompaction] })
+    const newCompaction = { ...legacyCompaction, id: 'new-compaction', firstKeptMessageId: conclusion.id,
+      contextLastMessageId: secondCall.id }
+    store.save(summary.id, { runId: secondRun.id, compaction: newCompaction })
+    expect(store.loadSession(summary.id)).toMatchObject({ messages: expected, compactions: [legacyCompaction, newCompaction] })
+    store.close()
+    store = undefined
+
+    const db = new DatabaseSync(path, { readOnly: true })
+    try {
+      expect(db.prepare('SELECT id FROM messages WHERE session_id = ? ORDER BY seq').all(summary.id).map(row => row.id))
+        .toEqual([user, goalCall, goalResult, workAnswer, secondSteering, secondUser, secondCall, conclusion, secondResult, secondAnswer]
+          .map(entry => entry.id))
+    } finally { db.close() }
+  } finally {
+    store?.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('still rejects an out-of-order message that does not match its saved goal acceptance', () => {
+  const store = SessionStore.open(':memory:')
+  try {
+    saveLateConclusion(store, { ...conclusion, message: { ...answer, content: [{ type: 'text', text: '目标已完成。' }] } })
+    expect(() => store.loadSession(summary.id)).toThrow(/无法读取完整会话历史/)
+  } finally { store.close() }
+})

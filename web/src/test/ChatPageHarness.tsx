@@ -1,6 +1,5 @@
 import { useCallback, useState } from 'react'
 import type { ConversationSnapshot, SessionSummary } from '@agent-learning/server/protocol'
-import type { ModelSelection } from '@agent-learning/model'
 import type { ChatState, Subscribe } from '../chat/state'
 import { recentSessionKey } from '../chat/drafts'
 import { ChatPage } from '../pages/ChatPage'
@@ -15,8 +14,8 @@ const primarySession = { id: 'session-a', workspaceId: workspace.id, name: '会�
 const primarySessions = [primarySession]
 
 // 只供组件测试；实际后端与服务商链路由 E2E 验证。
-export function ChatPageHarness({ messages = [], modelConfigured = false, useWorkspaceApi = false, useModelApi = false, sessions = primarySessions, modelSelections }: {
-  messages?: string[]; modelConfigured?: boolean; useWorkspaceApi?: boolean; useModelApi?: boolean; sessions?: SessionSummary[]; modelSelections?: Record<string, ModelSelection>
+export function ChatPageHarness({ messages = [], modelConfigured = false, useWorkspaceApi = false, sessions = primarySessions }: {
+  messages?: string[]; modelConfigured?: boolean; useWorkspaceApi?: boolean; sessions?: SessionSummary[]
 }) {
   useState(() => {
     if (!useWorkspaceApi && sessions === primarySessions && !localStorage.getItem(recentSessionKey)) {
@@ -24,7 +23,7 @@ export function ChatPageHarness({ messages = [], modelConfigured = false, useWor
     }
   })
   const getSessions = useCallback(async () => sessions, [sessions])
-  const subscribe: Subscribe = useCallback((onState, onModelsChanged) => {
+  const subscribe: Subscribe = useCallback(onState => {
     let sessionId: string | null = null
     const snapshot: ConversationSnapshot = {
       seq: 0,
@@ -35,21 +34,16 @@ export function ChatPageHarness({ messages = [], modelConfigured = false, useWor
     }
     const setSession = (id: string | null) => {
       sessionId = id
-      onState({ sessionId, connection: 'ready', snapshot: id ? { ...snapshot, modelSelection: modelSelections?.[id] } : null, slow: false, error: null })
+      onState({ sessionId, connection: 'ready', snapshot: id ? snapshot : null, slow: false, error: null })
     }
     const update = (event: Event) => {
       const next = (event as CustomEvent<ChatState>).detail
       onState({ ...next, sessionId: next.sessionId ?? sessionId })
     }
     window.addEventListener('chat-test-state', update)
-    const updateModels = () => onModelsChanged?.()
-    window.addEventListener('chat-test-models', updateModels)
-    return Object.assign(() => {
-      window.removeEventListener('chat-test-state', update)
-      window.removeEventListener('chat-test-models', updateModels)
-    }, { setSession })
-  }, [messages, modelSelections])
-  return <ChatPage subscribe={subscribe} getModels={useModelApi ? undefined : modelConfigured ? getConfiguredModels : getModels}
+    return Object.assign(() => window.removeEventListener('chat-test-state', update), { setSession })
+  }, [messages])
+  return <ChatPage subscribe={subscribe} getModels={modelConfigured ? getConfiguredModels : getModels}
     getWorkspaces={useWorkspaceApi ? undefined : modelConfigured ? getConfiguredWorkspaces : getEmptyWorkspaces}
     getSessions={useWorkspaceApi ? undefined : getSessions} />
 }

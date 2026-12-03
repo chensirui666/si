@@ -58,30 +58,9 @@ test('代码块显示语言并原样复制长代码', async ({ mount, page, cont
   const component = await mount(<div style={{ width: 280 }}><MarkdownText text={'```ts\n' + code + '\n```'} /></div>)
   await expect(component.getByText('ts', { exact: true })).toBeVisible()
   await component.getByRole('button', { name: '复制', exact: true }).click()
-  await expect(component.getByRole('button', { name: '已复制' }).locator('svg.lucide-check')).toBeVisible()
+  await expect(component.getByRole('button', { name: '已复制' })).toBeVisible()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(code)
   expect(await component.locator('pre').evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
-})
-
-test('复制失败留在代码块，重新复制成功后移除错误', async ({ mount, page, context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-  await page.evaluate(() => {
-    const clipboard = navigator.clipboard
-    const writeText = clipboard.writeText.bind(clipboard)
-    let fail = true
-    clipboard.writeText = async text => {
-      if (fail) { fail = false; throw new Error('Clipboard denied') }
-      return writeText(text)
-    }
-  })
-  const component = await mount(<MarkdownText text={'```ts\nconst n = 1\n```'} />)
-  const code = component.locator('.markdown-code')
-  const copy = code.getByRole('button', { name: '复制', exact: true })
-  await copy.click()
-  await expect(code.getByText('复制失败，请重试或手动选中代码。')).toBeVisible()
-  await copy.click()
-  await expect(code.getByRole('button', { name: '已复制' }).locator('svg.lucide-check')).toBeVisible()
-  await expect(code.getByText('复制失败，请重试或手动选中代码。')).toHaveCount(0)
 })
 
 test('整条回复同时复制 Markdown 和富文本，剪贴板只包含回复正文', async ({ mount, page, context }) => {

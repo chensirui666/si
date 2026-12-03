@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { RunRecord } from '@agent-learning/server/protocol'
-import { InlineFeedback } from './ui/feedback'
 
 const statusLabels = {
   running: 'assistant.running',
@@ -11,7 +10,7 @@ const statusLabels = {
   interrupted: 'chat.interrupted',
 } as const
 
-export function RunStatus({ run, durationOnly = false, reason }: { run: RunRecord; durationOnly?: boolean; reason?: string }) {
+export function RunStatus({ run }: { run: RunRecord }) {
   const { t } = useTranslation()
   const [now, setNow] = useState(Date.now)
   const ticking = run.status === 'running' && run.finishedAt === undefined
@@ -31,15 +30,8 @@ export function RunStatus({ run, durationOnly = false, reason }: { run: RunRecor
   const duration = end === undefined || ticking && seconds === 0 ? '' : seconds < 60
     ? t('assistant.seconds', { seconds })
     : t('assistant.minutes', { minutes: Math.floor(seconds / 60), seconds: String(seconds % 60).padStart(2, '0') })
-  if (durationOnly && !duration) return null
-  const status = t(statusLabels[run.status])
-  const label = (durationOnly || run.status === 'completed') && duration
+  const label = run.status === 'completed' && duration
     ? t('assistant.elapsed', { duration })
-    : [status, duration].filter(Boolean).join(' · ')
-  if (!durationOnly && (run.status === 'failed' || run.status === 'aborted' || run.status === 'interrupted')) {
-    return <InlineFeedback as="span" className="run-status" tone={run.status === 'failed' ? 'error' : 'warning'}>
-      {label}{reason && reason !== status && <> · <span>{reason}</span></>}
-    </InlineFeedback>
-  }
+    : [t(statusLabels[run.status]), duration].filter(Boolean).join(' · ')
   return <span className="run-status">{label}</span>
 }

@@ -14,7 +14,7 @@ export type ChatState = {
   error: string | null
   connectionNotice?: CopyKey
 }
-export type Subscription = (() => void) & { reconnect?: () => void; requestSnapshot?: () => void; setSession: (sessionId: string | null) => void }
+export type Subscription = (() => void) & { requestSnapshot?: () => void; setSession: (sessionId: string | null) => void }
 export type Subscribe = (onState: (state: ChatState) => void, onModelsChanged?: () => void, onWorkspacesChanged?: () => void, onWebSettingsChanged?: () => void, onSessionsChanged?: () => void, onPermissionSettingsChanged?: () => void, onExtensionNotice?: (notice: ExtensionNotice, sessionId: string) => void, onMcpSettingsChanged?: () => void) => Subscription
 export const initialState: ChatState = { sessionId: null, connection: 'connecting', snapshot: null, slow: false, error: null }
 
@@ -185,6 +185,8 @@ export function goalView(value: unknown): value is GoalView | null {
     && sequence(value.revision) && typeof value.objective === 'string' && !!value.objective.trim()
     && (value.status === 'active' || value.status === 'paused' || value.status === 'done')
     && (value.phase === 'waiting' || value.phase === 'working' || value.phase === 'judging')
+    && (value.judgeSaveFailure === undefined || value.judgeSaveFailure === 'storage-full'
+      || value.judgeSaveFailure === 'write-failed' || value.judgeSaveFailure === 'unconfirmed')
     && sequence(value.turnsUsed)
     && (value.reason === undefined || typeof value.reason === 'string')
     && (value.evidence === undefined || Array.isArray(value.evidence) && value.evidence.every(id => typeof id === 'string'))
@@ -387,12 +389,15 @@ export function applyFrame(state: ChatState, frame: unknown, subscriptionId: str
     } }, resubscribe: false }
   }
   if (change.type === 'goal') {
-    const { goal, conclusion } = change
+    const { goal, conclusion, conclusionBeforeId } = change
     if (!goalView(goal) || conclusion !== undefined && (!conversationMessage(conclusion) || conclusion.message.role !== 'assistant')) {
       return { state, resubscribe: true }
     }
     const existing = state.snapshot.messages
-    const messages = conclusion && !existing.some(message => message.id === conclusion.id) ? [...existing, conclusion] : existing
+    const index = conclusionBeforeId === undefined ? existing.length : existing.findIndex(message => message.id === conclusionBeforeId)
+    if (index < 0 || conclusionBeforeId !== undefined && !conclusion) return { state, resubscribe: true }
+    const messages = conclusion && !existing.some(message => message.id === conclusion.id)
+      ? [...existing.slice(0, index), conclusion, ...existing.slice(index)] : existing
     return { state: { ...state, snapshot: {
       ...state.snapshot, ...metadata, seq: frame.update.seq, goal, messages, contextUsage: capacity,
     } }, resubscribe: false }

@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
-import { CheckIcon, ChevronDownIcon, CopyIcon, XIcon } from 'lucide-react'
+import { ChevronDownIcon, CopyIcon, XIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { ProjectMemoryEntryView, ProjectMemoryView, UserMemoryView } from '@agent-learning/server/protocol'
 import { deleteProjectMemoryEntry, getMemorySettings, getProjectMemories, getUserMemory, saveMemorySettings, saveUserMemory } from '../chat/client'
@@ -8,7 +8,6 @@ import { RequestError } from '../i18n/messages'
 import { Button } from './ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './ui/collapsible'
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from './ui/dialog'
-import { InlineFeedback } from './ui/feedback'
 import { Switch } from './ui/switch'
 import { Textarea } from './ui/textarea'
 
@@ -32,7 +31,7 @@ function LoadingMemory({ failed, retry }: { failed: boolean; retry: () => void }
   const { t } = useTranslation()
   if (!failed) return <p className="settings-help" role="status">{t('memory.loading')}</p>
   return <>
-    <InlineFeedback role="alert">{t('memory.readFailed')}</InlineFeedback>
+    <p className="configuration-error" role="alert">{t('memory.readFailed')}</p>
     <Button variant="outline" size="sm" onClick={retry}>{t('common.retry')}</Button>
   </>
 }
@@ -61,7 +60,7 @@ export function MemorySettings() {
           aria-busy={saving || (!settings.view && !settings.failed)} onCheckedChange={enabled => { void toggle(enabled) }} />
       </div>
       {!settings.view && <LoadingMemory failed={settings.failed} retry={settings.retry} />}
-      {failed && <InlineFeedback role="alert">{t('memory.switchFailed')}</InlineFeedback>}
+      {failed && <p className="configuration-error" role="alert">{t('memory.switchFailed')}</p>}
       <ManagementDialog title="memory.user" description="memory.userDescription"><UserMemoryEditor /></ManagementDialog>
       <ManagementDialog title="memory.projects" description="memory.projectsDescription"><ProjectMemoryList /></ManagementDialog>
     </div>
@@ -129,9 +128,9 @@ function UserMemoryEditor() {
     <Textarea id={editorId} value={draft ?? memory.view.markdown} readOnly={saving} spellCheck={false}
       onChange={event => { setDraft(event.target.value); setNotice(undefined) }} />
     {review && <>
-      {!latest && <InlineFeedback role="alert">
+      {!latest && <p className="configuration-error" role="alert">
         {t(review.state === 'failed' ? 'memory.readLatestFailed' : 'memory.versionConflict')}
-      </InlineFeedback>}
+      </p>}
       <Button type="button" className="memory-review-button" variant="outline" size="sm"
         aria-disabled={review.state === 'loading' || saving} onClick={() => { void reviewLatest() }}>
         {t(review.state === 'loading' ? 'memory.loading' : 'memory.reviewLatest')}
@@ -142,8 +141,8 @@ function UserMemoryEditor() {
         <p className="settings-help">{t('memory.saveDraftHelp')}</p>
       </>}
     </>}
-    {notice && <InlineFeedback tone={notice === 'memory.saved' ? 'success' : 'error'}
-      role={notice === 'memory.saved' ? 'status' : 'alert'}>{t(notice)}</InlineFeedback>}
+    {notice && <p className={notice === 'memory.saved' ? 'configuration-success' : 'configuration-error'}
+      role={notice === 'memory.saved' ? 'status' : 'alert'}>{t(notice)}</p>}
     <div className="provider-actions">
       <Button type="submit" disabled={saving || !base || draft === undefined || draft === base.markdown}>
         {t(saving ? 'common.saving' : latest ? 'memory.saveDraft' : 'common.save')}
@@ -152,13 +151,11 @@ function UserMemoryEditor() {
   </form>
 }
 
-type ProjectMemoryFailure = { entryId: string; message: 'memory.deleteConflict' | 'memory.deleteFailed' }
-
 function ProjectMemoryList() {
   const { t } = useTranslation()
   const memory = useMemoryView(getProjectMemories)
   const [deleting, setDeleting] = useState(false)
-  const [failure, setFailure] = useState<ProjectMemoryFailure & { projectId: string }>()
+  const [failure, setFailure] = useState<CopyKey>()
 
   async function remove(projectId: string, entry: ProjectMemoryEntryView, trigger: HTMLButtonElement) {
     if (!memory.view || deleting) return
@@ -169,22 +166,23 @@ function ProjectMemoryList() {
       if (document.activeElement === trigger) trigger.closest<HTMLElement>('[role=dialog]')?.focus()
       memory.setView({ projects: memory.view.projects.flatMap(previous => previous.projectId !== projectId ? [previous] : project?.count ? [project] : []) })
     } catch (error) {
-      setFailure({ projectId, entryId: entry.entryId,
-        message: error instanceof RequestError && error.notice.status === 409 ? 'memory.deleteConflict' : 'memory.deleteFailed' })
+      setFailure(error instanceof RequestError && error.notice.status === 409 ? 'memory.deleteConflict' : 'memory.deleteFailed')
     } finally { setDeleting(false) }
   }
 
   if (!memory.view) return <LoadingMemory failed={memory.failed} retry={memory.retry} />
   if (!memory.view.projects.length) return <p className="settings-help" role="status">{t('memory.emptyProjects')}</p>
-  return <div className="memory-projects">
-    {memory.view.projects.map(project => <MemoryProject key={project.projectId} project={project} deleting={deleting}
-      failure={failure?.projectId === project.projectId ? failure : undefined}
-      remove={(entry, trigger) => { void remove(project.projectId, entry, trigger) }} />)}
-  </div>
+  return <>
+    {failure && <p className="configuration-error" role="alert">{t(failure)}</p>}
+    <div className="memory-projects">
+      {memory.view.projects.map(project => <MemoryProject key={project.projectId} project={project} deleting={deleting}
+        remove={(entry, trigger) => { void remove(project.projectId, entry, trigger) }} />)}
+    </div>
+  </>
 }
 
-function MemoryProject({ project, deleting, failure, remove }: {
-  project: ProjectMemoryView; deleting: boolean; failure?: ProjectMemoryFailure; remove: (entry: ProjectMemoryEntryView, trigger: HTMLButtonElement) => void
+function MemoryProject({ project, deleting, remove }: {
+  project: ProjectMemoryView; deleting: boolean; remove: (entry: ProjectMemoryEntryView, trigger: HTMLButtonElement) => void
 }) {
   const { t } = useTranslation()
   return <Collapsible className="memory-project">
@@ -200,7 +198,6 @@ function MemoryProject({ project, deleting, failure, remove }: {
             <span>{entry.title}</span>
             <p className="settings-help">{entry.summary}</p>
             <MemoryPath path={entry.path} />
-            {failure?.entryId === entry.entryId && <InlineFeedback role="alert">{t(failure.message)}</InlineFeedback>}
           </div>
           <Button variant="ghost" size="icon-sm" aria-label={t('memory.deleteEntry', { name: entry.title })} aria-disabled={deleting}
             onClick={event => remove(entry, event.currentTarget)}><XIcon aria-hidden="true" /></Button>
@@ -213,7 +210,6 @@ function MemoryProject({ project, deleting, failure, remove }: {
 function MemoryPath({ path }: { path: string }) {
   const { t } = useTranslation()
   const [copied, setCopied] = useState<boolean>()
-  const Icon = copied ? CheckIcon : CopyIcon
   async function copy() {
     try { await navigator.clipboard.writeText(path); setCopied(true) }
     catch { setCopied(false) }
@@ -222,10 +218,10 @@ function MemoryPath({ path }: { path: string }) {
     <div className="memory-entry-path">
       <code>{path}</code>
       <Button variant="ghost" size="icon-sm" aria-label={t('memory.copyPath')} onClick={() => { void copy() }}>
-        <Icon aria-hidden="true" />
+        <CopyIcon aria-hidden="true" />
       </Button>
     </div>
     <span className="sr-only" role="status">{copied && t('markdown.copied')}</span>
-    {copied === false && <InlineFeedback role="status">{t('markdown.copyContentFailed')}</InlineFeedback>}
+    {copied === false && <p className="configuration-error" role="alert">{t('markdown.copyContentFailed')}</p>}
   </>
 }

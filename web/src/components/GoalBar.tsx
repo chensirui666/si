@@ -20,6 +20,7 @@ export function GoalBar({ goal, sessionId, disabled, onSync }: {
 
   const resume = goal.status === 'paused'
   const toggle = t(resume ? 'goal.resume' : 'goal.pause')
+  const saveFailure = goal.judgeSaveFailure
 
   async function apply(action: GoalControlInput['action']) {
     if (disabled || pending.current) return
@@ -51,6 +52,12 @@ export function GoalBar({ goal, sessionId, disabled, onSync }: {
       </div>
     </div>
     {resume && goal.reason && <p className="goal-bar-reason">{goal.reason}</p>}
+    {saveFailure && <div className="flex items-center gap-2">
+      <p className="configuration-error" role="alert">{t(saveFailure === 'unconfirmed' ? 'goal.judgeSaveUnconfirmed'
+        : saveFailure === 'storage-full' ? 'goal.judgeSaveDiskFull' : 'goal.judgeSaveFailed')}</p>
+      {saveFailure !== 'unconfirmed' && <Button type="button" variant="outline" size="sm" disabled={disabled || busy}
+        onClick={() => void apply('retry-judgement')}>{t('goal.retryJudgement')}</Button>}
+    </div>}
     {notice && <p className="configuration-error" role="alert"><NoticeText notice={notice} /></p>}
   </section>
 }

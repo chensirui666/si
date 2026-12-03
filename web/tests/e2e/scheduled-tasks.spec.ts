@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { WebServer } from '@agent-learning/server'
-import type { ScheduledRunView, ScheduleView, SessionSummary, StartSessionAccepted, StartSessionRequest } from '@agent-learning/server/protocol'
+import type { ScheduledRunView, ScheduleView, SessionSummary } from '@agent-learning/server/protocol'
 import { expect, test, type Page } from './chinese-fixture'
 import { readLiveKey } from './live-key'
 import { startModelServer } from './model-server'
-import { addWorkspace, authorize, observe, openSession, saveKey, seedSession, startBackend, stop } from './test-utils'
+import { addWorkspace, authorize, observe, openSession, ready, saveKey, seedSession, startBackend, stop } from './test-utils'
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
 
@@ -17,14 +18,16 @@ async function useControlledServer(at: string) {
   const provider = await startModelServer()
   let now = Date.parse(at)
   let server: WebServer | undefined
-  async function start(timezone: string, port = 0) {
+  async function start(timezone: string, port = 0, prepareStorage?: (path: string) => void) {
     await server?.close()
     process.env.TZ = timezone
+    const sessionPath = join(temporary, 'sessions.sqlite')
+    prepareStorage?.(sessionPath)
     server = new WebServer({
       port, now: () => now,
       directoryPicker: async () => temporary,
       browserSecretPath: join(temporary, 'browser-auth.json'),
-      sessionPath: join(temporary, 'sessions.sqlite'),
+      sessionPath,
       modelAuthPath: join(temporary, 'auth.json'),
       workspacePath: join(temporary, 'workspaces.json'),
       webSettingsPath: join(temporary, 'settings.json'),
@@ -118,11 +121,6 @@ async function manage(page: Page, sessionId?: string) {
   if (sessionId) await taskRow(page, sessionId).locator('.schedule-list-button').click()
 }
 
-async function goHome(page: Page) {
-  await page.getByRole('combobox', { name: '内容区', exact: true }).click()
-  await page.getByRole('option', { name: '首页', exact: true }).click()
-}
-
 async function taskAction(page: Page, sessionId: string, action: string) {
   await taskRow(page, sessionId).getByRole('button', { name: /^管理定时任务/ }).click()
   await page.getByRole('menuitem', { name: action, exact: true }).click()
@@ -136,6 +134,88 @@ async function patch(page: Page, id: string, data: object) {
 async function sessions(page: Page) {
   return (await api<{ sessions: SessionSummary[] }>(page, '/api/sessions')).sessions
 }
+
+test('重开乱序旧聊天后，目标结论回到原轮次，定时任务和后续消息仍可用', async ({ page }) => {
+  const fixture = await useControlledServer('2026-11-21T12:00:00Z')
+  const prompt = '按时检查项目'
+  const heading = '目标已完成。'
+  const messages = page.getByRole('region', { name: '消息列表' })
+  try {
+    const { authUrl, url } = await fixture.start('UTC')
+    const observed = observe(page)
+    const { sessionId } = await startChat(page, authUrl, 'controlled-stage3-key', observed)
+    await send(page, '/goal 验证项目并安排定时检查')
+    await controlledCall(fixture.provider, 0, 'cronjob_manage', {
+      action: 'create', prompt, schedule: { kind: 'daily', time: '12:01' },
+    })
+    const work = await controlledCall(fixture.provider, 1, 'bash', { command: 'printf goal-evidence' })
+    work.delta({ content: '项目已验证并安排定时检查。' })
+    work.finish()
+    await expect.poll(() => fixture.provider.exchanges.length).toBe(4)
+    const judge = fixture.provider.exchanges[3]!
+    const { results } = JSON.parse(String(judge.body.messages.at(-1)?.content)) as { results: { id: string; output: string }[] }
+    const evidence = results.find(result => result.output.includes('goal-evidence'))?.id
+    expect(evidence).toBeTruthy()
+    judge.delta({ content: JSON.stringify({ verdict: 'done', reason: '项目验证通过，检查已安排。', evidence: [evidence] }) })
+    judge.finish()
+    await expect(messages.getByText(heading, { exact: true })).toHaveCount(1)
+
+    await fixture.scanAt('2026-11-21T12:01:00Z')
+    const scheduled = await controlledCall(fixture.provider, 4, 'bash', { command: 'printf scheduled-evidence' })
+    await reply(page, scheduled, heading)
+    const schedule = (await schedules(page))[0]!
+    await expect.poll(() => runs(page, schedule.id)).toMatchObject([{ status: 'accepted', runStatus: 'completed' }])
+    await expect(messages.getByText(heading, { exact: true })).toHaveCount(2)
+
+    let conclusionId: string | undefined
+    await fixture.start('UTC', Number(new URL(url).port), path => {
+      const database = new DatabaseSync(path)
+      try {
+        const row = database.prepare(`SELECT id FROM messages WHERE session_id = ?
+          AND json_extract(data, '$.runId') = run_id AND json_extract(data, '$.message.role') = 'assistant'`).get(sessionId)
+        if (typeof row?.id !== 'string') throw new Error('测试缺少目标结论记录')
+        conclusionId = row.id
+        expect(database.prepare('UPDATE messages SET seq = (SELECT MAX(seq) + 1 FROM messages) WHERE session_id = ? AND id = ?')
+          .run(sessionId, conclusionId).changes).toBe(1)
+      } finally { database.close() }
+    })
+    const before = observed.snapshots.length
+    await page.reload()
+    await ready(page, observed, before, false)
+    const restored = observed.snapshots.at(-1)!
+    expect(restored.sessionId).toBe(sessionId)
+    const entries = restored.snapshot.messages
+    const conclusionIndex = entries.findIndex(entry => entry.id === conclusionId)
+    expect(conclusionIndex).toBeGreaterThan(0)
+    expect(entries[conclusionIndex + 1]?.message).toMatchObject({ role: 'user', content: prompt })
+    expect(entries.slice(conclusionIndex + 1).map(entry => entry.message)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: 'toolResult', content: expect.arrayContaining([expect.objectContaining({
+        text: expect.stringContaining('scheduled-evidence'),
+      })]) }),
+      expect.objectContaining({ role: 'assistant', content: [expect.objectContaining({ text: heading })] }),
+    ]))
+    const transcript = await api<{ messages: { role: string; text: string }[] }>(page, `/api/sessions/${sessionId}/export?format=json`)
+    expect(transcript.messages.filter(({ text }) => text.startsWith(heading) || text === prompt)).toEqual([
+      { role: 'assistant', text: expect.stringContaining('项目验证通过，检查已安排。') },
+      { role: 'user', text: prompt },
+      { role: 'assistant', text: heading },
+    ])
+    await expect(messages.getByText(prompt, { exact: true })).toBeVisible()
+    await expect(messages.getByText(heading, { exact: true })).toHaveCount(2)
+    const taskRow = messages.getByRole('listitem').filter({ hasText: heading }).last()
+    const process = taskRow.locator('details.process-group')
+    await process.locator(':scope > summary').click()
+    await process.locator('details.tool-block > summary').click()
+    await expect(process.locator('pre.tool-result')).toContainText('scheduled-evidence')
+
+    await page.reload()
+    await expect(messages.getByText(heading, { exact: true })).toHaveCount(2)
+    await send(page, '接着检查工作区')
+    await expect.poll(() => fixture.provider.exchanges.length).toBe(7)
+    await reply(page, fixture.provider.exchanges[6]!, '接续检查完成。')
+    await expect(messages.getByText(heading, { exact: true })).toHaveCount(2)
+  } finally { await fixture.close() }
+})
 
 test('定时任务表单只发送新会话的首条消息，等待模型保存计划', async ({ page }) => {
   const fixture = await useControlledServer('2026-11-21T04:00:00Z')
@@ -164,12 +244,9 @@ test('定时任务表单只发送新会话的首条消息，等待模型保存�
     await expect(project).toBeFocused()
     await dialog.getByRole('combobox', { name: '重复频率', exact: true }).click()
     await page.getByRole('option', { name: '每周', exact: true }).click()
-    const weekdays = dialog.getByRole('group', { name: '星期', exact: true })
-    await expect(weekdays.getByRole('status')).toHaveText('至少选择一天。')
     const friday = dialog.getByRole('button', { name: '周五', exact: true })
     await friday.click()
     await expect(friday).toHaveAttribute('aria-pressed', 'true')
-    await expect(weekdays.getByRole('status')).toHaveCount(0)
     await dialog.getByRole('combobox', { name: '时间', exact: true }).click()
     await page.getByRole('option', { name: '17:30', exact: true }).click()
     const requests: string[] = []
@@ -217,12 +294,9 @@ test('定时任务表单只发送新会话的首条消息，等待模型保存�
     await expect(messages.getByText(prompt, { exact: true })).toBeVisible()
     await expect(editor).toHaveText('这条任务会话的草稿')
     await expect.poll(() => fixture.provider.exchanges.length).toBe(3)
-    await page.setViewportSize({ width: 390, height: 800 })
-    await page.getByRole('button', { name: '展开侧边栏', exact: true }).click()
     await taskAction(page, sessionId!, '立即运行')
-    await expect(taskRow(page, sessionId!).getByRole('alert')).toContainText('无法立即运行')
+    await expect(page.getByRole('alert').filter({ hasText: '无法立即运行' })).toBeVisible()
     expect(fixture.provider.exchanges).toHaveLength(3)
-    await page.setViewportSize({ width: 1280, height: 800 })
     await reply(page, fixture.provider.exchanges[2]!, '本次立即运行完成。')
     expect(await schedules(page)).toEqual(saved)
     expect(await runs(page, saved[0]!.id)).toEqual([])
@@ -239,135 +313,33 @@ test('定时任务表单只发送新会话的首条消息，等待模型保存�
   }
 })
 
-test('定时任务与普通会话首条消息可独立发送，刷新后各自重试原请求', async ({ page }) => {
+test('定时任务首条消息未确认时，刷新后重试同一请求', async ({ page }) => {
   const fixture = await useControlledServer('2026-11-21T04:00:00Z')
   const prompt = '整理项目的待办事项'
-  const chatText = '普通会话的独立首条消息'
   try {
     const { authUrl } = await fixture.start('Asia/Shanghai')
     await startChat(page, authUrl, 'controlled-stage3-key', observe(page))
-    await page.getByLabel('新会话', { exact: true }).click()
-    const chatEditor = page.getByRole('textbox', { name: '消息', exact: true })
-    const send = page.getByRole('button', { name: '发送', exact: true })
-    await chatEditor.fill(chatText)
-    await expect(send).toBeEnabled()
-    const scheduleAttempts: StartSessionRequest[] = []
-    const chatAttempts: StartSessionRequest[] = []
+    const attempts: unknown[] = []
     await page.route('**/api/sessions/start', route => {
-      const request = route.request().postDataJSON() as StartSessionRequest
-      const attempts = request.text === chatText ? chatAttempts : scheduleAttempts
-      attempts.push(request)
+      attempts.push(route.request().postDataJSON())
       return attempts.length === 1 ? route.abort() : route.continue()
     })
-    let reads = 0
-    await page.route('**/api/schedules', route => ++reads === 1
-      ? route.fulfill({ status: 503, json: { error: '暂时读不到定时任务' } })
-      : route.continue())
     await manage(page)
-    const catalog = page.getByRole('main', { name: '定时任务', exact: true })
-    await expect(catalog.getByRole('alert')).toContainText('暂时读不到定时任务')
-    await catalog.getByRole('button', { name: '重试', exact: true }).click()
-    await expect(catalog.getByRole('alert')).toHaveCount(0)
     await page.getByRole('button', { name: '创建任务', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '设置定时任务' })
     await dialog.getByLabel('任务说明', { exact: true }).fill(prompt)
-    const frequency = dialog.getByRole('combobox', { name: '重复频率', exact: true })
-    await frequency.click()
-    await page.getByRole('option', { name: '工作日', exact: true }).click()
     await dialog.getByRole('button', { name: '创建', exact: true }).click()
-    const retry = dialog.getByRole('button', { name: '重试首次发送', exact: true })
-    await expect(retry).toBeVisible()
-    await page.keyboard.press('Escape')
-    await expect(dialog).toHaveCount(0)
-    const resume = catalog.getByRole('button', { name: '核对任务创建', exact: true })
-    await expect(resume).toBeFocused()
-    await goHome(page)
-    await expect(chatEditor).toHaveText(chatText)
-    await expect(send).toBeEnabled()
-    await expect(page.getByRole('combobox', { name: '模型', exact: true })).toBeEnabled()
-    await send.click()
-    const retryChat = page.locator('.chat-top-feedback').getByRole('button', { name: '重试首次发送', exact: true })
-    await expect(retryChat).toBeVisible()
-    await manage(page)
-    await resume.click()
-    await expect(dialog.getByLabel('任务说明', { exact: true })).toHaveValue(prompt)
+    const retry = page.getByRole('button', { name: '重试首次发送', exact: true })
+    await expect(dialog.getByRole('button', { name: '重试首次发送', exact: true })).toBeVisible()
     await page.reload()
-    await expect(dialog.getByLabel('任务说明', { exact: true })).toHaveValue(prompt)
-    await expect(frequency).toHaveText('工作日')
     await retry.click()
     await expect.poll(() => fixture.provider.exchanges.length).toBe(1)
-    expect(scheduleAttempts).toHaveLength(2)
-    expect(scheduleAttempts[1]).toEqual(scheduleAttempts[0])
+    expect(attempts).toHaveLength(2)
+    expect(attempts[1]).toEqual(attempts[0])
     await reply(page, fixture.provider.exchanges[0]!, '请确认要登记的项目内容。')
     await expect(page.getByRole('region', { name: '消息列表' })).toContainText(prompt)
     expect(await schedules(page)).toEqual([])
-    await page.getByLabel('新会话', { exact: true }).click()
-    await expect(chatEditor).toHaveText(chatText)
-    await retryChat.click()
-    await expect.poll(() => fixture.provider.exchanges.length).toBe(2)
-    expect(chatAttempts).toHaveLength(2)
-    expect(chatAttempts[1]).toEqual(chatAttempts[0])
-    expect(chatAttempts[0]?.clientMessageId).not.toBe(scheduleAttempts[0]?.clientMessageId)
-    await reply(page, fixture.provider.exchanges[1]!, '普通会话已继续。')
   } finally {
-    await fixture.close()
-  }
-})
-
-for (const selected of [false, true]) test(`关闭创建弹窗后，迟到的接收确认在定时任务${selected ? '详情' : '列表'}提供会话入口`, async ({ page }) => {
-  const fixture = await useControlledServer('2026-11-21T04:00:00Z')
-  let releaseDirectory!: () => void
-  const pendingDirectory = new Promise<void>(resolve => { releaseDirectory = resolve })
-  try {
-    const { authUrl } = await fixture.start('Asia/Shanghai')
-    const { sessionId } = await startChat(page, authUrl, 'controlled-stage3-key', observe(page))
-    if (selected) {
-      await send(page, '每天整理一份工作记录')
-      await reply(page, await controlledCall(fixture.provider, 0, 'cronjob_manage', {
-        action: 'create', prompt: '整理一份工作记录', schedule: { kind: 'daily', time: '09:00' },
-      }))
-    }
-    const schedulesBefore = await schedules(page)
-    const exchangesBefore = fixture.provider.exchanges.length
-    let holdDirectory = false
-    let createdId = ''
-    let submitted = 0
-    await page.route('**/api/sessions', async route => {
-      if (holdDirectory && route.request().method() === 'GET') await pendingDirectory
-      await route.continue()
-    })
-    await page.route('**/api/sessions/start', async route => {
-      submitted++
-      holdDirectory = true
-      const response = await route.fetch()
-      expect(response.status()).toBe(202)
-      createdId = ((await response.json()) as StartSessionAccepted).session.id
-      await route.abort()
-    })
-    await manage(page, selected ? sessionId : undefined)
-    await page.getByRole('button', { name: selected ? '新建任务' : '创建任务', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '设置定时任务' })
-    await dialog.getByLabel('任务说明', { exact: true }).fill('提醒检查项目待办')
-    await dialog.getByRole('button', { name: '创建', exact: true }).click()
-    await expect(dialog.getByRole('button', { name: '重试首次发送', exact: true })).toBeVisible()
-    await page.keyboard.press('Escape')
-    await expect(dialog).toHaveCount(0)
-    await expect(page.locator(selected ? '.sidebar-section-action' : '.schedule-welcome button')).toHaveText('核对任务创建')
-    expect((await sessions(page)).some(session => session.id === createdId)).toBe(true)
-    if (selected) await page.getByRole('button', { name: '收起侧边栏', exact: true }).click()
-    holdDirectory = false
-    releaseDirectory()
-    const feedback = selected ? page.locator('.chat-top-feedback') : page.getByRole('main', { name: '定时任务', exact: true })
-    await expect(feedback.getByRole('status')).toContainText('首条消息已接收')
-    await expect(page.getByRole('button', { name: '核对任务创建', exact: true })).toHaveCount(0)
-    expect(await schedules(page)).toEqual(schedulesBefore)
-    await feedback.getByRole('button', { name: '打开任务会话', exact: true }).click()
-    await expect(page.locator('.chat-page')).toHaveAttribute('data-session-id', createdId)
-    await expect.poll(() => fixture.provider.exchanges.length).toBe(exchangesBefore + 1)
-    await reply(page, fixture.provider.exchanges[exchangesBefore]!, '请确认定时任务内容。')
-    expect(submitted).toBe(1)
-  } finally {
-    releaseDirectory()
     await fixture.close()
   }
 })
@@ -551,64 +523,12 @@ test('26–29 暂停期间不补跑，执行目标决定闹钟，删除保留原
     await expect(page.getByRole('navigation', { name: '定时任务', exact: true })).toBeVisible()
     await expect(page.locator('.chat-page')).toHaveAttribute('data-session-id', sessionId)
     await taskAction(page, sessionId, '删除')
-    const remove = page.getByRole('dialog', { name: '删除定时任务' })
-    const deleted = page.getByRole('status').filter({ hasText: '已删除定时任务' })
-    let deleteAttempts = 0
-    let failVerification = false
-    await page.route('**/api/schedules', route => {
-      if (failVerification) {
-        failVerification = false
-        return route.fulfill({ status: 503, json: { error: '暂时读不到任务' } })
-      }
-      return route.continue()
-    })
-    await page.route(`**/api/schedules/${saved!.id}`, route => {
-      if (route.request().method() === 'DELETE' && ++deleteAttempts === 1) {
-        failVerification = true
-        return route.abort()
-      }
-      return route.continue()
-    })
-    const confirmDelete = remove.getByRole('button', { name: '删除', exact: true })
-    await confirmDelete.click()
-    await expect(remove.getByRole('status')).toContainText('暂时无法确认任务是否已变更')
-    await expect(confirmDelete).toBeDisabled()
-    await expect(deleted).toHaveCount(0)
-    await remove.getByRole('button', { name: '重新核对', exact: true }).click()
-    await expect(remove.getByRole('alert')).toBeVisible()
-    await expect(deleted).toHaveCount(0)
-    expect((await schedules(page))[0]?.id).toBe(saved!.id)
-    await remove.getByRole('button', { name: '取消', exact: true }).click()
-    await expect(remove).toHaveCount(0)
-    await page.evaluate(() => {
-      const dataTransfer = new DataTransfer()
-      dataTransfer.items.add(new File([''], 'task-folder'))
-      const entryDescriptor = Object.getOwnPropertyDescriptor(DataTransferItem.prototype, 'webkitGetAsEntry')!
-      Object.defineProperty(DataTransferItem.prototype, 'webkitGetAsEntry', {
-        ...entryDescriptor, value: () => ({ isDirectory: true }),
-      })
-      try {
-        for (let i = 0; i < 2; i++) document.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true }))
-      } finally {
-        Object.defineProperty(DataTransferItem.prototype, 'webkitGetAsEntry', entryDescriptor)
-      }
-    })
-    const chatToast = page.locator('.feedback-toast[data-scope="chat"]')
-    await expect(chatToast).toHaveCount(1)
-    await taskAction(page, sessionId, '删除')
-    await confirmDelete.click()
-    await expect(remove).toHaveCount(0)
-    await expect(chatToast).toHaveCount(0, { timeout: 2000 })
-    await expect(deleted).toHaveCount(1)
-    const toastBox = await deleted.boundingBox()
-    expect(toastBox!.x + toastBox!.width / 2).toBeCloseTo(page.viewportSize()!.width / 2, 0)
-    expect(toastBox!.y).toBeLessThan(80)
+    await page.getByRole('dialog', { name: '删除定时任务' }).getByRole('button', { name: '删除', exact: true }).click()
     await expect(selectedTask('已开启')).toHaveCount(0)
     await expect.poll(() => schedules(page)).toEqual([])
     const ids = (await sessions(page)).map(session => session.id)
     expect(ids).toEqual(expect.arrayContaining([sessionId, executed!.sessionId]))
     await expect(alarm(other, sessionId)).toHaveCount(0)
-    await expect(deleted).toHaveCount(0, { timeout: 5500 })
 
     await fixture.scanAt('2026-11-25T01:00:00Z')
     expect(fixture.provider.exchanges).toHaveLength(4)

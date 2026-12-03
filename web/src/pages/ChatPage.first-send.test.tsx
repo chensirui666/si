@@ -135,20 +135,6 @@ it('另一标签页先转正同一扩展草稿时保留本页未确认的原文'
   expect(localStorage.getItem(draftKey('new-session'))).toBe(firstText)
 })
 
-it('普通首发保留旧格式的定时任务提交，分别确认后清理各自记录', () => {
-  const task = { clientMessageId: 'task-request', workspaceId: stardust.id, modelId: 'deepseek-flash', text: '原任务说明', source: 'schedule' as const }
-  const chat = { clientMessageId: 'chat-request', workspaceId: stardust.id, modelId: 'deepseek-flash', text: firstText }
-  sessionStorage.setItem('agent-learning:first-send', JSON.stringify(task))
-  expect(readFirstSend()).toBeUndefined()
-  expect(readFirstSend('schedule')).toEqual(task)
-  writeFirstSend(chat)
-  expect(readFirstSend('schedule')).toEqual(task)
-  writeFirstSend(null, 'schedule')
-  expect(readFirstSend()).toEqual(chat)
-  writeFirstSend(null)
-  expect(sessionStorage.getItem('agent-learning:first-send')).toBeNull()
-})
-
 it('附件首发回执丢失后，用恢复的同一条消息确认并清理草稿', async () => {
   const session = { ...existing, id: '1338ccf0-0c6f-4d23-8700-4a64dfb91c12', workspaceId: stardust.id }
   const input = { draftSessionId: session.id, clientMessageId: '86f5c966-c1b0-4316-876e-9cd216e3b3fb',

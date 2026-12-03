@@ -277,12 +277,14 @@ test('个人 Skill 按文件启停，同一聊天只向模型加载当前选中�
     await editor.pressSequentially('/')
     await page.getByRole('option', { name: /skill-creator/ }).waitFor()
     await expect(page.getByRole('option', { name: /code-review/ })).toHaveCount(0)
-    await editor.fill('')
+    await editor.press('Backspace')
+    await expect(editor).toHaveText('')
 
     await openPersonal()
     await rowA.getByRole('switch').click()
     await expect(rowA.getByRole('switch')).toBeChecked()
     await returnToChat(page)
+    await expect(editor).toHaveText('')
     await useReview(1, alpha, 'user-si')
   } finally {
     await Promise.allSettled([backend.close(), model.close()])

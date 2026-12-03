@@ -83,6 +83,117 @@ async function rejectedHandshake(url: string, headers: Record<string, string>) {
 const empty = { seq: 0, permissionMode: 'normal' as const, messages: [], running: null, activeContent: [], compactions: [], contextUsage: null }
 const emptyWithSubagents = { ...empty, subagents: [], delegationOutputs: [] }
 
+describe('会话导出', () => {
+  it('从压缩前后已保存的消息生成三种内容一致的文件', async () => {
+    const app = await setup()
+    await app.server.close()
+    const summary = { id: 'export-fixture', workspaceId: 'workspace', name: '中文/会话', createdAt: new Date().toISOString() }
+    const child = { ...summary, id: 'export-hidden-child', subagent: { parentSessionId: summary.id, cwd: app.workspace, allowedTools: [] } }
+    const early = '压缩前的问题\n保留换行'
+    const code = '```html\n<script>fixture</script>\n```\n\n~~~~ts\nconst partial = 1\n~~~'
+    const later = '压缩后的问题'
+    const answer = '最新正文 & 符号'
+    const attachment = { id: randomUUID(), name: 'omitted-attachment.txt', mediaType: 'text/plain', size: 16 } as const
+    const model = { role: 'assistant', api: 'openai-completions', provider: 'deepseek', model: 'deepseek-flash' } as const
+    const store = SessionStore.open(app.config.sessionPath!)
+    try {
+      store.registerAttachment({ ...attachment, scope: { sessionId: summary.id }, uploadedAt: 1 })
+      store.save(summary.id, { summary, run: { id: 'first', sessionId: summary.id, clientMessageId: 'send-first', kind: 'task', status: 'completed',
+        startedAt: 1, finishedAt: 4, acceptedSeq: 1, modelId: model.model, text: early },
+        attachments: { ids: [attachment.id], scope: { sessionId: summary.id }, cutoff: 0 },
+        messages: [
+          { id: 'first', clientMessageId: 'send-first', attachments: [attachment], message: { role: 'user', content: early, timestamp: 1 } },
+          { id: 'call', message: { ...model, stopReason: 'toolUse', timestamp: 2, content: [
+            { type: 'thinking', thinking: 'omitted-thinking' },
+            { type: 'toolCall', name: 'read', id: 'read', arguments: { path: 'omitted-path' } },
+          ] } },
+          { id: 'result', toolCall: { assistantMessageId: 'call', contentIndex: 1 },
+            message: { role: 'toolResult', toolCallId: 'read', toolName: 'read', isError: false, timestamp: 3,
+              content: [{ type: 'text', text: 'omitted-tool-result' }] } },
+          { id: 'early-answer', message: { ...model, stopReason: 'stop', timestamp: 4, content: [{ type: 'text', text: code }] } },
+        ],
+      })
+      store.save(summary.id, { run: { id: 'compact', sessionId: summary.id, clientMessageId: 'compact-command', kind: 'compaction', status: 'completed',
+        startedAt: 5, finishedAt: 6, acceptedSeq: 5, modelId: model.model, text: '/compact' },
+        compaction: { id: 'compact', clientMessageId: 'compact-command', trigger: 'manual', status: 'success', startedAt: 5, finishedAt: 6,
+          summary: 'omitted-summary', firstKeptMessageId: 'early-answer', contextLastMessageId: 'early-answer', estimatedBefore: 10, estimatedAfter: 5 },
+      })
+      store.save(summary.id, { run: { id: 'later', sessionId: summary.id, clientMessageId: 'send-later', kind: 'task', status: 'completed',
+        startedAt: 7, finishedAt: 8, acceptedSeq: 7, modelId: model.model, text: later }, messages: [
+        { id: 'later', clientMessageId: 'send-later', message: { role: 'user', content: later, timestamp: 7 } },
+        { id: 'later-answer', message: { ...model, stopReason: 'stop', timestamp: 8, content: [{ type: 'text', text: answer }] } },
+      ] })
+      store.save(child.id, { summary: child })
+      store.save(summary.id, { run: { id: 'report', sessionId: summary.id, clientMessageId: 'report-command', kind: 'task', status: 'completed',
+        startedAt: 9, finishedAt: 9, acceptedSeq: 9, modelId: model.model, text: 'omitted-subagent-report' }, messages: [
+        { id: 'report', clientMessageId: 'report-command', agentSource: { kind: 'report', sessionId: child.id, name: 'child' },
+          message: { role: 'user', content: 'omitted-subagent-report', timestamp: 9 } },
+      ] })
+      store.save(summary.id, {
+        goal: { id: 'goal', sessionId: summary.id, revision: 1, objective: 'omitted-goal', status: 'active', turnsUsed: 0, parseFailures: 0, requestFailures: 0 },
+        run: { id: 'continue', sessionId: summary.id, clientMessageId: 'continue-command', kind: 'task', status: 'completed',
+          startedAt: 10, finishedAt: 10, acceptedSeq: 10, modelId: model.model, text: 'omitted-goal-continuation',
+          goal: { id: 'goal', revision: 1, source: 'continue' } },
+        messages: [{ id: 'continue', clientMessageId: 'continue-command', goalContinuation: true,
+          message: { role: 'user', content: 'omitted-goal-continuation', timestamp: 10 } }],
+      })
+      expect(store.loadSession(summary.id)?.compactions).toMatchObject([{ status: 'success' }])
+    } finally { store.close() }
+
+    const started = await app.server.start()
+    const headers = { Cookie: await cookie(started.authUrl) }
+    const endpoint = `${started.url}/api/sessions/${summary.id}/export`
+    expect((await http(`${endpoint}?format=json`)).status).toBe(401)
+    for (const [format, extension, mime] of [
+      ['markdown', 'md', 'text/markdown'], ['html', 'html', 'text/html'], ['json', 'json', 'application/json'],
+    ]) {
+      const response = await http(`${endpoint}?format=${format}`, headers)
+      expect(response.status).toBe(200)
+      expect(response.headers['content-type']).toBe(`${mime}; charset=utf-8`)
+      const disposition = response.headers['content-disposition']!
+      expect(disposition).toContain(`attachment; filename="session.${extension}"`)
+      expect(decodeURIComponent(disposition.split("filename*=UTF-8''")[1]!)).toBe(`中文-会话.${extension}`)
+      expect(response.text).not.toMatch(/omitted-|\/compact/)
+      if (format === 'json') {
+        expect(JSON.parse(response.text)).toEqual({ sessionId: summary.id, title: summary.name, messages: [
+          { role: 'user', text: early }, { role: 'assistant', text: code },
+          { role: 'user', text: later }, { role: 'assistant', text: answer },
+        ] })
+      } else {
+        expect(response.text).toContain(summary.name)
+        const messages = format === 'html' ? [early, code.replace('<script>fixture</script>', '&lt;script&gt;fixture&lt;/script&gt;'), later, '最新正文 &amp; 符号'] : [early, code, later, answer]
+        const positions = messages.map(message => response.text.indexOf(message))
+        expect(positions[0]).toBeGreaterThanOrEqual(0)
+        for (let index = 1; index < positions.length; index++) expect(positions[index]).toBeGreaterThan(positions[index - 1]!)
+        if (format === 'html') {
+          expect(response.text.match(/<h2>(User|Assistant)<\/h2>/g)).toEqual([
+            '<h2>User</h2>', '<h2>Assistant</h2>', '<h2>User</h2>', '<h2>Assistant</h2>',
+          ])
+          expect(response.text).not.toContain('<script>')
+        } else {
+          expect(response.text.match(/^## (User|Assistant)$/gm)).toEqual(['## User', '## Assistant', '## User', '## Assistant'])
+          expect(response.text).toContain(`${code}\n~~~~\n\n## User\n\n${later}`)
+        }
+      }
+    }
+
+    const invalid = await http(`${endpoint}?format=zip`, headers)
+    expect(invalid.status).toBe(400)
+    expect(JSON.parse(invalid.text).error).toBeTruthy()
+    const missing = await http(`${started.url}/api/sessions/missing/export?format=json`, headers)
+    expect(missing.status).toBe(404)
+    expect(JSON.parse(missing.text).error).toBeTruthy()
+    expect((await http(`${started.url}/api/sessions/${child.id}/export?format=json`, headers)).status).toBe(404)
+    const read = vi.spyOn(SessionStore.prototype, 'loadSession').mockImplementationOnce(() => { throw new SessionReadError('无法读取完整会话历史，请重试') })
+    const failed = await http(`${endpoint}?format=json`, headers)
+    expect(failed.status).toBe(500)
+    expect(JSON.parse(failed.text)).toEqual({ error: '无法读取完整会话历史，请重试' })
+    expect(failed.headers['content-disposition']).toBeUndefined()
+    expect((await http(`${endpoint}?format=json`, headers)).status).toBe(200)
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('MCP 设置入口', () => {
   it('保存后自动连接，只向已授权网页返回状态并发送脱敏通知', async () => {
     const app = await setup()
@@ -94,14 +205,22 @@ describe('MCP 设置入口', () => {
     expect((await http(endpoint, { ...headers, Origin: 'https://example.invalid' }, 'POST', body)).status).toBe(403)
     expect(JSON.parse((await http(endpoint, headers)).text)).toEqual({ servers: [] })
     const socket = await connect(app.url, auth)
-    const notification = once(socket, 'message')
+    const notification = new Promise<unknown>(resolve => {
+      const receive = (data: WebSocket.RawData) => {
+        const frame = JSON.parse(String(data))
+        if (frame.type !== 'mcp_settings_changed') return
+        socket.off('message', receive)
+        resolve(frame)
+      }
+      socket.on('message', receive)
+    })
     const initialize = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 401 }))
     const response = await http(endpoint, headers, 'POST', body)
     expect(response.status).toBe(201)
     expect(response.text).not.toContain('secret-mcp-token')
     const saved = JSON.parse(response.text)
     expect(saved).toMatchObject({ name: 'test-mcp', transport: 'http', hasCredential: true, enabled: true, status: 'connecting', tools: [] })
-    expect(JSON.parse(String((await notification)[0]))).toEqual({ type: 'mcp_settings_changed' })
+    expect(await notification).toEqual({ type: 'mcp_settings_changed' })
     expect((await http(`${endpoint}/${saved.id}/enabled`, headers, 'PUT', '{"enabled":false,"extra":true}')).status).toBe(400)
     await vi.waitFor(async () => {
       const response = await http(endpoint, headers)

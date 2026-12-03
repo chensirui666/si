@@ -1,5 +1,5 @@
 import type { ModelInfo, stream } from '@agent-learning/model'
-import type { ConversationMessage } from './types.js'
+import type { ConversationMessage, SaveFailure } from './types.js'
 
 export type GoalRecord = {
   id: string
@@ -39,9 +39,9 @@ export type GoalCheck = {
 }
 
 export type GoalView = Pick<GoalRecord, 'id' | 'revision' | 'objective' | 'turnsUsed' | 'reason' | 'evidence'>
-  & { status: Exclude<GoalRecord['status'], 'cleared'>; phase: 'waiting' | 'working' | 'judging' }
+  & { status: Exclude<GoalRecord['status'], 'cleared'>; phase: 'waiting' | 'working' | 'judging'; judgeSaveFailure?: SaveFailure['reason'] }
 
-export type GoalControlInput = { action: 'pause' | 'resume' | 'clear'; goalId: string; expectedRevision: number }
+export type GoalControlInput = { action: 'pause' | 'resume' | 'clear' | 'retry-judgement'; goalId: string; expectedRevision: number }
 
 type GoalVerdict = { verdict: NonNullable<GoalRecord['lastVerdict']>; reason: string; evidence: string[] }
 type Judgement = GoalVerdict | { failure: 'request' | 'parse' }
@@ -141,4 +141,13 @@ export async function judgeGoal(call: typeof stream, model: ModelInfo, goal: Goa
     return parseGoalVerdict(reply.content.flatMap(block => block.type === 'text' ? [block.text] : []).join(''),
       new Set(results.map(result => result.id)))
   } catch { return { failure: 'request' } }
+}
+
+export function goalConclusionText(reason: string | undefined, evidence: readonly string[], history: readonly ConversationMessage[]): string {
+  const lines = history.flatMap(({ id, message }) => {
+    if (message.role !== 'toolResult' || !evidence.includes(id)) return []
+    const output = message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join(' ').trim()
+    return ['- ' + message.toolName + (output ? ' · ' + output.slice(0, 240) : '') + '（' + id + '）']
+  })
+  return '目标已完成。' + (reason ? '\n\n' + reason : '') + (lines.length ? '\n\n验证记录\n\n' + lines.join('\n') : '')
 }

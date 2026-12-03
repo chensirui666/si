@@ -25,6 +25,7 @@ import { finishMcpOAuth, handleMcpSettings, isMcpOAuthCallback, isMcpSettingsPat
 import { handlePluginSettings, isPluginSettingsPath } from './plugins.js'
 import { MemorySettings } from './memory.js'
 import { classifyScheduleHandoffError } from './schedule-handoff.js'
+import { formatSessionExport, isSessionExportFormat } from './session-export.js'
 import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, ScheduleView, UserMemoryView } from './protocol.js'
 import type { BashJobsView, StopBashJobResult, GoalControlInput, ClientFrame, ConversationMessage as BrowserMessage, LanguageSettings, PermissionSettings, SessionPermission, ServerFrame, StartSessionResult, StartSessionRequest, WorkspaceSkills } from './protocol.js'
 
@@ -576,6 +577,20 @@ export class WebServer {
       catch (error) { this.sessionError(res, error, '无法读取会话列表，请重试') }
       return
     }
+    const exportSession = /^\/api\/sessions\/([^/]+)\/export$/.exec(url.pathname)?.[1]
+    if (exportSession && req.method === 'GET') {
+      try {
+        const id = checkedPathId(exportSession)
+        const [format, ...extraFormats] = url.searchParams.getAll('format')
+        if (!isSessionExportFormat(format) || extraFormats.length) throw new InputError(400, '导出格式无效')
+        if (!this.store) throw new InputError(503, '会话存储暂时不可用')
+        const transcript = this.store.readSessionTranscript(id)
+        if (!transcript) throw new InputError(404, '会话已不可用')
+        const { content, headers } = formatSessionExport(transcript, format)
+        this.respond(res, 200, content, headers)
+      } catch (error) { this.sessionError(res, error, '无法导出对话，请重试') }
+      return
+    }
     if (url.pathname === '/api/sessions' && req.method === 'POST') {
       try {
         const input = await readJson(req)
@@ -668,7 +683,7 @@ export class WebServer {
         const sessionId = checkedPathId(goalRoute[1]!)
         const value = await readJson(req)
         if (!isSettingsObject(value) || Object.keys(value).length !== 3 || !validId(value.goalId)
-          || (value.action !== 'pause' && value.action !== 'resume' && value.action !== 'clear')
+          || (value.action !== 'pause' && value.action !== 'resume' && value.action !== 'clear' && value.action !== 'retry-judgement')
           || typeof value.expectedRevision !== 'number' || !Number.isSafeInteger(value.expectedRevision) || value.expectedRevision < 1) {
           throw new InputError(400, '请提交有效的目标编号、版本和操作。')
         }

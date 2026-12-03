@@ -7,7 +7,7 @@ import { errorNotice, NoticeText, type Notice } from '../i18n/messages'
 import { Button } from '../components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
-import { InlineFeedback, useToast } from '../components/ui/feedback'
+import { InlineFeedback, ToastProvider, useToast } from '../components/ui/feedback'
 import { SidebarDismiss } from '../components/ui/sidebar'
 import { Switch } from '../components/ui/switch'
 import { PluginAppRow, PluginIcon } from './PluginAppRow'
@@ -146,7 +146,13 @@ type Props = PluginCatalog & {
   onRemoved(id: string): void
 }
 
-export function PluginsPage({ plugins, servers, selection, onSelect, refreshServers, refreshPlugins, onPluginChange, onSkillChanged, onRemoved,
+export function PluginsPage(props: Props) {
+  return <ToastProvider visible={!props.hidden}>
+    <PluginsPageContent {...props} />
+  </ToastProvider>
+}
+
+function PluginsPageContent({ plugins, servers, selection, onSelect, refreshServers, refreshPlugins, onPluginChange, onSkillChanged, onRemoved,
   error, hidden, skillRevision }: Props) {
   const { t, i18n } = useTranslation()
   const showToast = useToast()

@@ -80,7 +80,8 @@ test('连接切换、快照恢复和输入区增高时保留草稿、焦点与�
     await editor.press('Enter')
     expect(await editor.textContent()).toBe(multiline)
     await expect(page.getByRole('button', { name: '发送', exact: true })).toBeDisabled()
-    await expect.poll(async () => (await oldItem.boundingBox())!.y).toBeCloseTo(oldTop, 0)
+    expect(await scroll.evaluate(el => el.scrollTop)).toBeCloseTo(readingPosition, 0)
+    expect((await oldItem.boundingBox())!.y).toBeCloseTo(oldTop, 0)
   }
   // fill('') 直接设置 DOM 选区后立刻 Delete，可能早于 Lexical 的选区同步。
   await editor.press('ControlOrMeta+a')
@@ -252,6 +253,8 @@ test('白色页面的正文与输入框同轴，输入框两侧各宽出 16px', 
   await expect(add).toHaveCSS('height', '44px')
   const mobileToggleBox = (await page.getByRole('button', { name: '展开侧边栏' }).boundingBox())!
   expect((await title.boundingBox())!.x).toBeGreaterThanOrEqual(mobileToggleBox.x + mobileToggleBox.width)
+  await expect(header.getByRole('button', { name: '导出对话' })).toBeInViewport({ ratio: 1 })
+  await expect(header.getByRole('button', { name: '导出格式' })).toBeInViewport({ ratio: 1 })
   await expect(list.getByRole('listitem')).toHaveCSS('max-width', '88%')
   const text = list.locator('.message-text')
   await expect(text).toHaveCSS('font-size', '14px')
@@ -401,7 +404,7 @@ test('输入区聚焦、切换和发送后保持弱边界，按钮焦点使用�
 })
 
 test('消息区键盘焦点使用固定局部标记，滚动和高对比度下仍可辨认', async ({ mount, page }) => {
-  await mount(<ChatPageHarness modelConfigured messages={Array.from({ length: 12 }, (_, i) => `消息 ${i}：${'用于验证滚动。'.repeat(24)}`)} />)
+  await mount(<ChatPageHarness messages={Array.from({ length: 12 }, (_, i) => `消息 ${i}：${'用于验证滚动。'.repeat(24)}`)} />)
   const list = page.getByRole('region', { name: '消息列表' })
   const frame = page.locator('.chat-main-frame')
   const scroll = page.locator('.chat-main')
@@ -430,6 +433,10 @@ test('消息区键盘焦点使用固定局部标记，滚动和高对比度下�
   await title.click()
   await expect(frame).toHaveCount(1)
   expect(await frame.evaluate(el => getComputedStyle(el, '::after').opacity)).toBe('0')
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('button', { name: '导出对话' })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('button', { name: '导出格式' })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(tasks).toBeFocused()
   await page.keyboard.press('Tab')
@@ -645,7 +652,7 @@ for (const { kind, original } of [
       modelId: 'deepseek-flash', provider: 'deepseek' }])
     await transition('disconnected')
     loseReceipt()
-    await expect(page.locator('.submission-status').filter({ hasText: '未确认接收' }).first()).toBeVisible()
+    await expect(page.getByText('未确认接收', { exact: kind === 'message' }).first()).toBeVisible()
     await transition('awaitingSnapshot')
     await expect(retry.and(page.locator('button:enabled'))).toHaveCount(0)
     await editor.fill('断线期间写的新草稿')
@@ -704,7 +711,7 @@ for (const withHistory of [false, true]) {
     const send = page.getByRole('button', { name: '发送', exact: true })
     await editor.fill('失败 A')
     await send.click()
-    await expect(page.getByRole('listitem').filter({ hasText: '失败 A' }).getByRole('status')).toContainText('输入无效')
+    await expect(page.getByText('发送失败', { exact: true })).toBeVisible()
     await editor.fill('成功 B')
     await send.click()
     await expect.poll(() => second?.text).toBe('成功 B')
@@ -1177,20 +1184,13 @@ test('浏览器存储不可用时来回切换仍可继续编辑本页草稿', as
   await expect(page.getByText('浏览器存储不可用，草稿可在本页保留，重新打开后无法恢复。')).toBeVisible()
 })
 
-test('02 首发保存被拒绝时保留草稿，扩展处理后仍提示，消息保存成功后清除', async ({ mount, page }) => {
+test('02 首发保存被拒绝时保留草稿，顶部提示三秒后消失', async ({ mount, page }) => {
   await page.clock.install()
   await page.route('**/api/workspaces', route => route.fulfill({ json: { workspaces: [workspace] } }))
-  let savedSession: typeof sessionA | undefined
-  await page.route('**/api/sessions', route => route.fulfill({ json: { sessions: savedSession ? [savedSession] : [] } }))
-  let accepting = false
-  await page.route('**/api/sessions/start', route => {
-    const { clientMessageId, draftSessionId, text } = route.request().postDataJSON()
-    const sessionId = draftSessionId ?? clientMessageId
-    if (text === '/extension') return route.fulfill({ status: 202, json: { kind: 'handled', draftSessionId: sessionId, clientMessageId, notices: [{ message: '扩展命令已处理', level: 'info' }] } })
-    if (!accepting) return route.fulfill({ status: 507, json: { code: 'save_rejected', error: '磁盘空间不足，未保存' } })
-    savedSession = { ...sessionA, id: sessionId }
-    return route.fulfill({ status: 202, json: { session: savedSession, accepted: { kind: 'message', sessionId, clientMessageId, userMessageId: 'accepted', acceptedSeq: 1 } } })
-  })
+  await page.route('**/api/sessions', route => route.fulfill({ json: { sessions: [] } }))
+  await page.route('**/api/sessions/start', route => route.fulfill({
+    status: 507, json: { code: 'save_rejected', error: '磁盘空间不足，未保存' },
+  }))
   await mount(<ChatPageHarness useWorkspaceApi modelConfigured />)
   await page.getByRole('combobox', { name: '工作区', exact: true }).click()
   await page.getByRole('option', { name: workspace.name, exact: true }).click()
@@ -1200,47 +1200,16 @@ test('02 首发保存被拒绝时保留草稿，扩展处理后仍提示，消�
   const editor = page.getByRole('textbox', { name: '消息', exact: true })
   await editor.fill('读取 README.md')
   await page.getByRole('button', { name: '发送', exact: true }).click()
-  const notice = page.locator('.chat-top-feedback').getByRole('alert')
+  const notice = page.locator('.save-notice')
   await expect(notice).toHaveText('会话保存失败 · 磁盘空间不足，未保存')
   expect((await notice.boundingBox())?.y).toBeLessThan(24)
   await expect(editor).toHaveText('读取 README.md')
   await expect(permission).toHaveText('只读')
   await expect(page.getByRole('button', { name: '会话 1', exact: true })).toHaveCount(0)
-  await page.clock.runFor(5000)
-  await expect(notice).toBeVisible()
+  await page.clock.runFor(3000)
+  await expect(notice).toHaveCount(0)
   await expect(editor).toHaveText('读取 README.md')
   await expect(permission).toHaveText('只读')
-  await editor.fill('/extension')
-  await page.getByRole('button', { name: '发送', exact: true }).click()
-  await expect(page.locator('.feedback-toast')).toHaveText('扩展命令已处理')
-  await expect(notice).toContainText('磁盘空间不足')
-  accepting = true
-  await editor.fill('读取 README.md')
-  await page.getByRole('button', { name: '发送', exact: true }).click()
-  await expect(notice.filter({ hasText: '磁盘空间不足' })).toHaveCount(0)
-})
-
-test('已有会话的扩展回执不清除保存失败，收到保存回执后清除', async ({ mount, page }) => {
-  await page.route('**/api/messages', route => {
-    const { sessionId, clientMessageId, text } = route.request().postDataJSON()
-    if (text === '保存失败') return route.fulfill({ status: 507, json: { code: 'save_rejected', error: '磁盘空间不足' } })
-    if (text === '/extension') return route.fulfill({ status: 202, json: { kind: 'handled', sessionId, clientMessageId, notices: [{ message: '扩展命令已处理', level: 'info' }] } })
-    return route.fulfill({ status: 202, json: { kind: 'message', sessionId, clientMessageId, userMessageId: 'accepted', acceptedSeq: 1 } })
-  })
-  await mount(<ChatPageHarness modelConfigured />)
-  const editor = page.getByRole('textbox', { name: '消息', exact: true })
-  const send = page.getByRole('button', { name: '发送', exact: true })
-  const notice = page.locator('.chat-top-feedback').getByRole('alert')
-  await editor.fill('保存失败')
-  await send.click()
-  await expect(notice).toContainText('磁盘空间不足')
-  await editor.fill('/extension')
-  await send.click()
-  await expect(page.locator('.feedback-toast')).toHaveText('扩展命令已处理')
-  await expect(notice).toContainText('磁盘空间不足')
-  await editor.fill('确认保存的消息')
-  await send.click()
-  await expect(notice).toHaveCount(0)
 })
 
 test('28 历史读取失败时不能发送，收到完整快照后恢复', async ({ mount, page }) => {
@@ -1265,55 +1234,6 @@ test('28 历史读取失败时不能发送，收到完整快照后恢复', async
     } }))
   })
   await expect(page.getByRole('region', { name: '消息列表' })).toContainText('完整原文')
-  await expect(send).toBeEnabled()
-})
-
-test('模型提供方配置异常只阻塞对应会话，恢复后保留草稿', async ({ mount, page }) => {
-  const kimi = { id: 'kimi-k3', name: 'Kimi K3', provider: 'moonshotai-cn', api: 'openai-completions', contextWindow: 400_000, maxTokens: 100_000 }
-  const deepSeek = { id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'openai-completions', contextWindow: 100_000, maxTokens: 8_000 }
-  let healthy = false
-  await page.route('**/api/models', route => {
-    const status = healthy ? { state: 'configured' } : { state: 'error', message: 'Kimi 密钥加载失败。' }
-    return route.fulfill({ json: {
-      models: healthy ? [deepSeek, kimi] : [deepSeek],
-      providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'configured' } }, { id: kimi.provider, name: 'Moonshot AI', status }],
-      defaultSelection: { provider: 'deepseek', modelId: deepSeek.id },
-    } })
-  })
-  await page.setViewportSize({ width: 390, height: 700 })
-  await page.evaluate(key => localStorage.setItem(key, 'session-a'), recentSessionKey)
-  await mount(<ChatPageHarness modelConfigured useModelApi sessions={[sessionA, sessionB]} modelSelections={{
-    'session-a': { provider: kimi.provider, modelId: kimi.id },
-    'session-b': { provider: 'deepseek', modelId: deepSeek.id },
-  }} />)
-
-  const feedback = page.locator('.chat-top-feedback')
-  const text = '当前模型的提供方暂时不可用 · Kimi 密钥加载失败。'
-  const editor = page.getByRole('textbox', { name: '消息', exact: true })
-  const send = page.getByRole('button', { name: '发送', exact: true })
-  await editor.fill('授权恢复后的原草稿')
-  await expect(feedback.getByRole('alert')).toHaveText(text)
-  await expect(page.locator('.composer-stack').getByRole('alert')).toHaveCount(0)
-  await expect(send).toBeDisabled()
-  await expect(feedback.getByRole('button', { name: '前往模型设置' })).toBeInViewport({ ratio: 1 })
-  await feedback.getByRole('button', { name: '前往模型设置' }).click()
-  await expect(page.getByRole('dialog').getByRole('button', { name: '模型', exact: true })).toHaveAttribute('aria-current', 'true')
-  await page.keyboard.press('Escape')
-  await expect(feedback.getByRole('alert')).toHaveText(text)
-
-  await page.setViewportSize({ width: 1280, height: 800 })
-  await page.getByRole('button', { name: sessionB.name, exact: true }).click()
-  await expect(feedback.getByText(text)).toHaveCount(0)
-  await expect(editor).toBeEmpty()
-  await page.getByRole('button', { name: sessionA.name, exact: true }).click()
-  await expect(editor).toHaveText('授权恢复后的原草稿')
-  await expect(feedback.getByRole('alert')).toHaveText(text)
-  await editor.focus()
-  healthy = true
-  await page.evaluate(() => window.dispatchEvent(new Event('chat-test-models')))
-  await expect(feedback.getByText(text)).toHaveCount(0)
-  await expect(editor).toBeFocused()
-  await expect(editor).toHaveText('授权恢复后的原草稿')
   await expect(send).toBeEnabled()
 })
 
@@ -1591,8 +1511,6 @@ test('定时任务记住所选会话，行尾菜单只显示管理操作', async
   await expect(page.getByRole('menuitem')).toHaveText(['暂停', '立即运行', '编辑', '删除'])
   await page.keyboard.press('Escape')
   await expect(page.getByRole('heading', { name: owner.name, exact: true })).toBeVisible()
-  await expect(page.getByRole('menuitem')).toHaveCount(0)
-  await expect(actions).toBeFocused()
 
   await expect(task).toHaveAttribute('aria-current', 'true')
   await section.click()

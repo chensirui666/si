@@ -17,7 +17,7 @@ const ChatPage = (props: ComponentProps<typeof Page>) => <Page getSessions={getS
 type TestState = Omit<ChatState, 'sessionId'>
 
 beforeEach(() => localStorage.setItem(recentSessionKey, sessionId))
-afterEach(() => { localStorage.clear(); sessionStorage.clear() })
+afterEach(() => localStorage.clear())
 const empty = { seq: 0, permissionMode: 'normal' as const, messages: [], running: null, compactions: [], contextUsage: null, activeContent: [] }
 
 function deferred<T>() {
@@ -84,13 +84,6 @@ describe('ChatPage', () => {
 
 const missing = { models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'missing' as const } }] }
 const configured = { models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 65_536 }], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'configured' as const } }], defaultSelection: { provider: 'deepseek', modelId: 'deepseek-flash' } }
-const idle: TestState = { connection: 'ready', snapshot: empty, slow: false, error: null }
-const topFeedback = () => within(document.querySelector<HTMLElement>('.chat-top-feedback')!)
-
-function submissionRow(text: string) {
-  const messages = within(screen.getByRole('region', { name: '消息列表' }))
-  return within(messages.getByText(text, { exact: true }).closest('li')!)
-}
 
 const runningState = (id = 'user-1'): TestState => ({ connection: 'ready', slow: false, error: null, snapshot: {
   ...empty, seq: 1, running: { kind: 'task' as const, runId: id, assistantMessageId: 'answer', phase: 'model', activeTools: [] },
@@ -144,7 +137,6 @@ it('中止失败显示未确认并重取快照，仍运行时可手工重试，�
   await act(async () => { source.emit(runningState()) })
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '中止' })) })
   expect(screen.getByRole('alert')).toHaveTextContent('中止未确认')
-  expect(screen.getByRole('button', { name: '中止' })).toHaveAccessibleDescription(/中止未确认/)
   expect(requestSnapshot).toHaveBeenCalledTimes(1)
   expect(screen.getByRole('button', { name: '中止' })).toBeDisabled()
   await act(async () => { source.emit(runningState()) })
@@ -171,34 +163,28 @@ it('查询模型并响应配置通知与重连，旧查询不能覆盖新配置�
   const subscribe: Subscribe = (onState, onModelsChanged) => { listener = onState; changed = onModelsChanged!; return Object.assign(() => {}, { setSession: (id: string | null) => { target = id } }) }
   let resolveOld: (value: typeof configured) => void = () => {}
   const getModels = vi.fn().mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
-    .mockResolvedValueOnce(configured).mockResolvedValueOnce(missing).mockResolvedValue(configured)
-  render(<ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={subscribe} getModels={getModels} />)
-  await act(async () => { listener({ ...idle, sessionId: target }) })
-  expect(screen.getByRole('combobox', { name: '模型' })).toHaveTextContent('DeepSeek Flash')
+    .mockResolvedValueOnce(missing).mockResolvedValue(configured)
+  render(<ChatPage getWorkspaces={getEmptyWorkspaces} subscribe={subscribe} getModels={getModels} />)
   await act(async () => { changed() })
-  expect(topFeedback().getByRole('alert')).toHaveTextContent('无可用模型')
-  expect(screen.getByRole('combobox', { name: '模型' })).toBeDisabled()
+  expect(screen.getByRole('combobox', { name: '模型' })).toHaveTextContent('无可用模型')
   await act(async () => { resolveOld(configured) })
-  expect(topFeedback().getByRole('alert')).toHaveTextContent('无可用模型')
-  await act(async () => { listener({ ...idle, sessionId: target, connection: 'disconnected' }) })
-  await act(async () => { listener({ ...idle, sessionId: target }) })
-  expect(topFeedback().queryByRole('alert')).not.toBeInTheDocument()
+  expect(screen.getByRole('combobox', { name: '模型' })).toHaveTextContent('无可用模型')
+  await act(async () => { listener({ sessionId: target, connection: 'disconnected', snapshot: empty, slow: false, error: null }) })
+  await act(async () => { listener({ sessionId: target, connection: 'ready', snapshot: empty, slow: false, error: null }) })
   expect(screen.getByRole('combobox', { name: '模型' })).toHaveTextContent('DeepSeek Flash')
   expect(screen.getByRole('button', { name: '发送' })).toBeDisabled()
 })
 
 it('区分查询网络失败和本地配置错误，错误时仍可打开设置', async () => {
-  const getModels = vi.fn().mockRejectedValue(new Error('网络请求失败，请检查连接后重试'))
+  const getModels = vi.fn().mockRejectedValueOnce(new Error('网络请求失败，请检查连接后重试'))
+    .mockResolvedValue({ models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'error', message: '模型文件格式错误' } }] })
   const source = controlled()
-  render(<ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={getModels} />)
-  await act(async () => { source.emit(idle) })
-  expect(topFeedback().getByRole('alert')).toHaveTextContent('网络请求失败，请检查连接后重试')
-  expect(topFeedback().getByRole('button', { name: '重试' })).toBeEnabled()
-  getModels.mockResolvedValue({ models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'error', message: '模型文件格式错误' } }] })
-  source.emit({ ...idle, connection: 'disconnected' })
-  await act(async () => { source.emit(idle) })
-  expect(topFeedback().getByRole('alert')).toHaveTextContent('模型文件格式错误')
-  fireEvent.click(topFeedback().getByRole('button', { name: '前往模型设置' }))
+  render(<ChatPage getWorkspaces={getEmptyWorkspaces} subscribe={source.subscribe} getModels={getModels} />)
+  expect(await screen.findByText('网络请求失败，请检查连接后重试')).toBeVisible()
+  source.emit({ connection: 'disconnected', snapshot: empty, slow: false, error: null })
+  await act(async () => { source.emit({ connection: 'ready', snapshot: empty, slow: false, error: null }) })
+  expect(await screen.findByText('模型文件格式错误')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: '设置' }))
   expect(await screen.findByRole('dialog', { name: '设置' })).toBeVisible()
 })
 
@@ -209,19 +195,19 @@ it('晚到的配置保存结果后重新查询当前文件，避免恢复旧模�
   const getModels = vi.fn().mockResolvedValue(missing)
   const source = controlled()
   try {
-    render(<ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={getModels} />)
-    await act(async () => { source.emit(idle) })
-    expect(topFeedback().getByRole('alert')).toHaveTextContent('无可用模型')
-    fireEvent.click(topFeedback().getByRole('button', { name: '前往模型设置' }))
+    render(<ChatPage getWorkspaces={getEmptyWorkspaces} subscribe={source.subscribe} getModels={getModels} />)
+    await screen.findByText('无可用模型')
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '模型' }))
     fireEvent.click(screen.getByRole('button', { name: '添加提供方' }))
     fireEvent.keyDown(screen.getByRole('combobox', { name: '提供方' }), { key: 'Enter' })
     fireEvent.click(screen.getByRole('option', { name: 'DeepSeek' }))
     fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'delayed-save-key' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await act(async () => { resolveSave(configured) })
-    expect(getModels).toHaveBeenCalledTimes(3)
+    expect(getModels).toHaveBeenCalledTimes(2)
     fireEvent.click(screen.getByRole('button', { name: '关闭设置' }))
-    expect(topFeedback().getByRole('alert')).toHaveTextContent('无可用模型')
+    expect(screen.getByRole('combobox', { name: '模型' })).toHaveTextContent('无可用模型')
   } finally { save.mockRestore() }
 })
 
@@ -294,23 +280,20 @@ it('十秒无接收证据显示未确认并重取快照，空快照不会开放�
   const source = controlled()
   const requestSnapshot = vi.fn()
   Object.assign(source.cleanup, { requestSnapshot })
-  const submitMessage = vi.fn((_input: Parameters<typeof client.submitMessage>[0]) => new Promise<never>(() => {}))
+  const submitMessage = vi.fn(() => new Promise<never>(() => {}))
   try {
     render(<ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={async () => configured} submitMessage={submitMessage} />)
     await act(async () => { source.emit({ connection: 'ready', snapshot: empty, slow: false, error: null }) })
     const editor = await pasteDraft('未知接收状态')
     fireEvent.keyDown(editor, { key: 'Enter' })
     await act(async () => { vi.advanceTimersByTime(10_000) })
-    expect(submissionRow('未知接收状态').getByRole('status')).toHaveTextContent('十秒内未确认接收，正在重新同步')
+    expect(screen.getByText('未确认接收')).toBeVisible()
     expect(requestSnapshot).toHaveBeenCalledTimes(1)
     source.emit({ connection: 'ready', snapshot: empty, slow: false, error: null })
     await pasteDraft('下一条')
     expect(screen.getByRole('button', { name: '中止' })).toBeDisabled()
     fireEvent.keyDown(editor, { key: 'Enter' })
     expect(submitMessage).toHaveBeenCalledTimes(1)
-    fireEvent.click(submissionRow('未知接收状态').getByRole('button', { name: '重试发送' }))
-    expect(submitMessage).toHaveBeenCalledTimes(2)
-    expect(submitMessage.mock.calls[1]).toEqual(submitMessage.mock.calls[0])
   } finally { vi.useRealTimers() }
 })
 
@@ -321,7 +304,7 @@ it('明确拒绝可编辑下一条，同步抛错保留当前草稿', async () =
   await act(async () => { source.emit({ connection: 'ready', snapshot: empty, slow: false, error: null }) })
   const editor = await pasteDraft('被拒绝')
   await act(async () => { fireEvent.keyDown(editor, { key: 'Enter' }) })
-  expect(submissionRow('被拒绝').getByRole('status')).toHaveTextContent('发送失败 · 正在生成')
+  expect(screen.getByText('发送失败')).toBeVisible()
   expect(editor.textContent).toBe('被拒绝')
   fireEvent.keyDown(editor, { key: 'Enter' })
   expect(editor.textContent).toBe('被拒绝')
@@ -363,197 +346,18 @@ it('网络失败立即标记未确认并重取快照，后续 WS 正式 user 仍
   const source = controlled()
   const requestSnapshot = vi.fn()
   Object.assign(source.cleanup, { requestSnapshot })
-  const submitMessage = vi.fn().mockRejectedValue(new Error('网络请求失败'))
+  const submitMessage = vi.fn().mockRejectedValue(new Error('网络请求失败，未确认接收'))
   render(<ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={async () => configured} submitMessage={submitMessage} />)
   await act(async () => { source.emit({ connection: 'ready', snapshot: empty, slow: false, error: null }) })
   const editor = await pasteDraft('未知提交')
   await act(async () => { fireEvent.keyDown(editor, { key: 'Enter' }) })
-  expect(submissionRow('未知提交').getByRole('status')).toHaveTextContent('未确认接收 · 网络请求失败')
+  expect(screen.getByText('未确认接收', { exact: true })).toBeVisible()
   expect(requestSnapshot).toHaveBeenCalledTimes(1)
   expect(editor.textContent).toBe('')
   const input = submitMessage.mock.calls[0][0]
   source.emit({ connection: 'ready', slow: false, error: null, snapshot: { ...empty, seq: 1, messages: [{ id: 'user', clientMessageId: input.clientMessageId, message: { role: 'user', content: input.text, timestamp: 1 } }] } })
   expect(screen.getAllByRole('listitem')).toHaveLength(1)
-  expect(submissionRow('未知提交').queryByRole('status')).not.toBeInTheDocument()
-  expect(submissionRow('未知提交').queryByRole('button', { name: '重试发送' })).not.toBeInTheDocument()
-})
-
-it.each([false, true])('刷新并重试后明确拒绝，草稿保留原文或较新输入，新草稿：%s', async newer => {
-  const source = controlled()
-  const reply = deferred<never>()
-  const submitMessage = vi.fn().mockRejectedValueOnce(new Error('网络请求失败')).mockImplementationOnce(() => reply.promise)
-  const app = <ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={async () => configured} submitMessage={submitMessage} />
-  const original = render(app)
-  await act(async () => { source.emit(idle) })
-  const text = '待核对的原稿'
-  const editor = await pasteDraft(text)
-  await act(async () => { fireEvent.keyDown(editor, { key: 'Enter' }) })
-  expect(submissionRow(text).getByRole('button', { name: '重试发送' })).toBeEnabled()
-  expect(editor.textContent).toBe('')
-  original.unmount()
-
-  const recovered = render(app)
-  await act(async () => { source.emit(idle) })
-  const retry = submissionRow(text).getByRole('button', { name: '重试发送' })
-  await act(async () => { fireEvent.click(retry) })
-  expect(submitMessage).toHaveBeenCalledTimes(2)
-  expect(submitMessage.mock.calls[1]).toEqual(submitMessage.mock.calls[0])
-  const nextDraft = '核对期间填写的新草稿'
-  if (newer) await pasteDraft(nextDraft)
-  await act(async () => { reply.reject(Object.assign(new Error('磁盘空间不足'), { status: 507, code: 'save_rejected' })) })
-  const expected = newer ? nextDraft : text
-  expect(topFeedback().getByRole('alert')).toHaveTextContent('磁盘空间不足')
-  expect(screen.getByRole('textbox', { name: '消息' })).toHaveTextContent(expected)
-  expect(localStorage.getItem(draftKey(sessionId))).toBe(expected)
-  expect(screen.getByRole('button', { name: '发送' })).toBeEnabled()
-  expect(screen.queryByRole('button', { name: '重试发送' })).not.toBeInTheDocument()
-  recovered.unmount()
-  render(app)
-  await act(async () => { source.emit(idle) })
-  expect(screen.getByRole('textbox', { name: '消息' })).toHaveTextContent(expected)
-  if (newer) expect(submissionRow(text).getByRole('status')).toHaveTextContent('发送失败')
-})
-
-it.each([
-  ['回执超时后重试被拒绝', '原引用'],
-  ['回执超时后重试被拒绝', '较新的引用'],
-  ['暂存失败后收到成功回执', '原引用'],
-  ['暂存失败后收到成功回执', '较新的引用'],
-] as const)('带引用的发送%s，正确处理%s', async (outcome, currentQuote) => {
-  const source = controlled()
-  const receipt = deferred<Awaited<ReturnType<typeof client.submitMessage>>>()
-  const submitMessage = vi.fn<typeof client.submitMessage>().mockImplementationOnce(() => receipt.promise)
-    .mockRejectedValueOnce(Object.assign(new Error('磁盘空间不足'), { status: 507, code: 'save_rejected' }))
-  render(<ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={async () => configured} submitMessage={submitMessage} />)
-  await act(async () => { source.emit({ ...idle, snapshot: { ...empty, messages: [{ id: 'answer', message: {
-    role: 'assistant', provider: 'deepseek', api: 'openai-completions', model: 'deepseek-flash', timestamp: 1,
-    content: [{ type: 'text', text: '原引用\n\n较新的引用' }], stopReason: 'stop',
-  } }] } }) })
-  const rects = vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([new DOMRect(85, 40, 90, 16)] as unknown as DOMRectList)
-  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    return this.classList.contains('composer-stack') ? new DOMRect(5, 450, 800, 110) : new DOMRect(0, 0, 810, 620)
-  })
-  const quota = outcome === '暂存失败后收到成功回执'
-  const store = Storage.prototype.setItem
-  const write = quota ? vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
-    if (this === sessionStorage) throw new DOMException('No quota', 'QuotaExceededError')
-    store.call(this, key, value)
-  }) : undefined
-  function selectQuote(text: string) {
-    const range = document.createRange()
-    range.selectNodeContents(screen.getByText(text, { exact: true }))
-    const selection = window.getSelection()!
-    selection.removeAllRanges()
-    selection.addRange(range)
-    fireEvent(document, new Event('selectionchange'))
-    fireEvent.click(screen.getByRole('button', { name: '引用追问' }))
-  }
-  try {
-    selectQuote('原引用')
-    const editor = await pasteDraft('追问正文')
-    vi.useFakeTimers()
-    fireEvent.keyDown(editor, { key: 'Enter' })
-    expect(submitMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '> 原引用\n\n追问正文' }))
-    const quoteBox = () => screen.queryByRole('group', { name: '引用内容' })
-    if (quota) expect(quoteBox()).toHaveTextContent('原引用')
-    if (currentQuote !== '原引用') selectQuote(currentQuote)
-    if (quota) {
-      const { clientMessageId } = submitMessage.mock.calls[0]![0]
-      await act(async () => { receipt.resolve({ kind: 'message', sessionId, clientMessageId, userMessageId: 'saved', acceptedSeq: 1 }) })
-      expect(editor.textContent).toBe('')
-      if (currentQuote === '原引用') expect(quoteBox()).not.toBeInTheDocument()
-      else expect(quoteBox()).toHaveTextContent(currentQuote)
-    } else {
-      await act(async () => { vi.advanceTimersByTime(10_000) })
-      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试发送' })) })
-      expect(submitMessage.mock.calls[1]).toEqual(submitMessage.mock.calls[0])
-      expect(editor).toHaveTextContent('追问正文')
-      expect(quoteBox()).toHaveTextContent(currentQuote)
-    }
-  } finally {
-    vi.useRealTimers()
-    rects.mockRestore()
-    bounds.mockRestore()
-    write?.mockRestore()
-  }
-})
-
-it.each(['刷新', '成功确认', '填写新稿后确认'] as const)('待确认请求无法写入浏览器存储时保护草稿，后续操作：%s', async scenario => {
-  const source = controlled()
-  const store = Storage.prototype.setItem
-  const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
-    if (this === sessionStorage) throw new DOMException('No quota', 'QuotaExceededError')
-    store.call(this, key, value)
-  })
-  const receipt = deferred<Awaited<ReturnType<typeof client.submitMessage>>>()
-  const submitMessage = vi.fn((_input: Parameters<typeof client.submitMessage>[0]) => receipt.promise)
-  const app = <ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={async () => configured} submitMessage={submitMessage} />
-  const text = '浏览器空间不足时仍可编辑的原稿'
-  try {
-    const original = render(app)
-    await act(async () => { source.emit(idle) })
-    const editor = await pasteDraft(text)
-    await act(async () => { fireEvent.keyDown(editor, { key: 'Enter' }) })
-    expect(submitMessage).toHaveBeenCalledTimes(1)
-    expect(editor).toHaveTextContent(text)
-    expect(localStorage.getItem(draftKey(sessionId))).toBe(text)
-    expect(topFeedback().getByRole('alert')).toHaveTextContent(/存储不可用|无法保存.*记录/)
-    if (scenario === '刷新') {
-      await act(async () => { receipt.reject(new Error('网络请求失败')) })
-      original.unmount()
-      render(app)
-      await act(async () => { source.emit(idle) })
-      expect(screen.getByRole('textbox', { name: '消息' })).toHaveTextContent(text)
-    } else {
-      let expected = ''
-      if (scenario === '填写新稿后确认') {
-        await pasteDraft('后来输入的内容')
-        expect(editor).toHaveTextContent('后来输入的内容')
-        expected = editor.textContent ?? ''
-      }
-      const input = submitMessage.mock.calls[0]![0]
-      await act(async () => {
-        receipt.resolve({ kind: 'message', sessionId, clientMessageId: input.clientMessageId, userMessageId: 'saved', acceptedSeq: 1 })
-      })
-      expect(editor.textContent).toBe(expected)
-      expect(localStorage.getItem(draftKey(sessionId))).toBe(expected || null)
-    }
-    expect(submitMessage).toHaveBeenCalledTimes(1)
-  } finally { write.mockRestore() }
-})
-
-it('刷新与扩展回执后保留保存失败，收到保存回执才清除并保持已清除', async () => {
-  const source = controlled()
-  const submitMessage = vi.fn<typeof client.submitMessage>()
-    .mockRejectedValueOnce(Object.assign(new Error('磁盘空间不足'), { status: 507, code: 'save_rejected' }))
-    .mockImplementationOnce(async input => ({ kind: 'handled', sessionId, clientMessageId: input.clientMessageId, notices: [] }))
-    .mockImplementationOnce(async input => ({ kind: 'message', sessionId, clientMessageId: input.clientMessageId, userMessageId: 'saved', acceptedSeq: 1 }))
-  const getModels = async () => configured
-  const app = <ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={getModels} submitMessage={submitMessage} />
-  const original = render(app)
-  await act(async () => { source.emit(idle) })
-  const editor = await pasteDraft('未能保存的原稿')
-  await act(async () => { fireEvent.keyDown(editor, { key: 'Enter' }) })
-  expect(topFeedback().getByRole('alert')).toHaveTextContent('磁盘空间不足')
-  original.unmount()
-
-  const recovered = render(app)
-  await act(async () => { source.emit(idle) })
-  expect(screen.getByRole('textbox', { name: '消息' })).toHaveTextContent('未能保存的原稿')
-  expect(topFeedback().getByRole('alert')).toHaveTextContent('磁盘空间不足')
-  const send = async (text: string) => {
-    const draft = await pasteDraft(text)
-    await act(async () => { fireEvent.keyDown(draft, { key: 'Enter' }) })
-  }
-  await send('/extension')
-  expect(topFeedback().getByRole('alert')).toHaveTextContent('磁盘空间不足')
-  await send('后来已保存')
-  expect(topFeedback().queryByRole('alert')).not.toBeInTheDocument()
-
-  recovered.unmount()
-  render(app)
-  await act(async () => { source.emit(idle) })
-  expect(topFeedback().queryByRole('alert')).not.toBeInTheDocument()
+  expect(screen.queryByText('未确认接收', { exact: true })).not.toBeInTheDocument()
 })
 
 it.each([413, 415])('HTTP %s 明确拒绝后恢复原稿并允许编辑发送', async status => {
@@ -563,8 +367,8 @@ it.each([413, 415])('HTTP %s 明确拒绝后恢复原稿并允许编辑发送', 
   await act(async () => { source.emit({ connection: 'ready', snapshot: empty, slow: false, error: null }) })
   const editor = await pasteDraft('消息原文')
   await act(async () => { fireEvent.keyDown(editor, { key: 'Enter' }) })
-  expect(submissionRow('消息原文').getByRole('status')).toHaveTextContent('发送失败 · 提交被拒绝')
-  expect(submissionRow('消息原文').queryByRole('button', { name: '重试发送' })).not.toBeInTheDocument()
+  expect(screen.getByText('发送失败', { exact: true })).toBeVisible()
+  expect(screen.queryByText('未确认接收', { exact: true })).not.toBeInTheDocument()
   expect(editor.textContent).toBe('消息原文')
   expect(screen.getByRole('button', { name: '发送' })).toBeEnabled()
 })
@@ -580,7 +384,7 @@ it.each([false, true])('失败 A 后成功 B 保持创建顺序，已有正式�
   fireEvent.keyDown(editor, { key: 'Enter' })
   await pasteDraft('成功 B')
   await act(async () => { reject(Object.assign(new Error('输入无效'), { status: 400 })) })
-  expect(submissionRow('失败 A').getByRole('status')).toHaveTextContent('发送失败 · 输入无效')
+  expect(screen.getByText('发送失败', { exact: true })).toBeVisible()
   fireEvent.keyDown(editor, { key: 'Enter' })
   const second = submitMessage.mock.calls[1][0]
   source.emit({ connection: 'ready', slow: false, error: null, snapshot: { ...empty, seq: 3, messages: [...history,
@@ -657,6 +461,7 @@ it('压缩回执超时保持未确认并请求快照，不自动重发', async (
   } finally { vi.useRealTimers() }
 })
 
+const idle: TestState = { connection: 'ready', snapshot: empty, slow: false, error: null }
 const getTwoSessions = async () => [sessionA, sessionB]
 const sessionButton = (name: string) => screen.getByRole('button', { name })
 
@@ -696,8 +501,7 @@ it('历史会话的工作区失效后恢复原稿并禁用发送', async () => {
   expect(submitMessage).toHaveBeenCalledExactlyOnceWith({
     sessionId, clientMessageId: expect.any(String), provider: 'deepseek', modelId: 'deepseek-flash', text: '  保留原文\n第二行  ',
   })
-  expect(topFeedback().getByRole('alert')).toHaveTextContent('请恢复原工作区目录，再继续此会话。')
-  expect(topFeedback().getByRole('button', { name: '检查工作区' })).toBeEnabled()
+  expect(screen.getByRole('alert')).toHaveTextContent('工作区目录不可用')
   expect(editor).toHaveTextContent(/保留原文.*第二行/)
   expect(send).toBeDisabled()
 })
@@ -732,7 +536,7 @@ it('A 提交未确认时 B 可以发送，切回 A 仍保留 A 的等待状态',
   await act(async () => { source.emit(idle) })
   const a = await pasteDraft('A 未确认')
   await act(async () => { fireEvent.keyDown(a, { key: 'Enter' }) })
-  expect(submissionRow('A 未确认').getByRole('status')).toHaveTextContent('未确认接收 · A 的网络故障')
+  expect(screen.getByText('未确认接收', { exact: true })).toBeVisible()
   fireEvent.click(sessionButton('会话 2'))
   const b = await pasteDraft('B 可以发送')
   expect(sessionButton('发送')).toBeEnabled()
@@ -740,7 +544,7 @@ it('A 提交未确认时 B 可以发送，切回 A 仍保留 A 的等待状态',
   expect(submitMessage).toHaveBeenCalledTimes(2)
   expect(submitMessage.mock.calls[1][0]).toMatchObject({ sessionId: sessionB.id, text: 'B 可以发送' })
   fireEvent.click(sessionButton('会话 1'))
-  expect(submissionRow('A 未确认').getByRole('status')).toHaveTextContent('未确认接收 · A 的网络故障')
+  expect(screen.getByText('未确认接收', { exact: true })).toBeVisible()
   expect(sessionButton('中止')).toBeDisabled()
   expect(screen.queryByText('B 可以发送')).not.toBeInTheDocument()
 })

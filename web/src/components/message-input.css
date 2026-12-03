@@ -26,11 +26,6 @@
 .composer-tools, .composer-trailing { display: flex; align-items: center; }
 .composer-tools { gap: 4px; }
 .composer-trailing { min-width: 0; gap: 6px; margin-inline-start: auto; }
-.composer-control-feedback { display: grid; min-width: 0; gap: 4px; justify-items: start; }
-.composer-control-feedback .inline-feedback { max-width: 18rem; }
-.composer-submit-control { justify-items: end; }
-.composer-actions:has(.inline-feedback) :is(.composer-tools, .composer-trailing) { align-items: flex-start; }
-.message-input .composer-reference-feedback { margin-block-end: 8px; }
 
 .message-input :is(.composer-add-trigger, .composer-permission, .composer-model) {
   height: 32px;
@@ -75,10 +70,6 @@
 @media (max-width: 360px) {
   .composer-actions { flex-wrap: wrap; }
   .composer-tools { flex-basis: 100%; }
-}
-@media (max-width: 600px) {
-  .composer-actions:has(.inline-feedback) { flex-wrap: wrap; }
-  .composer-actions:has(.inline-feedback) :is(.composer-tools, .composer-trailing) { flex-wrap: wrap; }
 }
 @media (max-height: 500px) {
   .message-editor { max-height: clamp(24px, calc(100dvh - 184px), 200px); }

@@ -170,11 +170,6 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
     releaseSocket()
   }
   return Object.assign(stop, {
-    reconnect: () => {
-      if (stopped || state.connection !== 'disconnected' || !navigator.onLine) return
-      retryCount = 0
-      connect()
-    },
     requestSnapshot: () => {
       if (stopped || socket?.readyState !== 1 || !state.sessionId) return
       prepare()
@@ -371,6 +366,22 @@ export const getWorkspaces = () => requestView('/api/workspaces', 'request.works
 export const pickWorkspace = () => requestView('/api/workspaces/pick', 'request.workspacePicker', workspacePick, { method: 'POST' })
 
 export const getSessions = async () => (await requestView('/api/sessions', 'request.sessions', sessionList)).sessions
+
+export type SessionExportFormat = 'markdown' | 'html' | 'json'
+
+export async function getSessionExport(sessionId: string, format: SessionExportFormat) {
+  const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/export?format=${format}`, {
+    credentials: 'same-origin', cache: 'no-store',
+  })
+  if (response.status !== 200) throw new Error(`Session export failed (${response.status})`)
+  const disposition = response.headers.get('Content-Disposition')
+  const encodedFilename = disposition?.match(/^attachment;.*;\s*filename\*=UTF-8''([^;\s]+)$/i)?.[1]
+  if (!encodedFilename) throw new Error('Session export has no attachment filename')
+  const filename = decodeURIComponent(encodedFilename)
+  const file = await response.blob()
+  if (!file.size) throw new Error('Session export is empty')
+  return { filename, file }
+}
 
 const schedulesPath = '/api/schedules'
 const schedulePath = (id: string) => `${schedulesPath}/${encodeURIComponent(id)}`

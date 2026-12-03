@@ -7,7 +7,7 @@ import { Type } from 'typebox'
 import { AgentSession } from '../src/agent-session.js'
 import type { PendingSubmission } from '../src/collaboration.js'
 import type { GoalRecord, GoalWork } from '../src/goals.js'
-import { SessionStore, type StoredRun } from '../src/session-store.js'
+import { SessionStore, SessionWriteError, type StoredRun } from '../src/session-store.js'
 import type { ConversationMessage } from '../src/types.js'
 
 const summary = { id: 'goal-chat', workspaceId: 'work', name: '修复搜索', createdAt: new Date().toISOString() }
@@ -46,8 +46,9 @@ const text = (value: string): AssistantMessage => ({ role: 'assistant', api: 'op
 const verdict = (decision: 'done' | 'continue', evidence: string[] = []) =>
   text(JSON.stringify({ verdict: decision, reason: '已核对搜索测试', evidence }))
 
-async function fixture({ goal = initialGoal, run = ended, goalWork, extra = [], pending, autoJudge }: {
+async function fixture({ goal = initialGoal, run = ended, goalWork, extra = [], pending, following, autoJudge }: {
   goal?: GoalRecord; run?: StoredRun; goalWork?: GoalWork; extra?: ConversationMessage[]; pending?: PendingSubmission[]
+  following?: { run: StoredRun; messages: ConversationMessage[] }
   autoJudge?: 'continue' | 'done'
 } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'si-goal-recovery-'))
@@ -57,6 +58,7 @@ async function fixture({ goal = initialGoal, run = ended, goalWork, extra = [], 
   try {
     firstStore.save(summary.id, { summary, goal: goal.status === 'active' ? goal : initialGoal,
       run, goalWork, pending, messages: [firstUser, ...extra] })
+    if (following) firstStore.save(summary.id, following)
     if (goal.status !== 'active') firstStore.save(summary.id, { goal, goalWork: null })
   } finally { firstStore.close() }
   const store = SessionStore.open(path)
@@ -197,6 +199,135 @@ it('28 continues the interrupted judgement with the saved evidence and leaves th
     expect(f.store.loadSession(summary.id)?.runs).toEqual([{
       ...ended, goalCheck: { outcome: 'done', reason: '已核对搜索测试', evidence: [verificationResult.id] },
     }])
+  } finally { await f.close() }
+})
+
+it('recovers a saved judgement without waiting for a paused queue or replaying tools', async () => {
+  const pending: PendingSubmission[] = [{ input: input('C'), text: 'C', status: 'queued', acceptedSeq: 2 }]
+  const f = await fixture({ goal: { ...initialGoal, turnsUsed: 1 }, goalWork: work('judge'),
+    extra: [verificationCall, verificationResult], pending })
+  try {
+    const before = (await snapshot(f.session)).interaction?.queue
+    expect(before).toMatchObject({ paused: expect.any(String), items: [{ text: 'C' }] })
+    f.session.recoverGoalWork()
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1))
+    expect(f.requests[0].context.systemPrompt).toContain('GOAL_VERDICT')
+    f.requests[0].reply(verdict('continue', [verificationResult.id]))
+    await vi.waitFor(() => expect(f.store.loadSession(summary.id)?.goalWork?.kind).toBe('continue'))
+    expect((await snapshot(f.session)).interaction?.queue).toEqual(before)
+    expect(f.working()).toHaveLength(0)
+    expect(f.write).not.toHaveBeenCalled()
+    await f.session.submit(input('D'))
+    await vi.waitFor(() => expect(f.working()).toHaveLength(1))
+    expect(f.store.loadSession(summary.id)?.runs[1].clientMessageId).toBe('C')
+  } finally { await f.close() }
+})
+
+it('queues a new user message before recovery has started when a judgement is already saved', async () => {
+  const f = await fixture({ goal: { ...initialGoal, turnsUsed: 1 }, goalWork: work('judge') })
+  try {
+    await expect(f.session.submitScheduled(input('schedule'))).rejects.toMatchObject({ code: 'busy' })
+    expect(await f.session.submit(input('C'))).toMatchObject({ kind: 'queued' })
+    f.session.recoverGoalWork()
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1))
+    expect(f.requests[0].context.systemPrompt).toContain('GOAL_VERDICT')
+    f.requests[0].reply(verdict('done'))
+    await vi.waitFor(() => expect(f.working()).toHaveLength(1))
+    const history = f.store.loadSession(summary.id)!
+    expect(history.goal?.status).toBe('done')
+    expect(history.runs[1].clientMessageId).toBe('C')
+  } finally { await f.close() }
+})
+
+it('finishes the saved judgement once an ongoing session stop releases its hold', async () => {
+  const f = await fixture({ goal: { ...initialGoal, turnsUsed: 1 }, goalWork: work('judge') })
+  try {
+    await f.session.stopSessionWork()
+    f.session.recoverGoalWork()
+    expect(f.requests).toHaveLength(0)
+    f.session.finishSessionStop()
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1))
+    f.requests[0].reply(verdict('done'))
+    await vi.waitFor(() => expect(f.store.loadSession(summary.id)?.goal?.status).toBe('done'))
+  } finally { await f.close() }
+})
+
+it('restores the conclusion before a later scheduled run that was already saved before the upgrade', async () => {
+  const scheduled: StoredRun = { ...ended, id: 'later-run', clientMessageId: 'schedule', scheduledRunId: 'schedule',
+    goal: undefined, text: '定时检查', acceptedSeq: 2 }
+  const scheduledUser: ConversationMessage = { id: scheduled.id, clientMessageId: scheduled.clientMessageId,
+    message: { role: 'user', content: scheduled.text, timestamp: 4 } }
+  const scheduledReply: ConversationMessage = { id: 'schedule-reply', message: text('定时检查完成') }
+  const f = await fixture({ goal: { ...initialGoal, turnsUsed: 1 }, goalWork: work('judge'),
+    extra: [verificationCall, verificationResult], following: { run: scheduled, messages: [scheduledUser, scheduledReply] } })
+  const controller = new AbortController()
+  try {
+    const events = f.session.subscribe(controller.signal)
+    await events.next()
+    f.session.recoverGoalWork()
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1))
+    f.requests[0].reply(verdict('done', [verificationResult.id]))
+    await vi.waitFor(async () => expect((await snapshot(f.session)).goal?.status).toBe('done'))
+    const messages = (await snapshot(f.session)).messages
+    expect(messages).toEqual([firstUser, verificationCall, verificationResult,
+      expect.objectContaining({ runId: firstRun.id }), scheduledUser, scheduledReply])
+    expect(f.store.loadSession(summary.id)?.messages).toEqual(messages)
+    await events.next()
+    expect((await events.next()).value).toMatchObject({ type: 'update', update: { change: {
+      type: 'goal', goal: { status: 'done' }, conclusionBeforeId: scheduledUser.id,
+    } } })
+  } finally { controller.abort(); await f.close() }
+})
+
+it('keeps a failed judgement pending, shows it upon reconnection and saves a single conclusion on retry', async () => {
+  const goal = { ...initialGoal, turnsUsed: 1 }
+  const f = await fixture({ goal, goalWork: work('judge'), extra: [verificationCall, verificationResult] })
+  const save = f.store.save.bind(f.store)
+  let rejectJudgement = true
+  vi.spyOn(f.store, 'save').mockImplementation((id, data) => {
+    if (data.run?.goalCheck && rejectJudgement) throw new SessionWriteError('storage-full')
+    return save(id, data)
+  })
+  try {
+    f.session.recoverGoalWork()
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1))
+    f.requests[0].reply(verdict('done', [verificationResult.id]))
+    await vi.waitFor(async () => expect((await snapshot(f.session)).goal?.judgeSaveFailure).toBe('storage-full'))
+    expect(f.store.loadSession(summary.id)?.goalWork).toEqual(work('judge'))
+    expect(f.session.hasActiveWork()).toBe(true)
+    expect(await f.session.submit(input('C'))).toMatchObject({ kind: 'queued' })
+    await expect(f.session.submitScheduled(input('schedule'))).rejects.toMatchObject({ code: 'busy' })
+    expect(f.requests).toHaveLength(1)
+    rejectJudgement = false
+    f.session.controlGoal({ action: 'retry-judgement', goalId: goal.id, expectedRevision: goal.revision })
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2))
+    expect(JSON.stringify(f.requests[1].context.messages)).toContain('所有搜索测试通过')
+    f.requests[1].reply(verdict('done', [verificationResult.id]))
+    await vi.waitFor(() => expect(f.working()).toHaveLength(1))
+    const history = f.store.loadSession(summary.id)!
+    expect(history.goal).toMatchObject({ status: 'done', turnsUsed: 1 })
+    expect(history.messages.filter(message => message.runId === firstRun.id)).toHaveLength(1)
+    expect(history.runs[1].clientMessageId).toBe('C')
+  } finally { await f.close() }
+})
+
+it('keeps judgement stopped for a restart when the commit state is uncertain', async () => {
+  const goal = { ...initialGoal, turnsUsed: 1 }
+  const f = await fixture({ goal, goalWork: work('judge') })
+  const save = f.store.save.bind(f.store)
+  vi.spyOn(f.store, 'save').mockImplementation((id, data) => {
+    if (data.run?.goalCheck) throw new SessionWriteError('unconfirmed')
+    return save(id, data)
+  })
+  try {
+    f.session.recoverGoalWork()
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1))
+    f.requests[0].reply(verdict('done'))
+    await vi.waitFor(async () => expect((await snapshot(f.session)).goal?.judgeSaveFailure).toBe('unconfirmed'))
+    expect(() => f.session.controlGoal({ action: 'retry-judgement', goalId: goal.id, expectedRevision: goal.revision }))
+      .toThrow(expect.objectContaining({ reason: 'unconfirmed' }))
+    expect(f.requests).toHaveLength(1)
+    expect(f.store.loadSession(summary.id)?.goalWork).toEqual(work('judge'))
   } finally { await f.close() }
 })
 

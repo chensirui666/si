@@ -1,4 +1,4 @@
-import { applyGoalVerdict, goalArgument, goalCheck, goalView, judgeGoal, type GoalControlInput, type GoalRecord, type GoalRun, type GoalWork } from './goals.js'
+import { applyGoalVerdict, goalArgument, goalCheck, goalConclusionText, goalView, judgeGoal, type GoalControlInput, type GoalRecord, type GoalRun, type GoalWork } from './goals.js'
 import { Check } from 'typebox/value'
 import { CODEMODE_TOOL, createCodeModeTool } from './codemode.js'
 import { summarizeNestedTool } from './nested-tool-record.js'
@@ -89,7 +89,7 @@ export class AgentSession {
   private goal?: GoalRecord
   private goalWork?: GoalWork
   private goalJudging?: { controller: AbortController; task: Promise<void> }
-  private goalJudgeSaveFailure?: string
+  private goalJudgeSaveFailure?: { workId: string; reason: SaveFailure['reason'] }
   private queueFrozen = false
   private groupStopping = false
   private roleCatalog: readonly SubagentRoleSummary[] = []
@@ -417,7 +417,7 @@ export class AgentSession {
       throw new SessionSubmitError('invalid', '此方案已不是当前待审方案，请重新同步会话。')
     }
     if (action === 'discuss') {
-      if (this.submitting || this.goalJudging || this.state.running) throw new SessionSubmitError('busy', '正在接收或生成，请等待本次回答结束')
+      if (this.runAdmissionBusy) throw new SessionSubmitError('busy', '正在接收或生成，请等待本次回答结束')
       const planning = { state: 'planning' } as const
       this.changePlan(planning)
       return { plan: planning }
@@ -454,14 +454,14 @@ export class AgentSession {
     if (duplicate) return Promise.resolve(duplicate)
     const running = this.state.running
     const queued = this.queued().length > 0
-    if (!question && !this.submitting && !this.goalJudging && !running && !queued && this.state.plan?.state !== 'review') {
+    if (!question && !this.runAdmissionBusy && !queued && this.state.plan?.state !== 'review') {
       return this.submitMessage(input)
     }
     const canSteer = this.canSteer()
     const steer = input.mode === 'steer' && (canSteer || !running && queued || question && this.state.plan?.state === 'review')
     const item = this.enqueue(input, steer ? 'steering' : 'queued', question)
     if (!steer && input.mode === 'steer' && this.controller?.signal.aborted) this.resumeAfterAbort = true
-    if (!running && !this.submitting && !this.goalJudging) void this.drainQueue(true)
+    if (!this.runAdmissionBusy) void this.drainQueue(true)
     return Promise.resolve(this.pendingReceipt(item))
   }
 
@@ -571,6 +571,17 @@ export class AgentSession {
       || (input.action === 'resume' ? goal.status !== 'paused' : input.action === 'pause' && goal.status !== 'active')) {
       throw new SessionSubmitError('busy', '目标状态已更新，请同步后再操作。')
     }
+    if (input.action === 'retry-judgement') {
+      const failure = this.goalJudgeSaveFailure
+      if (!failure || failure.workId !== this.pendingGoalJudgement?.id || this.goalJudging) {
+        throw new SessionSubmitError('busy', '当前验收状态已更新，请同步后再操作。')
+      }
+      if (failure.reason === 'unconfirmed') throw new SessionWriteError('unconfirmed')
+      this.goalJudgeSaveFailure = undefined
+      this.publishGoal()
+      void this.drainQueue()
+      return this.state.goal ?? null
+    }
     const status = { pause: 'paused', resume: 'active', clear: 'cleared' } as const
     const updated: GoalRecord = { ...goal, status: status[input.action], revision: goal.revision + 1,
       ...(input.action === 'pause' && { reason: '用户已暂停。' }),
@@ -581,6 +592,7 @@ export class AgentSession {
     this.save({ goal: updated, goalWork: work ?? null })
     this.goal = updated
     this.goalWork = work
+    this.goalJudgeSaveFailure = undefined
     this.cancelGoalJudge()
     this.publishGoal()
     void this.drainQueue()
@@ -613,6 +625,15 @@ export class AgentSession {
       && this.goalWork?.id === work.id
   }
 
+  private get pendingGoalJudgement() {
+    const work = this.goalWork
+    return work?.kind === 'judge' && this.matchesGoalWork(work) ? work : undefined
+  }
+
+  private get runAdmissionBusy() {
+    return Boolean(this.submitting || this.state.running || this.goalJudging || this.pendingGoalJudgement)
+  }
+
   private goalRun(id?: string) {
     return [...this.storedRuns.values()].find(run => run.id === id)
   }
@@ -623,12 +644,16 @@ export class AgentSession {
     judge?.controller.abort()
   }
 
-  private publishGoal(conclusion?: ConversationMessage, run?: RunRecord) {
+  private publishGoal(conclusion?: ConversationMessage, run?: RunRecord, conclusionBeforeId?: string) {
     const work = this.goalWork
-    const unavailable = work?.id === this.goalJudgeSaveFailure
+    const failure = work?.id === this.goalJudgeSaveFailure?.workId ? this.goalJudgeSaveFailure?.reason : undefined
+    const unavailable = failure
       || work?.kind === 'running' && work.sourceRunId !== this.state.running?.runId
-    this.state.goal = goalView(this.goal, unavailable ? undefined : work)
-    this.publish({ type: 'goal', goal: this.state.goal, ...(conclusion && { conclusion }) }, run)
+    const goal = goalView(this.goal, unavailable ? undefined : work)
+    this.state.goal = goal && failure ? { ...goal, judgeSaveFailure: failure } : goal
+    this.publish({ type: 'goal', goal: this.state.goal,
+      ...(conclusion && { conclusion, ...(conclusionBeforeId && { conclusionBeforeId }) }),
+    }, run)
   }
 
   private async startGoalWork() {
@@ -673,9 +698,17 @@ export class AgentSession {
       const runs = new Map([...this.storedRuns.values()].map(item => [item.id, item]))
       const history: ConversationMessage[] = []
       let owner: StoredRun | undefined
+      let boundary: string | undefined
       let summary = ''
       for (const entry of this.historyMessages()) {
-        if (entry.message.role === 'user' && runs.has(entry.id)) owner = runs.get(entry.id)
+        const userRun = entry.message.role === 'user' && !entry.extension && runs.get(entry.runId ?? entry.id)
+        if (userRun) {
+          if (owner === run && userRun !== run) {
+            boundary = entry.id
+            break
+          }
+          owner = userRun
+        }
         if (owner?.goal?.id === goal.id) history.push(entry)
         if (owner?.id === run.id && entry.message.role === 'assistant' && ['stop', 'length'].includes(entry.message.stopReason)) {
           summary = assistantOutcome(entry).output ?? summary
@@ -690,14 +723,7 @@ export class AgentSession {
       } : undefined
       let conclusion: ConversationMessage | undefined
       if (current.status === 'done') {
-        const evidence = history.filter(entry => current.evidence?.includes(entry.id)).map(entry => {
-          const message = entry.message
-          if (message.role !== 'toolResult') return ''
-          const output = message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join(' ').trim()
-          return '- ' + message.toolName + (output ? ' · ' + output.slice(0, 240) : '') + '（' + entry.id + '）'
-        }).filter(Boolean)
-        const text = '目标已完成。' + (current.reason ? '\n\n' + current.reason : '')
-          + (evidence.length ? '\n\n验证记录\n\n' + evidence.join('\n') : '')
+        const text = goalConclusionText(current.reason, current.evidence ?? [], history)
         conclusion = { id: randomUUID(), runId: run.id, message: {
           role: 'assistant', api: model.api, provider: model.provider, model: model.id,
           content: [{ type: 'text', text }], stopReason: 'stop', timestamp: Date.now(),
@@ -707,13 +733,15 @@ export class AgentSession {
       this.save({ run: checkedRun, goal: current, goalWork: next ?? null, ...(conclusion && { messages: [conclusion] }) })
       this.goal = current
       this.goalWork = next
-      if (conclusion) this.state.messages.push(conclusion)
-      this.publishGoal(conclusion, this.publicRun(checkedRun))
+      if (conclusion) {
+        const index = boundary ? this.state.messages.findIndex(entry => entry.id === boundary) : -1
+        this.state.messages.splice(index < 0 ? this.state.messages.length : index, 0, conclusion)
+      }
+      this.publishGoal(conclusion, this.publicRun(checkedRun), boundary)
     }).catch(error => {
       if (!this.matchesGoalWork(work) || controller.signal.aborted) return
-      this.goalJudgeSaveFailure = work.id
+      this.goalJudgeSaveFailure = { workId: work.id, reason: error instanceof SessionWriteError ? error.reason : 'write-failed' }
       this.publishGoal()
-      this.publishNotice({ level: 'error', message: '目标判定未能保存，请同步会话后再继续。' })
       console.error('未能保存目标判定', error)
     }).finally(() => {
       if (this.goalJudging?.controller !== controller) return
@@ -725,17 +753,15 @@ export class AgentSession {
 
   private async drainQueue(resume = false) {
     if (this.closed || this.queueFrozen || this.groupStopping || this.startingPendingId || this.submitting || this.goalJudging
-      || this.state.running || this.state.plan?.state === 'review') return
-    const item = this.queued()[0]
-    if (this.queuePaused && (!resume || !item)) return
-    if (this.goalWork?.kind === 'judge' && this.goalWork.id !== this.goalJudgeSaveFailure) {
-      if (this.queuePaused) {
-        this.queuePaused = null
-        this.publishInteraction()
-      }
-      this.evaluateGoalWork(this.goalWork)
+      || this.state.running) return
+    const judgement = this.pendingGoalJudgement
+    if (judgement) {
+      if (judgement.id !== this.goalJudgeSaveFailure?.workId) this.evaluateGoalWork(judgement)
       return
     }
+    if (this.state.plan?.state === 'review') return
+    const item = this.queued()[0]
+    if (this.queuePaused && (!resume || !item)) return
     if (!item) {
       await this.startGoalWork()
       return
@@ -884,7 +910,7 @@ export class AgentSession {
       if (this.options.persistence?.first && !this.storedRuns.size) {
         throw new SessionSubmitError('invalid', '请先创建会话，再开启计划模式。')
       }
-      if (planArgument !== 'off' && (this.submitting || this.state.running)) {
+      if (planArgument !== 'off' && this.runAdmissionBusy) {
         throw new SessionSubmitError('busy', '正在接收或生成，请等待本次回答结束')
       }
       this.changePlan(planArgument === 'off' ? null : this.state.plan ?? { state: 'planning' }, input)
@@ -892,7 +918,6 @@ export class AgentSession {
       this.handled.set(input.clientMessageId, { input, result })
       return structuredClone(result)
     }
-    const model = this.submissionModel(selection)
     while (this.submitting?.input.clientMessageId === input.clientMessageId) {
       if (this.submitting.scheduled !== scheduled) throw new SessionSubmitError('busy', '此提交编号已用于另一条消息')
       this.checkReplay(this.submitting.input, input, selection)
@@ -914,10 +939,11 @@ export class AgentSession {
         throw new SessionSubmitError('busy', '请先处理当前计划或待发消息。')
       }
     }
-    if (this.submitting || this.goalJudging || this.state.running) throw new SessionSubmitError('busy', '正在接收或生成，请等待本次回答结束')
+    if (this.runAdmissionBusy) throw new SessionSubmitError('busy', '正在接收或生成，请等待本次回答结束')
     if (this.state.plan?.state === 'review' && !approvedPlanId && !manualCompaction) {
       throw new SessionSubmitError('busy', '请先确认当前方案，或选择去聊天里说。')
     }
+    const model = this.submissionModel(selection)
     if (admissionSignal) this.checkPreparing(admissionSignal)
     const controller = this.preparing = new AbortController()
     const stopPreparing = () => {
@@ -1614,7 +1640,7 @@ export class AgentSession {
         this.publishInteraction()
       }
     }
-    if (!plan && !this.groupStopping) void this.drainQueue(resume)
+    if (!this.groupStopping) void this.drainQueue(resume)
     if (scheduledRunId && this.options.onScheduledRunFinished) {
       void Promise.resolve().then(() => this.options.onScheduledRunFinished?.(scheduledRunId)).catch(() => undefined)
     }
@@ -2303,7 +2329,7 @@ export class AgentSession {
   get agentAdmissionStatus() {
     if (this.closed || this.queueFrozen) return 'closed'
     if (this.groupStopping || this.controller?.signal.aborted || this.settling) return 'stopping'
-    if (this.state.running || this.submitting) return 'running'
+    if (this.runAdmissionBusy) return 'running'
     if (this.state.plan?.state === 'review') return 'review'
     if (this.startingPendingId) return 'queued'
     if (!this.options.persistence?.summary.subagent
@@ -2378,7 +2404,10 @@ export class AgentSession {
     return stopped
   }
 
-  finishSessionStop() { this.groupStopping = false }
+  finishSessionStop() {
+    this.groupStopping = false
+    if (this.pendingGoalJudgement) void this.drainQueue()
+  }
 
   async abort(runId: string): Promise<boolean> {
     if (this.state.running?.runId !== runId) return false
@@ -2398,8 +2427,8 @@ export class AgentSession {
   }
 
   hasActiveWork(): boolean {
-    return Boolean(this.initializing || this.submitting || this.task || this.state.running || this.settling
-      || this.startingPendingId || this.goalJudging || this.groupStopping || this.titleRequest
+    return Boolean(this.initializing || this.runAdmissionBusy || this.task || this.settling
+      || this.startingPendingId || this.groupStopping || this.titleRequest
       || !this.queuePaused && (this.queued().length || this.pendingSteering().length))
   }
 

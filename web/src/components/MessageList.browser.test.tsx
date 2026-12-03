@@ -296,8 +296,7 @@ test('结果保存失败的工具卡不可展开，并在本轮说明磁盘原�
   await expect(tool).toContainText('工具已执行，结果未保存')
   await expect(tool.locator('[data-state="error"]')).toHaveText('失败')
   await expect(tool.locator('summary')).toHaveCount(0)
-  await expect(tool.getByRole('alert')).toContainText('磁盘空间不足')
-  await expect(component.getByRole('alert')).toHaveCount(1)
+  await expect(component.getByRole('alert')).toContainText('磁盘空间不足')
 })
 
 test('12 流式回答仍可读，轮末提示未保存', async ({ mount }) => {
@@ -439,8 +438,7 @@ test.describe('模型请求恢复文案', () => {
       const detail = row.locator('[data-run-detail]')
       if (text) {
         await expect(detail).toHaveText(text)
-        const terminal = status === 'failed' || status === 'aborted'
-        await expect(row.locator(terminal ? '.run-status-line [data-run-detail]' : '.run-status-line + [data-run-detail]')).toHaveCount(1)
+        await expect(row.locator('.run-status-line + [data-run-detail]')).toHaveCount(1)
       } else await expect(detail).toHaveCount(0)
       if (summary) await expect(row.locator('.run-status')).toContainText(summary)
       if (next) await expect(component.locator('.message-item-assistant').first()).toHaveAttribute('data-run-status', 'failed')

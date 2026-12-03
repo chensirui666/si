@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next'
 import type { AssistantMessage } from '@agent-learning/model'
 import type { ModelRetryState } from '@agent-learning/server/protocol'
 import { needsServerDeadline, retryReasons } from '../chat/model-retry'
-import { InlineFeedback } from './ui/feedback'
 
 function retryTime(deadline: number) {
   return new Intl.DateTimeFormat('sv-SE', {
@@ -36,17 +35,11 @@ export function ModelRequestDetail({ retry, ending }: { retry?: ModelRetryState;
       : retry.phase === 'waiting'
         ? t('retry.wait', { reason: t(retryReasons[retry.reason], { status: retry.status }), seconds, attempt: retry.attempt, max: retry.maxAttempts })
         : t('retry.retrying', { attempt: retry.attempt, max: retry.maxAttempts })
-    return <div className="message-ending" data-run-detail={retry.phase}>
-      <InlineFeedback tone="info">{text}{retry.incomplete && t('retry.incomplete')}</InlineFeedback>
-    </div>
+    return <p className="message-ending" data-run-detail={retry.phase}>{text}{retry.incomplete && t('retry.incomplete')}</p>
   }
 
-  if (ending?.stopReason === 'aborted') return <div className="message-ending" data-run-detail="aborted">
-    <InlineFeedback tone="warning" role="status">{t('retry.aborted')}</InlineFeedback>
-  </div>
-  if (ending?.stopReason === 'length') return <div className="message-ending" data-run-detail="length">
-    <InlineFeedback tone="warning">{t('assistant.length')}</InlineFeedback>
-  </div>
+  if (ending?.stopReason === 'aborted') return <p className="message-ending" data-run-detail="aborted" role="alert">{t('retry.aborted')}</p>
+  if (ending?.stopReason === 'length') return <p className="message-ending" data-run-detail="length">{t('assistant.length')}</p>
   const failure = ending?.failure
   if (!failure) return null
   const reason = t(retryReasons[failure.kind], { status: failure.status })
@@ -57,5 +50,5 @@ export function ModelRequestDetail({ retry, ending }: { retry?: ModelRetryState;
     : needsServerDeadline.has(failure.kind)
       ? t(failure.kind === 'rate-limit' ? 'retry.tryLater' : 'retry.tryLaterOrSwitch', { reason })
       : t('retry.failed', { reason })
-  return <div className="message-ending" data-run-detail="failed"><InlineFeedback tone="error" role="status">{text}</InlineFeedback></div>
+  return <p className="message-ending" data-run-detail="failed" role="alert">{text}</p>
 }

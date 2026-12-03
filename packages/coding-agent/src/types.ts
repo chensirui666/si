@@ -134,7 +134,7 @@ export type ConversationUpdate = {
     | { type: 'nested-tool'; record: NestedToolCallRecord }
     | { type: 'notice'; notice: ExtensionNotice }
     | { type: 'permission'; permissionMode: PermissionMode }
-    | { type: 'goal'; goal: GoalView | null; conclusion?: ConversationMessage }
+    | { type: 'goal'; goal: GoalView | null; conclusion?: ConversationMessage; conclusionBeforeId?: string }
     | { type: 'plan'; plan: PlanState | null }
     | { type: 'selection'; selection: ModelSelection }
     | { type: 'interaction'; interaction: InteractionState }

@@ -17,7 +17,7 @@ import type { CompactionRecord, ConversationMessage, NestedToolCallRecord, PlanS
 import { scheduleSchema, ScheduleStore, type ScheduledSubmission } from '@agent-learning/scheduler'
 import { readSubagent, subagentSchema, SubagentStore } from './subagent-store.js'
 import type { DelegatedItemWrite, Delegation } from './subagent-types.js'
-import type { GoalRecord, GoalRun, GoalWork } from './goals.js'
+import { goalConclusionText, type GoalRecord, type GoalRun, type GoalWork } from './goals.js'
 
 export type StoredRun = Omit<RunRecord, 'restored'> & {
   text: string; finalText?: string; acceptedSeq: number; firstPermissionMode?: PermissionMode; approvedPlanId?: string
@@ -37,6 +37,10 @@ export type SessionHistory = {
   modelSelection?: ModelSelection
   goal?: GoalRecord
   goalWork?: GoalWork
+}
+export type SessionTranscript = {
+  summary: SessionSummary
+  messages: { role: 'user' | 'assistant'; text: string }[]
 }
 export type SessionPersistence = {
   store: SessionStore
@@ -91,6 +95,15 @@ function storedMessage(entry: ConversationMessage): ConversationMessage {
   const { message } = entry
   if (message.role !== 'toolResult' || !message.content.some(block => block.type === 'image')) return entry
   return { ...entry, imageOmitted: true, message: { ...message, content: message.content.filter(block => block.type === 'text') } }
+}
+
+function transcriptMessages(messages: ConversationMessage[]): SessionTranscript['messages'] {
+  return messages.flatMap<SessionTranscript['messages'][number]>(({ message, extension, goalContinuation }) => {
+    if (extension || goalContinuation || (message.role !== 'user' && message.role !== 'assistant')) return []
+    const text = typeof message.content === 'string' ? message.content
+      : message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
+    return text.trim() ? [{ role: message.role, text }] : []
+  })
 }
 
 const schema = `
@@ -260,6 +273,55 @@ function validGoalWork(work: GoalWork, goal: GoalRecord | undefined, source: Sto
     && (work.kind !== 'judge' || source?.status === 'completed' && source.goal?.revision === goal.revision)
     && (work.kind !== 'running' || source?.status === 'running' && source.goal?.revision === goal.revision)
     && (work.kind !== 'recover' || source?.status === 'interrupted')
+}
+
+type MessageRow = { entry: ConversationMessage; runId: string }
+
+function restoreGoalConclusions(rows: MessageRow[], runs: ReadonlyMap<string, StoredRun>, goals: ReadonlyMap<string, GoalRecord>): MessageRow[] {
+  // Legacy judges could append a conclusion after the next run's user message.
+  let currentRunId = ''
+  const nextRunStarts = new Map<string, string>()
+  const late = new Map<string, MessageRow>()
+  const moved = new Set<MessageRow>()
+  let positions: Map<string, number> | undefined
+  for (const row of rows) {
+    const { entry, runId } = row
+    const { message } = entry
+    if (message?.role === 'user' && (entry.id === runId || entry.steering && entry.runId === runId)
+      && !nextRunStarts.has(runId) && runId !== currentRunId) {
+      if (currentRunId) nextRunStarts.set(currentRunId, entry.id)
+      currentRunId = runId
+    }
+    const before = nextRunStarts.get(runId)
+    if (!before || entry.runId !== runId || message?.role !== 'assistant' || message.stopReason !== 'stop'
+      || message.usage !== undefined || entry.clientMessageId !== undefined || entry.toolCall !== undefined
+      || !Array.isArray(message.content) || message.content.length !== 1 || message.content[0]?.type !== 'text') continue
+    const run = runs.get(runId)
+    const check = run?.goalCheck
+    if (check?.outcome !== 'done' || !run?.goal) continue
+    const goal = goals.get(run.goal.id)
+    if (goal?.status !== 'done' || goal.lastVerdict !== 'done'
+      || goal.revision !== run.goal.revision + 1 || goal.reason !== check.reason
+      || goal.evidence?.length !== check.evidence.length || goal.evidence.some((id, index) => id !== check.evidence[index])) continue
+    const indexById = positions ??= new Map(rows.map(({ entry }, index) => [entry.id, index]))
+    const evidencePositions = check.evidence.map(id => indexById.get(id) ?? -1).sort((a, b) => a - b)
+    const evidence = evidencePositions.map(index => rows[index])
+    if (evidence.some(source => source?.entry.message?.role !== 'toolResult' || runs.get(source.runId)?.goal?.id !== goal.id)
+      || message.content[0].text !== goalConclusionText(check.reason, check.evidence, evidence.map(source => source.entry))) continue
+    if (late.has(before)) throw new Error('Duplicate late goal conclusion')
+    late.set(before, row)
+    moved.add(row)
+  }
+  if (!moved.size) return rows
+  return rows.flatMap(row => {
+    if (moved.has(row)) return []
+    const conclusion = late.get(row.entry.id)
+    return conclusion ? [conclusion, row] : [row]
+  })
+}
+
+function compactionOrder(first: number | undefined, last: number | undefined, followup: number | undefined): boolean {
+  return first !== undefined && last !== undefined && first <= last && (followup === undefined || followup > last)
 }
 
 export class SessionStore {
@@ -721,19 +783,18 @@ export class SessionStore {
     }
   }
 
+  readSessionTranscript(id: string): SessionTranscript | undefined {
+    const history = this.loadSession(id)
+    if (!history || history.summary.subagent) return
+    return { summary: history.summary, messages: transcriptMessages(history.messages.filter(message => !message.agentSource)) }
+  }
+
   readReferenceSource(id: string): ReferenceSource | undefined {
     if (this.readSessionSummary(id)?.subagent) return
     const history = this.loadSession(id)
     if (!history) return
     const capturedThroughSeq = this.db.prepare('SELECT MAX(seq) AS seq FROM messages WHERE session_id = ?').get(id)?.seq
-    return { summary: history.summary, capturedThroughSeq: Number(capturedThroughSeq ?? 0),
-      messages: history.messages.flatMap<ReferenceSource['messages'][number]>(({ message, extension, goalContinuation }) => {
-        if (extension || goalContinuation || (message.role !== 'user' && message.role !== 'assistant')) return []
-        const text = typeof message.content === 'string' ? message.content
-          : message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
-        return text.trim() ? [{ role: message.role, text }] : []
-      }),
-    }
+    return { summary: history.summary, capturedThroughSeq: Number(capturedThroughSeq ?? 0), messages: transcriptMessages(history.messages) }
   }
 
   private readHistory(summary: SessionSummary): SessionHistory {
@@ -775,10 +836,13 @@ export class SessionStore {
     const seen = new Map<string, { entry: ConversationMessage; runId: string; index: number }>()
     const resultPositions = new Map<string, number>()
     let lastId = '', currentRunId = '', remainingCalls = 0
-    const messages = this.db.prepare('SELECT id, run_id, data FROM messages WHERE session_id = ? ORDER BY seq').all(summary.id)
-      .map((row, index) => {
-        const entry = parse<ConversationMessage>(row)
-        const run = byRun.get(String(row.run_id))
+    const rows = this.db.prepare('SELECT id, run_id, data FROM messages WHERE session_id = ? ORDER BY seq').all(summary.id)
+      .map(row => ({ entry: parse<ConversationMessage>(row), runId: String(row.run_id) }))
+    const ordered = restoreGoalConclusions(rows, byRun, goalsById)
+    const physical = ordered !== rows ? new Map(rows.map(({ entry }, index) => [entry.id, index])) : undefined
+    const messages = ordered
+      .map(({ entry, runId }, index) => {
+        const run = byRun.get(runId)
         const message = entry.message
         if (!run || run.kind !== 'task' || !message || !Number.isFinite(message.timestamp)) throw new Error('Invalid message owner')
         if ((entry.runId !== undefined && entry.runId !== run.id) || (entry.steering !== undefined
@@ -880,9 +944,13 @@ export class SessionStore {
           const followup = item.followupMessageId ? seen.get(item.followupMessageId) : undefined
           const reply = followup?.entry.message
           const input = reply?.role === 'assistant' ? reply.usage?.input : undefined
-          if (!first || !last || first.index > last.index || !['user', 'assistant'].includes(first.entry.message.role) || typeof item.summary !== 'string' || !item.summary.trim()
+          // Older compactions recorded their boundaries before displaced conclusions were restored.
+          const ordered = compactionOrder(first?.index, last?.index, followup?.index)
+            || compactionOrder(physical?.get(item.firstKeptMessageId), physical?.get(item.contextLastMessageId),
+              item.followupMessageId ? physical?.get(item.followupMessageId) : undefined)
+          if (!first || !last || !ordered || !['user', 'assistant'].includes(first.entry.message.role) || typeof item.summary !== 'string' || !item.summary.trim()
             || !Number.isFinite(item.estimatedBefore) || !Number.isFinite(item.estimatedAfter) || item.estimatedAfter < 0 || item.estimatedAfter >= item.estimatedBefore
-            || (item.followupMessageId !== undefined && (!followup || followup.index <= last.index || typeof input !== 'number' || !Number.isFinite(input) || input < 0))) throw new Error('Invalid compaction references')
+            || (item.followupMessageId !== undefined && (!followup || typeof input !== 'number' || !Number.isFinite(input) || input < 0))) throw new Error('Invalid compaction references')
         } else if (item.status !== 'running' && typeof item.reason !== 'string') throw new Error('Invalid compaction outcome')
         return item
       })
