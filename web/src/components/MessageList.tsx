@@ -1,4 +1,4 @@
-import { skillSourceKey } from '../i18n/messages'
+import { NoticeText, skillSourceKey } from '../i18n/messages'
 import { useTranslation } from 'react-i18next'
 import { useRef } from 'react'
 import { Clock3Icon } from 'lucide-react'
@@ -9,14 +9,12 @@ import { SentAttachments } from './MessageAttachments'
 import { QuestionReply } from './QuestionReply'
 import { SaveFailureNotice } from './SaveFailureNotice'
 import { QuoteSelection } from './QuoteSelection'
-import { SubmissionFeedback, type SubmissionRetry } from './SubmissionFeedback'
-import { InlineFeedback } from './ui/feedback'
 
 type MessageRow =
-  | { type: 'user'; id: string; text: string; local?: LocalSubmission; pendingSteering?: true; goalContinuation?: true; runId?: string; clientMessageId?: string; skill?: SkillInvocationView; attachments?: ConversationMessage['attachments']; references?: LocalSubmission['references'] }
+  | { type: 'user'; id: string; text: string; local?: LocalSubmission; pendingSteering?: true; goalContinuation?: true; runId?: string; clientMessageId?: string; skill?: SkillInvocationView; attachments?: ConversationMessage['attachments']; references?: ConversationMessage['references'] }
   | { type: 'assistant'; id: string; userId: string; goalRound: boolean; messages: AssistantEntry[] }
 
-export function MessageList({ messages, activeContent = [], running = null, showRetry = true, runs = [], saveFailures = [], delegationOutputs = [], nestedToolCalls, steering = [], questions = [], onOpenQuestion, onQuote, ...retry }: SubmissionRetry & {
+export function MessageList({ messages, activeContent = [], running = null, showRetry = true, runs = [], saveFailures = [], delegationOutputs = [], nestedToolCalls, steering = [], questions = [], onOpenQuestion, onQuote }: {
   messages: readonly (ConversationMessage | LocalSubmission)[]
   activeContent?: readonly ActiveContent[]
   running?: RunningState
@@ -48,14 +46,6 @@ export function MessageList({ messages, activeContent = [], running = null, show
     outputs.set(contentIndex, output)
     completedOutputs.set(assistantMessageId, outputs)
   }
-  const questionsByAssistant = new Map<string, Map<string, UserQuestionBatch>>()
-  for (const batch of questions) {
-    const entries = questionsByAssistant.get(batch.assistantMessageId) ?? new Map()
-    entries.set(batch.toolCallId, batch)
-    questionsByAssistant.set(batch.assistantMessageId, entries)
-  }
-  const toolSaveFailures = new Set<string>()
-  const failuresByAssistant = new Map(saveFailures.flatMap(failure => failure.toolCall ? [[failure.toolCall.assistantMessageId, failure] as const] : []))
   const taskRuns = new Map(runs.filter(run => run.kind === 'task').map(run => [run.id, run]))
   let userId = ''
   let goalRound = false
@@ -65,7 +55,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
   for (const item of messages) {
     if ('state' in item) {
       if (item.kind === 'compaction') continue
-      const row = { type: 'user' as const, id: item.clientMessageId, clientMessageId: item.clientMessageId, text: item.text, local: item, attachments: item.attachments, references: item.references }
+      const row = { type: 'user' as const, id: item.clientMessageId, clientMessageId: item.clientMessageId, text: item.text, local: item, attachments: item.attachments }
       if (item.mode === 'steer' && item.state !== 'failed') optimisticSteering.push(row)
       else rows.push(row)
       continue
@@ -83,11 +73,6 @@ export function MessageList({ messages, activeContent = [], running = null, show
       // The server's completion message carries the run ID. Render the conclusion
       // from the run so a pending user submission cannot split it from the answer.
       if (item.runId && taskRuns.get(item.runId)?.goalCheck?.outcome === 'done') continue
-      const failure = failuresByAssistant.get(id)
-      const block = failure?.toolCall && message.content[failure.toolCall.contentIndex]
-      if (failure && block?.type === 'toolCall' && (block.name !== 'ask_user_question' || !questionsByAssistant.get(id)?.has(block.id))) {
-        toolSaveFailures.add(failure.runId)
-      }
       const previous = rows.at(-1)
       const entry = { id, message }
       if (previous?.type === 'assistant' && previous.userId === userId) previous.messages.push(entry)
@@ -104,6 +89,12 @@ export function MessageList({ messages, activeContent = [], running = null, show
     rows.push({ type: 'user', id: item.clientMessageId, clientMessageId: item.clientMessageId, text: item.text, attachments: item.attachments, pendingSteering: true })
   }
   rows.push(...optimisticSteering)
+  const questionsByAssistant = new Map<string, Map<string, UserQuestionBatch>>()
+  for (const batch of questions) {
+    const entries = questionsByAssistant.get(batch.assistantMessageId) ?? new Map()
+    entries.set(batch.toolCallId, batch)
+    questionsByAssistant.set(batch.assistantMessageId, entries)
+  }
   const answered = new Set(rows.flatMap(row => row.type === 'assistant' ? [row.userId] : []))
   const lastAssistant = new Map(rows.flatMap(row => row.type === 'assistant' ? [[row.userId, row.id] as const] : []))
   const shown = new Set<string>()
@@ -142,24 +133,25 @@ export function MessageList({ messages, activeContent = [], running = null, show
                 {lateReply ? <QuestionReply batch={lateReply} />
                   : row.text && <div className="message-text">{row.clientMessageId?.startsWith('question:') ? t('question.lateReply') : row.text}<br /></div>}
                 {row.attachments && <SentAttachments attachments={row.attachments} previews={row.local?.accepted ? undefined : row.local?.attachmentPreviews} />}
-                {!!row.references?.length && <div className="reference-list" role="group" aria-label={t('chat.messageReferences')}>
+                {!!row.references?.length && <div className="reference-list" role="group" aria-label={t('chat.selectedReferences')}>
                   {row.references.map(ref => <span className="reference-draft" key={ref.sourceSessionId}>Session · {ref.label}</span>)}
                 </div>}
-                {row.skill && <InlineFeedback className="submission-status" tone={row.skill.status === 'loaded' ? 'success' : 'error'}>
-                  <span data-skill-status={row.skill.status}>
-                    {row.skill.status === 'loaded'
-                      ? t('chat.skillLoaded', { name: row.skill.name })
-                      : t('chat.skillLoadFailed', { name: row.skill.name, reason: row.skill.reason })}
-                    {' · '}{t(skillSourceKey[row.skill.source])}
-                  </span>
-                </InlineFeedback>}
+                {row.skill && <div className="submission-status" data-skill-status={row.skill.status}>
+                  {row.skill.status === 'loaded'
+                    ? t('chat.skillLoaded', { name: row.skill.name })
+                    : t('chat.skillLoadFailed', { name: row.skill.name, reason: row.skill.reason })}
+                  {' · '}{t(skillSourceKey[row.skill.source])}
+                </div>}
                 {steeringStatus && <span className="steering-status" role="status" title={steeringStatus}>
                   <Clock3Icon aria-hidden="true" />
                   <span className="sr-only">{steeringStatus}</span>
                 </span>}
-                {local && !steeringStatus && <SubmissionFeedback local={local} {...retry} />}
+                {local && !steeringStatus && <div className="submission-status" data-state={local.state}>
+                  <span>{t(local.accepted ? 'chat.accepted' : local.state === 'pending' ? 'chat.sending' : local.state === 'failed' ? 'chat.sendFailed' : 'chat.notConfirmed')}</span>
+                  {local.errorMessage && <p><NoticeText notice={local.errorMessage} /></p>}
+                </div>}
               </>}
-            {endsTurn && failure && !toolSaveFailures.has(runId) && <SaveFailureNotice failure={failure} />}
+            {endsTurn && failure && <SaveFailureNotice failure={failure} />}
           </li>})}
         </ol>
         {onQuote && <QuoteSelection list={list} onQuote={onQuote} />}

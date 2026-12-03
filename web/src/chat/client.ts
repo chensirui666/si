@@ -170,11 +170,6 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
     releaseSocket()
   }
   return Object.assign(stop, {
-    reconnect: () => {
-      if (stopped || state.connection !== 'disconnected' || !navigator.onLine) return
-      retryCount = 0
-      connect()
-    },
     requestSnapshot: () => {
       if (stopped || socket?.readyState !== 1 || !state.sessionId) return
       prepare()

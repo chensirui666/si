@@ -1,6 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
 import { isPermissionMode, type PermissionMode, type StartSessionRequest, type SubmitMessageRequest } from '@agent-learning/server/protocol'
-import type { Notice } from '../i18n/messages'
 
 export const recentSessionKey = 'agent-learning:recent-session'
 export const recentWorkspaceKey = 'agent-learning:recent-workspace'
@@ -38,47 +37,21 @@ export function writeExtensionDraft(workspaceId: string, id?: string) {
 
 const firstSendKey = 'agent-learning:first-send'
 type FirstSendSource = 'schedule'
-export type ScheduleCreationDraft = { prompt: string; timing: { kind: 'daily' | 'weekdays' | 'weekly'; time: string; days: number[] } }
-type StoredFirstSend = StartSessionRequest & { source?: FirstSendSource; scheduleDraft?: ScheduleCreationDraft }
-type StoredFirstSends = Partial<Record<'chat' | 'schedule', StoredFirstSend>>
 
-function firstSend(value: unknown): StoredFirstSend | undefined {
-  if (!value || typeof value !== 'object') return
-  const { scheduleDraft, ...pending } = value as Partial<StoredFirstSend>
-  if (typeof pending.workspaceId !== 'string' || typeof pending.clientMessageId !== 'string'
-    || typeof pending.modelId !== 'string' || typeof pending.text !== 'string'
-    || pending.draftSessionId !== undefined && typeof pending.draftSessionId !== 'string'
-    || pending.permissionMode !== undefined && !isPermissionMode(pending.permissionMode)
-    || pending.source !== undefined && pending.source !== 'schedule') return
-  const timing = scheduleDraft?.timing
-  const validScheduleDraft = pending.source === 'schedule' && typeof scheduleDraft?.prompt === 'string'
-    && (timing?.kind === 'daily' || timing?.kind === 'weekdays' || timing?.kind === 'weekly')
-    && typeof timing.time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(timing.time)
-    && Array.isArray(timing.days) && timing.days.every(day => Number.isInteger(day) && day >= 1 && day <= 7)
-  return { ...pending, ...(validScheduleDraft && { scheduleDraft }) } as StoredFirstSend
-}
-
-function readFirstSends(): StoredFirstSends {
+export function readFirstSend(): (StartSessionRequest & { source?: FirstSendSource }) | undefined {
   try {
     const value = JSON.parse(sessionStorage.getItem(firstSendKey) ?? 'null')
-    const legacy = firstSend(value)
-    if (legacy) return { [legacy.source ?? 'chat']: legacy }
-    const chat = firstSend(value?.chat)
-    const schedule = firstSend(value?.schedule)
-    return { chat: chat?.source === undefined ? chat : undefined, schedule: schedule?.source === 'schedule' ? schedule : undefined }
+    if (value && typeof value.workspaceId === 'string' && typeof value.clientMessageId === 'string'
+      && typeof value.modelId === 'string' && typeof value.text === 'string'
+      && (value.draftSessionId === undefined || typeof value.draftSessionId === 'string')
+      && (value.permissionMode === undefined || isPermissionMode(value.permissionMode))
+      && (value.source === undefined || value.source === 'schedule')) return value
   } catch { /* Drafts still work within the page when storage is unavailable. */ }
-  return {}
 }
 
-export function readFirstSend(source?: FirstSendSource) {
-  return readFirstSends()[source ?? 'chat']
-}
-
-export function writeFirstSend(input: StartSessionRequest | null, source?: FirstSendSource, scheduleDraft?: ScheduleCreationDraft) {
+export function writeFirstSend(input: StartSessionRequest | null, source?: FirstSendSource) {
   try {
-    const sends = readFirstSends()
-    sends[source ?? 'chat'] = input ? { ...input, source, scheduleDraft } : undefined
-    if (sends.chat || sends.schedule) sessionStorage.setItem(firstSendKey, JSON.stringify(sends))
+    if (input) sessionStorage.setItem(firstSendKey, JSON.stringify({ ...input, source }))
     else sessionStorage.removeItem(firstSendKey)
   } catch { /* The current page retains the request for retries. */ }
 }
@@ -99,66 +72,27 @@ export function writePlanDraft(workspaceId: string, draft?: PlanDraft) {
   } catch { /* The active page still retains the created session. */ }
 }
 
-export type StoredPendingSend = {
-  input: SubmitMessageRequest
-  text: string
-  plain?: true
-  ownsDraft?: true
-  edited?: true
-  failed?: true
-  quote?: string
-  afterMessageId?: string
-}
+export type StoredSourceSend = { input: SubmitMessageRequest; text: string; edited?: true; afterMessageId?: string }
 const sourceSendsKey = 'agent-learning:source-sends'
 
-export function readPendingSends(): StoredPendingSend[] {
+export function readSourceSends(): StoredSourceSend[] {
   try {
     const value = JSON.parse(sessionStorage.getItem(sourceSendsKey) ?? 'null')
     if (Array.isArray(value)) return value.filter(item => {
       const input = item?.input
       return typeof item?.text === 'string' && typeof input?.sessionId === 'string'
         && typeof input.clientMessageId === 'string' && typeof input.modelId === 'string' && typeof input.text === 'string'
-        && (item.plain === undefined || item.plain === true)
-        && (item.ownsDraft === undefined || item.ownsDraft === true)
-        && (item.failed === undefined || item.failed === true)
-        && (item.quote === undefined || typeof item.quote === 'string')
     })
   } catch { /* The active page retains requests if per-tab storage is unavailable. */ }
   return []
 }
 
-export function writePendingSends(requests: Iterable<StoredPendingSend>) {
+export function writeSourceSends(requests: Iterable<StoredSourceSend>) {
   try {
-    const entries = Array.from(requests, ({ input, text, plain, ownsDraft, edited, failed, quote, afterMessageId }) =>
-      ({ input, text, plain, ownsDraft, edited, failed, quote, afterMessageId }))
+    const entries = Array.from(requests, ({ input, text, edited, afterMessageId }) => ({ input, text, edited, afterMessageId }))
     if (entries.length) sessionStorage.setItem(sourceSendsKey, JSON.stringify(entries))
     else sessionStorage.removeItem(sourceSendsKey)
-    return true
-  } catch { return false }
-}
-
-const saveNoticesKey = 'agent-learning:save-notices'
-
-export function readSaveNotices() {
-  const notices = new Map<string | null, Notice>()
-  try {
-    const entries = JSON.parse(sessionStorage.getItem(saveNoticesKey) ?? 'null')
-    if (Array.isArray(entries)) for (const entry of entries) {
-      if (!Array.isArray(entry)) continue
-      const [sessionId, detail] = entry
-      if ((sessionId === null || typeof sessionId === 'string') && (detail === null || typeof detail === 'string')) {
-        notices.set(sessionId, { key: 'request.saveFailed', detail: detail ?? undefined })
-      }
-    }
-  } catch { /* The active page can still show new save failures. */ }
-  return notices
-}
-
-export function writeSaveNotices(notices: ReadonlyMap<string | null, Notice>) {
-  try {
-    if (notices.size) sessionStorage.setItem(saveNoticesKey, JSON.stringify(Array.from(notices, ([id, notice]) => [id, notice.detail ?? null])))
-    else sessionStorage.removeItem(saveNoticesKey)
-  } catch { /* The active page retains its notices. */ }
+  } catch { /* The active page retains requests if per-tab storage is unavailable. */ }
 }
 
 export const draftKey = (sessionId: string) => `agent-learning:draft:${sessionId}`
@@ -244,8 +178,5 @@ export function useDrafts() {
   }, [read, save])
   const revision = useCallback((sessionId: string) => entries.current.get(sessionId)?.revision ?? 0, [])
   const currentText = useCallback((key: string) => entries.current.get(key)?.text ?? '', [])
-  const isStored = useCallback((sessionId: string, text: string) => {
-    return (entries.current.get(sessionId)?.tabLocal ? readTabDraft(sessionId) : read(draftKey(sessionId))) === text
-  }, [read])
-  return { draft, currentText, storageUnavailable, load, save, restore, read, write, revision, clearSent, isStored }
+  return { draft, currentText, storageUnavailable, load, save, restore, read, write, revision, clearSent }
 }

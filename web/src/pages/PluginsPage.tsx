@@ -9,7 +9,6 @@ import { Button } from '../components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
-import { InlineFeedback } from '../components/ui/feedback'
 import { SidebarDismiss } from '../components/ui/sidebar'
 import { Switch } from '../components/ui/switch'
 import './plugins.css'
@@ -117,23 +116,19 @@ type AuthorizationIntent = {
   phase: 'requested' | 'connecting' | 'opening'
 }
 type AuthorizationLink = { attemptId: string; url?: string }
-type DeleteFeedback = { state: 'checking' | 'verified' } | { state: 'rejected' | 'still-present' | 'unconfirmed'; notice: Notice }
 
 type Props = PluginCatalog & {
   hidden: boolean
   error: Notice | null
-  refreshServers: (options?: { requireCurrent?: boolean }) => Promise<McpServerView[] | undefined>
+  refreshServers: () => Promise<McpServerView[] | undefined>
   refreshPlugins: () => Promise<OfficialPluginView[] | undefined>
-  onRemoved(id: string): void
 }
 
-export function PluginsPage({ plugins, servers, selection, onSelect, refreshServers, refreshPlugins, onRemoved, error, hidden }: Props) {
+export function PluginsPage({ plugins, servers, selection, onSelect, refreshServers, refreshPlugins, error, hidden }: Props) {
   const { t, i18n } = useTranslation()
   const [editor, setEditor] = useState<{ original?: McpServerView }>()
-  const [removing, setRemoving] = useState<{ server: McpServerView; name: string; plugin?: OfficialPluginView }>()
-  const [deleteFeedback, setDeleteFeedback] = useState<DeleteFeedback>()
+  const [removing, setRemoving] = useState<{ server: McpServerView; plugin?: OfficialPluginView }>()
   const [notice, setNotice] = useState<Notice>()
-  const [savedServerId, setSavedServerId] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [links, setLinks] = useState<Record<string, AuthorizationLink | undefined>>({})
   const intents = useRef(new Map<string, AuthorizationIntent>()).current
@@ -154,21 +149,6 @@ export function PluginsPage({ plugins, servers, selection, onSelect, refreshServ
     intents.get(key)?.popup?.close()
     intents.delete(key)
   }, [intents])
-
-  const finishCustomRemoval = useCallback((id: string) => {
-    forget(id)
-    setLinks(previous => ({ ...previous, [id]: undefined }))
-    setSavedServerId(current => current === id ? undefined : current)
-    onSelect({ kind: 'catalog' })
-  }, [forget, onSelect])
-  const confirmedAbsentId = removing && !removing.plugin && (deleteFeedback?.state === 'unconfirmed' || deleteFeedback?.state === 'still-present')
-    && servers && !servers.some(item => item.id === removing.server.id) ? removing.server.id : undefined
-
-  useEffect(() => {
-    if (!confirmedAbsentId) return
-    finishCustomRemoval(confirmedAbsentId)
-    setDeleteFeedback({ state: 'verified' })
-  }, [confirmedAbsentId, finishCustomRemoval])
 
   const authorize = useCallback(async (id: string, intent: AuthorizationIntent) => {
     const key = id
@@ -253,48 +233,6 @@ export function PluginsPage({ plugins, servers, selection, onSelect, refreshServ
     }
   }
 
-  async function removeCustomServer(id: string, previousNotice?: Notice) {
-    if (actionLock.current) return
-    actionLock.current = true
-    setBusy(true)
-    setDeleteFeedback(undefined)
-    let uncertain = previousNotice
-    try {
-      if (!uncertain) {
-        const outcome = await deleteMcpServer(id).then(
-          result => ({ result }),
-          failure => ({ notice: errorNotice('settings.updateFailed', failure) }),
-        )
-        if ('result' in outcome) {
-          setNotice(outcome.result.error ? { key: 'mcp.deleteCleanupFailed', detail: outcome.result.error } : undefined)
-          onRemoved(id)
-          finishCustomRemoval(id)
-          setRemoving(undefined)
-          void refreshServers()
-          return
-        }
-        uncertain = outcome.notice
-        if (uncertain.key !== 'request.network' && uncertain.key !== 'request.invalid' && (uncertain.status ?? 0) < 500) {
-          setDeleteFeedback({ state: 'rejected', notice: uncertain })
-          await refreshServers()
-          return
-        }
-      }
-
-      setDeleteFeedback({ state: 'checking' })
-      const latest = await refreshServers({ requireCurrent: true })
-      if (!latest) setDeleteFeedback({ state: 'unconfirmed', notice: uncertain })
-      else if (latest.some(item => item.id === id)) setDeleteFeedback({ state: 'still-present', notice: uncertain })
-      else {
-        finishCustomRemoval(id)
-        setDeleteFeedback({ state: 'verified' })
-      }
-    } finally {
-      actionLock.current = false
-      setBusy(false)
-    }
-  }
-
   function updateServer(server: McpServerView, enabled: boolean, reconnect = false) {
     const key = server.id
     void run(async () => {
@@ -329,7 +267,6 @@ export function PluginsPage({ plugins, servers, selection, onSelect, refreshServ
     forget(key)
     intents.set(key, { popup, phase: 'connecting' })
     advance(item.id, item.status)
-    setSavedServerId(item.id)
     onSelect(target)
     setEditor(undefined)
     void refresh()
@@ -367,8 +304,7 @@ export function PluginsPage({ plugins, servers, selection, onSelect, refreshServ
     || status === 'connection_failed' || status === 'authorization_required' && !server.enabled)
   const showServerStatus = canReconnect || status === 'connecting' || status === 'connection_failed'
     || status === 'recovering' || status === 'authorizing' || status === 'authorization_required'
-  const noticeText = (message: Notice) => <InlineFeedback tone={message.key === 'mcp.deleteCleanupFailed' ? 'warning' : 'error'}
-    role={message.key === 'mcp.deleteCleanupFailed' ? 'status' : 'alert'}><NoticeText notice={message} /></InlineFeedback>
+  const noticeText = (message: Notice) => <p className="configuration-error" role="alert"><NoticeText notice={message} /></p>
 
   return <section className="plugins-page" aria-label={t('plugins.title')} hidden={hidden}>
     <div className="plugins-content">
@@ -407,8 +343,7 @@ export function PluginsPage({ plugins, servers, selection, onSelect, refreshServ
                   {!official && <DropdownMenuItem onSelect={() => openEditor(more.current, server)}>{t('common.edit')}</DropdownMenuItem>}
                   <DropdownMenuItem className="delete-provider" onSelect={() => {
                     setNotice(undefined)
-                    setDeleteFeedback(undefined)
-                    setRemoving({ server, name, plugin: official })
+                    setRemoving({ server, plugin: official })
                   }}>{t('common.delete')}</DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -418,8 +353,7 @@ export function PluginsPage({ plugins, servers, selection, onSelect, refreshServ
         </header>
         {details && <p className="plugin-intro">{details.description}</p>}
         {showServerStatus && status && <p className="settings-help" role="status">{t(`plugins.status.${status}`)}</p>}
-        {server?.error && <InlineFeedback role="alert">{server.error}</InlineFeedback>}
-        {server && savedServerId === server.id && <InlineFeedback tone="success" role="status">{t('mcp.saved')}</InlineFeedback>}
+        {server?.error && <p className="configuration-error" role="alert">{server.error}</p>}
         {server?.enabled && (status === 'authorization_required' || status === 'authorizing')
           && authorizationActions(server.id, server.attemptId)}
         <dl className="plugin-facts">
@@ -457,36 +391,22 @@ export function PluginsPage({ plugins, servers, selection, onSelect, refreshServ
         const focus = more.current ?? install.current ?? add.current
         focus?.focus()
       }}>
-        <DialogTitle>{t('settings.deleteTitle', { name: removing.name })}</DialogTitle>
-        {deleteFeedback?.state === 'verified' || confirmedAbsentId ? <>
-          <DialogDescription><InlineFeedback as="span" tone="warning" role="status">{t('mcp.deleteVerified')}</InlineFeedback></DialogDescription>
-          <div className="provider-actions"><Button onClick={() => setRemoving(undefined)}>{t('common.done')}</Button></div>
-        </> : <>
-          <DialogDescription>{t('mcp.deleteDescription', { name: removing.name })}</DialogDescription>
-          {notice && noticeText(notice)}
-          {deleteFeedback?.state === 'checking' && <InlineFeedback tone="info" role="status">{t('mcp.deleteChecking')}</InlineFeedback>}
-          {deleteFeedback?.state === 'unconfirmed' && <>
-            <InlineFeedback tone="warning" role="status">{t('mcp.deleteUnconfirmed')} · <NoticeText notice={deleteFeedback.notice} /></InlineFeedback>
-            <Button variant="outline" onClick={() => { void removeCustomServer(removing.server.id, deleteFeedback.notice) }}>{t('mcp.checkAgain')}</Button>
-          </>}
-          {(deleteFeedback?.state === 'rejected' || deleteFeedback?.state === 'still-present') && noticeText(deleteFeedback.notice)}
-          <div className="provider-actions">
-            <Button variant="outline" disabled={busy} onClick={() => setRemoving(undefined)}>{t('common.cancel')}</Button>
-            <Button variant="outline" className="delete-provider" disabled={busy || deleteFeedback?.state === 'unconfirmed'} onClick={() => {
-              const pluginId = removing.plugin?.id
-              if (!pluginId) { void removeCustomServer(removing.server.id); return }
-              void run(async () => {
-                const result = await deleteOfficialPlugin(pluginId)
-                if (result.error) setNotice({ key: 'mcp.deleteCleanupFailed', detail: result.error })
-              }, () => {
-                const key = removing.server.id
-                forget(key)
-                setLinks(previous => ({ ...previous, [key]: undefined }))
-                setRemoving(undefined)
-              })
-            }}>{t(busy && !deleteFeedback ? 'common.deleting' : 'common.delete')}</Button>
-          </div>
-        </>}
+        <DialogTitle>{t('settings.deleteTitle', { name })}</DialogTitle>
+        <DialogDescription>{t('mcp.deleteDescription', { name })}</DialogDescription>
+        {notice && noticeText(notice)}
+        <div className="provider-actions">
+          <Button variant="outline" disabled={busy} onClick={() => setRemoving(undefined)}>{t('common.cancel')}</Button>
+          <Button variant="outline" className="delete-provider" disabled={busy} onClick={() => void run(async () => {
+            const result = await (removing.plugin ? deleteOfficialPlugin(removing.plugin.id) : deleteMcpServer(removing.server.id))
+            if (result.error) setNotice({ key: 'mcp.deleteCleanupFailed', detail: result.error })
+          }, () => {
+            const key = removing.server.id
+            forget(key)
+            setLinks(previous => ({ ...previous, [key]: undefined }))
+            if (!removing.plugin) onSelect({ kind: 'catalog' })
+            setRemoving(undefined)
+          })}>{t(busy ? 'common.deleting' : 'common.delete')}</Button>
+        </div>
       </DialogContent>
     </Dialog>}
   </section>

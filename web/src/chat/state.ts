@@ -14,7 +14,7 @@ export type ChatState = {
   error: string | null
   connectionNotice?: CopyKey
 }
-export type Subscription = (() => void) & { reconnect?: () => void; requestSnapshot?: () => void; setSession: (sessionId: string | null) => void }
+export type Subscription = (() => void) & { requestSnapshot?: () => void; setSession: (sessionId: string | null) => void }
 export type Subscribe = (onState: (state: ChatState) => void, onModelsChanged?: () => void, onWorkspacesChanged?: () => void, onWebSettingsChanged?: () => void, onSessionsChanged?: () => void, onPermissionSettingsChanged?: () => void, onExtensionNotice?: (notice: ExtensionNotice, sessionId: string) => void, onMcpSettingsChanged?: () => void) => Subscription
 export const initialState: ChatState = { sessionId: null, connection: 'connecting', snapshot: null, slow: false, error: null }
 

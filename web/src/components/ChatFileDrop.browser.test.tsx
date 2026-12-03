@@ -8,7 +8,6 @@ const limits = '支持图片和文本文件，每个最大 50 MiB'
 test('从访达拖入的文件归到当前会话草稿，混入的文件夹得到提示', async ({ mount, page }, info) => {
   const directory = info.outputPath('folder.txt')
   const file = info.outputPath('notes.md')
-  await page.clock.install()
   await mkdir(directory, { recursive: true })
   await writeFile(file, '待讨论')
   const uploads: string[] = []
@@ -45,17 +44,7 @@ test('从访达拖入的文件归到当前会话草稿，混入的文件夹得�
   await cdp.send('Input.dispatchDragEvent', { type: 'drop', ...drag })
   await expect(overlay).toHaveCount(0)
   await expect(page.getByRole('group', { name: '待发送附件' }).getByText('notes.md')).toBeVisible()
-  const toast = page.locator('.feedback-toast')
-  await expect(toast).toHaveCount(1)
-  await expect(toast).toHaveAttribute('data-scope', 'chat')
-  await expect(toast).toHaveText('暂不支持文件夹，请拖入其中的文件。')
-  const toastBox = (await toast.boundingBox())!
-  const chatBox = (await page.locator('.chat-page').boundingBox())!
-  expect(toastBox.x + toastBox.width / 2).toBeCloseTo(chatBox.x + chatBox.width / 2, 0)
-  expect(toastBox.y).toBeLessThan(100)
-  await expect(editor).toBeFocused()
-  await page.clock.runFor(4100)
-  await expect(toast).toHaveCount(0)
+  await expect(page.getByText('暂不支持文件夹，请拖入其中的文件。')).toBeVisible()
   await expect(editor).toHaveText('尚未发送')
   expect(uploads).toEqual(['notes.md'])
 })

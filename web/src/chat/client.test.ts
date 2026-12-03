@@ -270,20 +270,6 @@ describe('browser subscription', () => {
     expect(current().connectionNotice).toBeUndefined()
   })
 
-  it('手动重连立即开始并取消原重试定时器，恢复后仍订阅原会话', () => {
-    start(); socket().open(); snapshot()
-    socket().close()
-    expect(current().connection).toBe('disconnected')
-    stop!.reconnect?.()
-    stop!.reconnect?.()
-    expect(current().connection).toBe('connecting')
-    expect(Socket.instances).toHaveLength(2)
-    socket().open(); snapshot(socket(), 4)
-    vi.advanceTimersByTime(1000)
-    expect(Socket.instances).toHaveLength(2)
-    expect(current()).toMatchObject({ sessionId, connection: 'ready', snapshot: { seq: 4 } })
-  })
-
   it.each([
     ['失败', () => socket().error()],
     ['超时', () => { socket().open(); vi.advanceTimersByTime(15_000) }],
