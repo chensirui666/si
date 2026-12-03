@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it, vi } from 'vitest'
 import { AgentSession, McpManager, SessionStore } from '@agent-learning/coding-agent'
@@ -38,6 +38,7 @@ function modelResponse(value: ResponseValue) {
 
 async function withServer(use: (app: {
   server: WebServer
+  reopen(): Promise<void>
   nowAt(at: number): void
   call(path: string, method?: string, body?: unknown): Promise<Response>
   newSession(name: 'a' | 'b'): Promise<{ workspaceId: string; sessionId: string }>
@@ -72,24 +73,29 @@ async function withServer(use: (app: {
       return modelResponse(await (replies.shift() ?? { error: 400 }))
     } },
   })
-  try {
-    await Promise.all(['a', 'b'].map(name => mkdir(join(directory, name))))
-    const boot = await server.start()
+  let boot: Awaited<ReturnType<WebServer['start']>>
+  let cookie: string
+  async function reopen() {
+    boot = await server.start()
     const auth = await fetch(boot.authUrl, { redirect: 'manual' })
-    const cookie = auth.headers.get('set-cookie')!.split(';')[0]!
+    cookie = auth.headers.get('set-cookie')!.split(';')[0]!
     await auth.body?.cancel()
-    async function call(path: string, method = 'GET', body?: unknown) {
-      return fetch(boot.url + path, {
-        method, headers: { Cookie: cookie, Origin: boot.url, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      })
-    }
-    expect((await call('/api/providers/deepseek', 'PUT', { apiKey: 'controlled-key' })).status).toBe(200)
     socket = new WebSocket(boot.url.replace(/^http/, 'ws') + '/api/events', { headers: { Cookie: cookie } })
     socket.on('message', data => frames.push(JSON.parse(String(data))))
     await once(socket, 'open')
+  }
+  async function call(path: string, method = 'GET', body?: unknown) {
+    return fetch(boot.url + path, {
+      method, headers: { Cookie: cookie, Origin: boot.url, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+  }
+  try {
+    await Promise.all(['a', 'b'].map(name => mkdir(join(directory, name))))
+    await reopen()
+    expect((await call('/api/providers/deepseek', 'PUT', { apiKey: 'controlled-key' })).status).toBe(200)
     await use({
-      server, nowAt: at => { now = at }, call, frames, requests, sessionPath,
+      server, reopen, nowAt: at => { now = at }, call, frames, requests, sessionPath,
       reply: (...values) => { replies.push(...values) },
       async newSession(name) {
         picked = name
@@ -453,6 +459,155 @@ it('16 原会话仍在回复创建请求或普通消息时跳过本轮', async (
   } finally {
     creation.resolve({ error: 401 })
     manual.resolve({ error: 401 })
+  }
+}))
+
+async function planFor(app: App, sessionId: string, prompt: string, time = '09:00') {
+  await app.snapshot(sessionId)
+  app.reply({ tool: { action: 'create', prompt, schedule: { kind: 'daily', time } }, id: 'create-plan' }, { text: '已安排。' })
+  await terminal(app, await send(app, sessionId, '安排' + prompt))
+  return (await app.plans()).find(plan => plan.sessionId === sessionId)!
+}
+
+const doneVerdict = { text: JSON.stringify({ verdict: 'done', reason: '已核对原工作结果', evidence: [] }) }
+
+it('服务重启后，同会话的定时任务等验收保存完成才有下一次运行机会', async () => withServer(async app => {
+  const { sessionId } = await app.newSession('a')
+  const peer = await app.newSession('b')
+  const plan = await planFor(app, sessionId, '原会话定时汇总')
+  const firstJudge = Promise.withResolvers<ResponseValue>()
+  const recoveredJudge = Promise.withResolvers<ResponseValue>()
+  let resumeRecovery: (() => void) | undefined
+  const recover = AgentSession.prototype.recoverGoalWork
+  const recoveryGate = vi.spyOn(AgentSession.prototype, 'recoverGoalWork').mockImplementation(function (this: AgentSession) {
+    resumeRecovery = () => recover.call(this)
+  })
+  try {
+    await app.snapshot(sessionId)
+    app.reply({ tool: { command: "printf 'checked\\n' >> goal-proof.txt" }, id: 'goal-proof', name: 'bash' },
+      { text: '已保存第一轮工作结果' }, firstJudge.promise)
+    const goalRun = await send(app, sessionId, '/goal 保存并核对第一轮工作结果')
+    await vi.waitFor(() => expect(app.requests.at(-1)?.messages[0]?.content).toContain('GOAL_VERDICT'))
+    const proof = join(dirname(app.sessionPath), 'a', 'goal-proof.txt')
+    expect(await readFile(proof, 'utf8')).toBe('checked\n')
+
+    const clientMessageId = 'queued-before-restart'
+    const pending = await app.call('/api/messages', 'POST', { ...primary, sessionId, clientMessageId, text: '重启前排队的普通消息' })
+    expect(pending.status).toBe(202)
+    expect(await pending.json()).toMatchObject({ kind: 'queued', clientMessageId })
+    const beforeRestart = app.requests.length
+    const closing = app.server.close()
+    firstJudge.resolve({ error: 401 })
+    await closing
+
+    app.nowAt(plan.nextRunAt!)
+    app.reply(recoveredJudge.promise)
+    await app.reopen()
+    const startupRuns = await app.runs(plan.id)
+    expect(startupRuns).toMatchObject([{ status: 'skipped', scheduledAt: plan.nextRunAt }])
+    expect(app.requests).toHaveLength(beforeRestart)
+
+    // Release startup recovery after the first scan so the first skip also covers the period before a judge request exists.
+    resumeRecovery!()
+    await vi.waitFor(() => {
+      expect(app.requests).toHaveLength(beforeRestart + 1)
+      expect(app.requests.at(-1)?.messages[0]?.content).toContain('GOAL_VERDICT')
+      expect(app.requests.at(-1)?.messages.at(-1)?.content).toContain('已保存第一轮工作结果')
+    })
+
+    const peerPlan = await planFor(app, peer.sessionId, '另一会话定时汇总', '10:00')
+    const beforeSecondScan = app.requests.length
+    const nextAt = (await app.plans()).find(current => current.id === plan.id)!.nextRunAt!
+    app.reply({ text: '另一会话的定时汇总已完成' })
+    app.nowAt(nextAt)
+    await app.server.scanScheduledTasks()
+    await app.server.scanScheduledTasks()
+    const skipped = await app.runs(plan.id)
+    expect(skipped).toMatchObject([{ status: 'skipped', scheduledAt: nextAt }, ...startupRuns])
+    await vi.waitFor(async () => expect(await app.runs(peerPlan.id)).toMatchObject([
+      { status: 'accepted', sessionId: peer.sessionId, runStatus: 'completed' },
+    ]))
+    expect(app.requests).toHaveLength(beforeSecondScan + 1)
+    expect((await app.call('/api/schedules/' + peerPlan.id, 'PATCH', { action: 'pause' })).status).toBe(200)
+
+    recoveredJudge.resolve(doneVerdict)
+    await vi.waitFor(async () => {
+      const saved = await app.snapshot(sessionId)
+      expect(saved.goal).toMatchObject({ status: 'done', turnsUsed: 1 })
+      expect(saved.runs?.find(run => run.id === goalRun)?.goalCheck).toMatchObject({ outcome: 'done' })
+      expect(saved.interaction?.queue).toMatchObject({ paused: expect.any(String), items: [{ clientMessageId }] })
+      for (const { id } of skipped) {
+        expect(saved.messages).not.toContainEqual(expect.objectContaining({ clientMessageId: id }))
+      }
+    })
+    expect(await readFile(proof, 'utf8')).toBe('checked\n')
+    expect(app.requests).toHaveLength(beforeSecondScan + 1)
+
+    app.reply({ text: '原会话的下次定时汇总已完成' })
+    app.nowAt((await app.plans()).find(current => current.id === plan.id)!.nextRunAt!)
+    await app.server.scanScheduledTasks()
+    await vi.waitFor(async () => expect(await app.runs(plan.id)).toMatchObject([
+      { status: 'accepted', sessionId, runStatus: 'completed' }, ...skipped,
+    ]))
+    expect((await app.snapshot(sessionId)).interaction?.queue).toMatchObject({ paused: expect.any(String), items: [{ clientMessageId }] })
+    expect(app.requests).toHaveLength(beforeSecondScan + 2)
+  } finally {
+    recoveryGate.mockRestore()
+    firstJudge.resolve({ error: 401 })
+    recoveredJudge.resolve({ error: 401 })
+  }
+}), 15000)
+
+it('验收保存失败后，同会话到点的定时任务仍跳过本次', async () => withServer(async app => {
+  const { sessionId } = await app.newSession('a')
+  const plan = await planFor(app, sessionId, '验收后定时汇总')
+  const judge = Promise.withResolvers<ResponseValue>()
+  app.reply({ text: '第一轮已处理' }, judge.promise)
+  const goalRun = await send(app, sessionId, '/goal 核对保存失败')
+  const exec = DatabaseSync.prototype.exec
+  const fault = vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql: string) {
+    if (sql === 'COMMIT' && this.prepare("SELECT id FROM runs WHERE id = ? AND json_extract(data, '$.goalCheck.outcome') = 'done'").get(goalRun)) {
+      throw new Error('fixture could not save goal verdict')
+    }
+    exec.call(this, sql)
+  })
+  try {
+    await vi.waitFor(() => expect(app.requests.at(-1)?.messages[0]?.content).toContain('GOAL_VERDICT'))
+    const requestCount = app.requests.length
+    judge.resolve(doneVerdict)
+    const failed = await vi.waitFor(async () => {
+      const { goal } = await app.snapshot(sessionId)
+      expect(goal).toMatchObject({ status: 'active', judgeSaveFailure: 'write-failed' })
+      return goal!
+    })
+    app.nowAt(plan.nextRunAt!)
+    await app.server.scanScheduledTasks()
+    const executions = await app.runs(plan.id)
+    expect(executions).toMatchObject([{ status: 'skipped', scheduledAt: plan.nextRunAt }])
+    expect(app.requests).toHaveLength(requestCount)
+
+    fault.mockRestore()
+    app.reply(doneVerdict)
+    const retry = () => app.call(`/api/sessions/${sessionId}/goal/control`, 'POST', {
+      action: 'retry-judgement', goalId: failed.id, expectedRevision: failed.revision,
+    })
+    expect((await retry()).status).toBe(200)
+    await vi.waitFor(async () => expect((await app.snapshot(sessionId)).goal).toMatchObject({ status: 'done' }))
+    expect((await retry()).status).toBe(409)
+    expect(app.requests).toHaveLength(requestCount + 1)
+    await app.server.close()
+    const store = SessionStore.open(app.sessionPath)
+    try {
+      const saved = store.loadSession(sessionId)!
+      expect(saved.goalWork).toBeUndefined()
+      expect(saved.runs.find(run => run.id === goalRun)?.goalCheck).toMatchObject({ outcome: 'done' })
+      const conclusions = saved.messages.filter(({ runId, message }) => runId === goalRun && message.role === 'assistant'
+        && message.content.some(block => block.type === 'text' && block.text.startsWith('目标已完成。')))
+      expect(conclusions).toHaveLength(1)
+    } finally { store.close() }
+  } finally {
+    fault.mockRestore()
+    judge.resolve({ error: 401 })
   }
 }))
 

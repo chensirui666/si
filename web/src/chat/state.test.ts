@@ -25,6 +25,21 @@ describe('conversation state', () => {
     expect(cleared.state.snapshot).toMatchObject({ seq: 4, goal: null, messages: [conclusion] })
   })
 
+  it('恢复旧轮次的验收时，实时更新按服务端位置放置结论', () => {
+    const first = { id: 'run-a', message: { role: 'user', content: '目标任务', timestamp: 1 } }
+    const next = { id: 'run-b', message: { role: 'user', content: '后来启动的任务', timestamp: 2 } }
+    const state = applyFrame(initialState, { type: 'snapshot', sessionId, subscriptionId: 'current',
+      snapshot: { ...empty, messages: [first, next] } }, 'current').state
+    const conclusion = { id: 'conclusion', runId: first.id, message: { role: 'assistant', api: 'openai-completions',
+      provider: 'deepseek', model: 'deepseek-flash', timestamp: 3, stopReason: 'stop', content: [{ type: 'text', text: '目标已完成。' }] } }
+    const goal = { id: 'goal-a', revision: 2, objective: '目标任务', status: 'done', phase: 'waiting', turnsUsed: 1 }
+    const update = (conclusionBeforeId: string) => applyFrame(state, { type: 'update', sessionId, subscriptionId: 'current',
+      update: { seq: 1, change: { type: 'goal', goal, conclusion, conclusionBeforeId } } }, 'current')
+
+    expect(update(next.id).state.snapshot?.messages).toEqual([first, conclusion, next])
+    expect(update('missing').resubscribe).toBe(true)
+  })
+
   it.each([
     { seq: -1, messages: [], running: null, compactions: [], contextUsage: null, activeContent: [] },
     { seq: 0.5, messages: [], running: null, compactions: [], contextUsage: null, activeContent: [] },

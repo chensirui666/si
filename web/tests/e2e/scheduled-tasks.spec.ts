@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { WebServer } from '@agent-learning/server'
 import type { ScheduledRunView, ScheduleView, SessionSummary } from '@agent-learning/server/protocol'
 import { expect, test, type Page } from './chinese-fixture'
 import { readLiveKey } from './live-key'
 import { startModelServer } from './model-server'
-import { addWorkspace, authorize, observe, openSession, saveKey, seedSession, startBackend, stop } from './test-utils'
+import { addWorkspace, authorize, observe, openSession, ready, saveKey, seedSession, startBackend, stop } from './test-utils'
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
 
@@ -17,14 +18,16 @@ async function useControlledServer(at: string) {
   const provider = await startModelServer()
   let now = Date.parse(at)
   let server: WebServer | undefined
-  async function start(timezone: string, port = 0) {
+  async function start(timezone: string, port = 0, prepareStorage?: (path: string) => void) {
     await server?.close()
     process.env.TZ = timezone
+    const sessionPath = join(temporary, 'sessions.sqlite')
+    prepareStorage?.(sessionPath)
     server = new WebServer({
       port, now: () => now,
       directoryPicker: async () => temporary,
       browserSecretPath: join(temporary, 'browser-auth.json'),
-      sessionPath: join(temporary, 'sessions.sqlite'),
+      sessionPath,
       modelAuthPath: join(temporary, 'auth.json'),
       workspacePath: join(temporary, 'workspaces.json'),
       webSettingsPath: join(temporary, 'settings.json'),
@@ -131,6 +134,82 @@ async function patch(page: Page, id: string, data: object) {
 async function sessions(page: Page) {
   return (await api<{ sessions: SessionSummary[] }>(page, '/api/sessions')).sessions
 }
+
+test('重开乱序旧聊天后，目标结论回到原轮次，定时任务和后续消息仍可用', async ({ page }) => {
+  const fixture = await useControlledServer('2026-11-21T12:00:00Z')
+  const prompt = '按时检查项目'
+  const heading = '目标已完成。'
+  const messages = page.getByRole('region', { name: '消息列表' })
+  try {
+    const { authUrl, url } = await fixture.start('UTC')
+    const observed = observe(page)
+    const { sessionId } = await startChat(page, authUrl, 'controlled-stage3-key', observed)
+    await send(page, '/goal 验证项目并安排定时检查')
+    await controlledCall(fixture.provider, 0, 'cronjob_manage', {
+      action: 'create', prompt, schedule: { kind: 'daily', time: '12:01' },
+    })
+    const work = await controlledCall(fixture.provider, 1, 'bash', { command: 'printf goal-evidence' })
+    work.delta({ content: '项目已验证并安排定时检查。' })
+    work.finish()
+    await expect.poll(() => fixture.provider.exchanges.length).toBe(4)
+    const judge = fixture.provider.exchanges[3]!
+    const { results } = JSON.parse(String(judge.body.messages.at(-1)?.content)) as { results: { id: string; output: string }[] }
+    const evidence = results.find(result => result.output.includes('goal-evidence'))?.id
+    expect(evidence).toBeTruthy()
+    judge.delta({ content: JSON.stringify({ verdict: 'done', reason: '项目验证通过，检查已安排。', evidence: [evidence] }) })
+    judge.finish()
+    await expect(messages.getByText(heading, { exact: true })).toHaveCount(1)
+
+    await fixture.scanAt('2026-11-21T12:01:00Z')
+    const scheduled = await controlledCall(fixture.provider, 4, 'bash', { command: 'printf scheduled-evidence' })
+    await reply(page, scheduled, heading)
+    const schedule = (await schedules(page))[0]!
+    await expect.poll(() => runs(page, schedule.id)).toMatchObject([{ status: 'accepted', runStatus: 'completed' }])
+    await expect(messages.getByText(heading, { exact: true })).toHaveCount(2)
+
+    let conclusionId: string | undefined
+    await fixture.start('UTC', Number(new URL(url).port), path => {
+      const database = new DatabaseSync(path)
+      try {
+        const row = database.prepare(`SELECT id FROM messages WHERE session_id = ?
+          AND json_extract(data, '$.runId') = run_id AND json_extract(data, '$.message.role') = 'assistant'`).get(sessionId)
+        if (typeof row?.id !== 'string') throw new Error('测试缺少目标结论记录')
+        conclusionId = row.id
+        expect(database.prepare('UPDATE messages SET seq = (SELECT MAX(seq) + 1 FROM messages) WHERE session_id = ? AND id = ?')
+          .run(sessionId, conclusionId).changes).toBe(1)
+      } finally { database.close() }
+    })
+    const before = observed.snapshots.length
+    await page.reload()
+    await ready(page, observed, before, false)
+    const restored = observed.snapshots.at(-1)!
+    expect(restored.sessionId).toBe(sessionId)
+    const entries = restored.snapshot.messages
+    const conclusionIndex = entries.findIndex(entry => entry.id === conclusionId)
+    expect(conclusionIndex).toBeGreaterThan(0)
+    expect(entries[conclusionIndex + 1]?.message).toMatchObject({ role: 'user', content: prompt })
+    expect(entries.slice(conclusionIndex + 1).map(entry => entry.message)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: 'toolResult', content: expect.arrayContaining([expect.objectContaining({
+        text: expect.stringContaining('scheduled-evidence'),
+      })]) }),
+      expect.objectContaining({ role: 'assistant', content: [expect.objectContaining({ text: heading })] }),
+    ]))
+    await expect(messages.getByText(prompt, { exact: true })).toBeVisible()
+    await expect(messages.getByText(heading, { exact: true })).toHaveCount(2)
+    const taskRow = messages.getByRole('listitem').filter({ hasText: heading }).last()
+    const process = taskRow.locator('details.process-group')
+    await process.locator(':scope > summary').click()
+    await process.locator('details.tool-block > summary').click()
+    await expect(process.locator('pre.tool-result')).toContainText('scheduled-evidence')
+
+    await page.reload()
+    await expect(messages.getByText(heading, { exact: true })).toHaveCount(2)
+    await send(page, '接着检查工作区')
+    await expect.poll(() => fixture.provider.exchanges.length).toBe(7)
+    await reply(page, fixture.provider.exchanges[6]!, '接续检查完成。')
+    await expect(messages.getByText(heading, { exact: true })).toHaveCount(2)
+  } finally { await fixture.close() }
+})
 
 test('定时任务表单只发送新会话的首条消息，等待模型保存计划', async ({ page }) => {
   const fixture = await useControlledServer('2026-11-21T04:00:00Z')

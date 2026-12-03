@@ -637,7 +637,7 @@ export class WebServer {
         const sessionId = checkedPathId(goalRoute[1]!)
         const value = await readJson(req)
         if (!isSettingsObject(value) || Object.keys(value).length !== 3 || !validId(value.goalId)
-          || (value.action !== 'pause' && value.action !== 'resume' && value.action !== 'clear')
+          || (value.action !== 'pause' && value.action !== 'resume' && value.action !== 'clear' && value.action !== 'retry-judgement')
           || typeof value.expectedRevision !== 'number' || !Number.isSafeInteger(value.expectedRevision) || value.expectedRevision < 1) {
           throw new InputError(400, '请提交有效的目标编号、版本和操作。')
         }

@@ -290,14 +290,14 @@ it.each(['failed', 'aborted'] as const)('17/18 preserves tools and waits after a
   } finally { await f.close() }
 })
 
-it('24 discards a late decision from an uncooperative model after pausing', async () => {
+it.each([['pause', 'paused'], ['clear', 'cleared']] as const)('24 discards a late decision from an uncooperative model after %s', async (action, status) => {
   const f = await fixture({ lateJudge: true })
   try {
     await f.session.submit(first)
     await f.reply(0, answer('首轮完成'))
     const judging = await f.get(1, true)
     const current = f.history().goal!
-    control(f.session, current, 'pause')
+    control(f.session, current, action)
     expect(judging.signal?.aborted).toBe(true)
     await f.session.submit(input('regular', '仍然可以聊天'))
     const regular = await f.get(2)
@@ -305,7 +305,7 @@ it('24 discards a late decision from an uncooperative model after pausing', asyn
     judging.reply(verdict('done', '这条完成结论不得发布'))
     regular.reply(answer('普通回复'))
     await vi.waitFor(() => expect(f.history().runs[1].status).toBe('completed'))
-    expect(f.history().goal).toMatchObject({ id: current.id, status: 'paused', turnsUsed: 1 })
+    expect(f.history().goal).toMatchObject({ id: current.id, status, turnsUsed: 1 })
     expect(f.history().runs[0].goalCheck).toBeUndefined()
     expect(JSON.stringify(f.history().messages)).not.toContain('这条完成结论不得发布')
     expect(f.requests).toHaveLength(3)
