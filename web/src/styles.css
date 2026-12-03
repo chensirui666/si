@@ -92,6 +92,8 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .chat-main-frame { position: relative; min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .new-chat-particles { position: absolute; inset: 0 0 auto; width: 100%; height: min(100%, clamp(260px, 50svh, 440px)); pointer-events: none; }
 .chat-header-controls { display: flex; align-items: center; justify-content: flex-end; min-width: 0; gap: 12px; }
+.session-export { display: flex; flex: none; }
+.session-export-error { flex: none; width: var(--chat-column-width); margin: 8px auto 0; }
 .background-tasks { position: relative; flex: none; }
 .background-tasks > button { width: var(--sidebar-action-width); height: var(--chat-header-height); color: var(--secondary-text); }
 .background-tasks > button > svg { width: var(--sidebar-icon-size); height: var(--sidebar-icon-size); }
@@ -178,10 +180,12 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 
 @media (max-width: 600px) {
   .chat-page { --chat-side-space: 16px; --chat-bottom-space: 16px; }
+  .session-export-label { display: none; }
   .message-item { max-width: 88%; }
 }
 @media (max-width: 600px), (pointer: coarse) {
   .composer-stack > .chat-to-bottom { width: 44px; height: 44px; }
+  .session-export > button { min-width: 44px; min-height: 44px; }
 }
 @media (max-height: 500px) {
   .chat-page { --chat-bottom-space: 12px; }
