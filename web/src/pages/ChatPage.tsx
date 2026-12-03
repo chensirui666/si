@@ -3,7 +3,7 @@ import { errorNotice, NoticeText, noticeSummary, type Notice } from '../i18n/mes
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { AlarmClockIcon, CalendarClockIcon, ChevronDownIcon, FolderOpenIcon, FolderPlusIcon, HouseIcon, PlugIcon, PlusIcon, XIcon } from 'lucide-react'
 import type { ModelDiscovery, ModelSelection } from '@agent-learning/model'
-import type { AbortRequest, AbortResult, ExtensionNotice, PermissionMode, ScheduleView, SessionSummary, StartSessionResult, StartSessionRequest, SubmitMessageResult, SubmitMessageRequest, WorkspaceView } from '@agent-learning/server/protocol'
+import type { AbortRequest, AbortResult, ExtensionNotice, PermissionMode, PluginView, ScheduleView, SessionSummary, StartSessionResult, StartSessionRequest, SubmitMessageResult, SubmitMessageRequest, WorkspaceView } from '@agent-learning/server/protocol'
 import { SettingsButton, SettingsDialog } from '../components/SettingsDialog'
 import { MessageInput } from '../components/MessageInput'
 import { ChatFileDrop } from '../components/ChatFileDrop'
@@ -23,7 +23,7 @@ import { BackgroundTasks } from '../components/BackgroundTasks'
 import { SessionExport } from '../components/SessionExport'
 import { NewChatParticles } from '../components/NewChatParticles'
 import { ScheduleActionDialog, ScheduleCreateDialog, ScheduledTasks, ScheduledTaskSidebar, useScheduleCatalog, type ScheduleDialogRequest } from '../components/ScheduledTasks'
-import { getModels as queryModels, getWorkspaces as queryWorkspaces, pickWorkspace as chooseWorkspace, getSessions as querySessions, startSession as postFirstMessage, saveModelSelection, getDefaultPermission as queryDefaultPermission, saveDefaultPermission, saveSessionPermission, getWebSettings, getMcpServers, getOfficialPlugins, abortMessage as postAbort, submitMessage as postMessage, subscribe as subscribeToChat, createSession, stopSession, type StopSessionResult } from '../chat/client'
+import { getModels as queryModels, getWorkspaces as queryWorkspaces, pickWorkspace as chooseWorkspace, getSessions as querySessions, startSession as postFirstMessage, saveModelSelection, getDefaultPermission as queryDefaultPermission, saveDefaultPermission, saveSessionPermission, getWebSettings, getMcpServers, getPlugins, abortMessage as postAbort, submitMessage as postMessage, subscribe as subscribeToChat, createSession, stopSession, type StopSessionResult } from '../chat/client'
 import { Button } from '../components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select'
 import { Sidebar, SidebarDismiss, SidebarProvider, SidebarTrigger, useSidebar } from '../components/ui/sidebar'
@@ -93,11 +93,12 @@ function useServerView<T>(load: () => Promise<T>, failure: Notice['key']) {
     setView(value)
     setError(null)
   }, [invalidate])
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async ({ requireCurrent }: { requireCurrent?: boolean } = {}) => {
     const request = ++version.current
     try {
       const value = await load()
       if (request === version.current) apply(value)
+      else if (requireCurrent) return
       return value
     } catch (error) {
       if (request !== version.current) return
@@ -176,12 +177,21 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
   const requestVersion = useRef(0)
   const { view: workspaces, error: workspaceError, apply: applyWorkspaces, refresh: refreshWorkspaces, invalidate: invalidateWorkspaces } = useServerView(getWorkspaces, 'chat.workspaceReadFailed')
   const { view: webSettings, error: webSettingsError, apply: applyWebSettings, refresh: refreshWebSettings, invalidate: invalidateWebSettings } = useServerView(getWebSettings, 'chat.webSettingsReadFailed')
-  const { view: mcpServers, error: mcpError, refresh: refreshMcpServers, invalidate: invalidateMcpServers } = useServerView(getMcpServers, 'mcp.readFailed')
-  const { view: officialPlugins, error: pluginError, refresh: refreshOfficialPlugins, invalidate: invalidateOfficialPlugins } = useServerView(getOfficialPlugins, 'plugins.readFailed')
+  const { view: mcpServers, error: mcpError, refresh: refreshMcpServers, invalidate: invalidateMcpServers, setView: setMcpServers } = useServerView(getMcpServers, 'mcp.readFailed')
+  const { view: plugins, error: pluginError, refresh: refreshPluginCatalog, invalidate: invalidatePluginCatalog, setView: setPlugins } =
+    useServerView(getPlugins, 'plugins.readFailed')
+  const [skillRevision, setSkillRevision] = useState(0)
+  const invalidateSkills = useCallback(() => setSkillRevision(revision => revision + 1), [])
+  const applyPlugin = useCallback((next: PluginView) => {
+    invalidatePluginCatalog()
+    setPlugins(current => current?.some(plugin => plugin.id === next.id)
+      ? current.map(plugin => plugin.id === next.id ? next : plugin)
+      : [...(current ?? []), next])
+  }, [invalidatePluginCatalog, setPlugins])
   const refreshPlugins = useCallback(() => {
     void refreshMcpServers()
-    if (activeSection.current === 'plugins') void refreshOfficialPlugins()
-  }, [refreshMcpServers, refreshOfficialPlugins])
+    if (activeSection.current === 'plugins') void refreshPluginCatalog()
+  }, [refreshMcpServers, refreshPluginCatalog])
   const { view: sessions, error: listError, refresh: refreshSessions, invalidate: invalidateSessions, setView: setSessions } = useServerView(getSessions, 'chat.sessionReadFailed')
   const refreshSessionDirectory = useCallback(() => {
     void refreshSessions()
@@ -592,6 +602,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
         void refreshWorkspaces()
         void refreshWebSettings()
         refreshPlugins()
+        invalidateSkills()
         refreshSessionDirectory()
         void refreshPermission()
       }
@@ -618,7 +629,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
       updateSubmissions(submissionsRef.current)
       setState(next)
     }, refreshModels, refreshWorkspaces, refreshWebSettings, refreshSessionDirectory, refreshPermission,
-    (notice, id) => showExtensionNotices(id, [notice]), refreshPlugins)
+    (notice, id) => showExtensionNotices(id, [notice]), () => { refreshPlugins(); invalidateSkills() })
     subscription.current = stop
     stop.setSession(selected.current)
     return () => {
@@ -627,7 +638,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
       invalidateWorkspaces()
       invalidateWebSettings()
       invalidateMcpServers()
-      invalidateOfficialPlugins()
+      invalidatePluginCatalog()
       invalidateSessions()
       invalidatePermission()
       stop()
@@ -635,7 +646,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
       for (const timer of timers.current) clearTimeout(timer)
       timers.current.clear()
     }
-  }, [subscribe, refreshModels, refreshWorkspaces, refreshWebSettings, refreshPlugins, refreshSessions, refreshSessionDirectory, invalidateModels, invalidateWorkspaces, invalidateWebSettings, invalidateMcpServers, invalidateOfficialPlugins, invalidateSessions, refreshPermission, invalidatePermission, updateSubmissions, updateAbort, writeStorage, showExtensionNotices, settleSourceDraft])
+  }, [subscribe, refreshModels, refreshWorkspaces, refreshWebSettings, refreshPlugins, invalidateSkills, refreshSessions, refreshSessionDirectory, invalidateModels, invalidateWorkspaces, invalidateWebSettings, invalidateMcpServers, invalidatePluginCatalog, invalidateSessions, refreshPermission, invalidatePermission, updateSubmissions, updateAbort, writeStorage, showExtensionNotices, settleSourceDraft])
 
   useEffect(() => {
     if (!sessions) return
@@ -1127,7 +1138,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
       : defaultPermission === 'read-only' ? { key: 'schedule.normalRequired' }
       : defaultPermission === null || planBusy ? { key: 'schedule.loading' } : undefined)
   const scheduleCreateAction = { onCreate: openScheduleCreate, createDisabled: firstPhase !== null }
-  const pluginCatalog = { plugins: officialPlugins, servers: mcpServers, selection: pluginSelection, onSelect: setPluginSelection }
+  const pluginCatalog = { plugins, selection: pluginSelection, onSelect: setPluginSelection }
 
 
   return (
@@ -1208,7 +1219,11 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
         void refreshWebSettings()
       }} />
       <PluginsPage {...pluginCatalog} hidden={section !== 'plugins'} error={pluginError ?? mcpError}
-        refreshPlugins={refreshOfficialPlugins} refreshServers={refreshMcpServers} />
+        servers={mcpServers} skillRevision={skillRevision} onPluginChange={applyPlugin} onSkillChanged={invalidateSkills}
+        refreshPlugins={refreshPluginCatalog} refreshServers={refreshMcpServers} onRemoved={id => {
+          invalidateMcpServers()
+          setMcpServers(servers => servers?.filter(server => server.id !== id) ?? null)
+        }} />
       {section === 'scheduled' && !selectedSchedule && <ScheduledTasks catalog={scheduleCatalog} {...scheduleCreateAction} />}
       {scheduleDialog && <ScheduleActionDialog request={scheduleDialog}
         workspace={workspaces?.workspaces.find(item => item.id === scheduleDialog.schedule.workspaceId)}
@@ -1383,7 +1398,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
                 disabled={state.connection !== 'ready' || (isNew ? firstPhase !== null : sessionPermissionBusy)}
                 onSelect={mode => { if (sessionId) void changeSessionPermission(sessionId, mode); else changeDraftPermission(mode) }} />}
             footerControl={modelSelect}
-            skillWorkspaceId={quote ? undefined : (isNew ? draftWorkspace?.id : workspace?.id)}
+            skillWorkspaceId={quote ? undefined : (isNew ? draftWorkspace?.id : workspace?.id)} skillRevision={skillRevision}
             goalCommandEnabled={!quote && !target && goal?.phase !== 'judging'}
             commandsEnabled={!isNew && !quote && !target} onPlan={target ? undefined : text => { void activatePlan(text) }}
             onSend={text => send(text)} onSteer={state.snapshot?.running?.kind === 'task' ? text => send(text, false, 'steer') : undefined}

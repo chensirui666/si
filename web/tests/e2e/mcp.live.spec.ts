@@ -4,7 +4,7 @@ import { promisify } from 'node:util'
 import { readGitHubMcpKey, readLiveKey } from './live-key'
 import { expect, test } from './chinese-fixture'
 import { authorize } from './test-utils'
-import { expectMcpDiscovery, mcpTestServer, mcpTools, observeMcpModelRequests, openMcpSettings, registerMcpServer, returnToChat, runMcpTask, setupMcpChat } from './mcp-test-utils'
+import { expectMcpDiscovery, mcpTestServer, mcpService, mcpTools, observeMcpModelRequests, openMcpSettings, openPluginCatalog, registerMcpServer, returnToChat, runMcpTask, setupMcpChat } from './mcp-test-utils'
 
 const modelKeyFile = process.env.DEEPSEEK_LIVE_KEY_FILE
 const gitHubKeyFile = process.env.GITHUB_MCP_LIVE_KEY_FILE
@@ -143,15 +143,15 @@ test('Feature 14 43：从官方插件目录安装 Notion 并在真实浏览器�
       const github = await registerMcpServer(settings, { name: 'github', url: gitHubEndpoint, token: await readGitHubMcpKey(gitHubKeyFile) })
       const toggle = github.getByRole('switch', { name: '启用 github', exact: true })
       await expect(toggle).toBeChecked({ timeout: 45_000 })
-      await settings.page().getByRole('button', { name: '官方插件', exact: true }).click()
     }
-    await settings.getByRole('list', { name: '推荐', exact: true }).getByRole('button', { name: 'Notion', exact: true }).click()
+    await openPluginCatalog(page)
+    await settings.getByRole('button', { name: 'Notion', exact: true }).click()
     const row = settings.getByRole('article', { name: 'Notion', exact: true })
-    const toggle = row.getByRole('switch', { name: '启用 Notion', exact: true })
     if (useDefaultBrowser) await page.evaluate(() => { window.open = () => null })
     await row.getByRole('button', { name: '安装', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '安装 Notion', exact: true })
-    const login = dialog.getByRole('button', { name: '使用 Notion 登录', exact: true })
+    const service = page.getByRole('dialog', { name: /^连接 notion$/i })
+    await expect(service).toBeVisible({ timeout: 120_000 })
+    const login = service.getByRole('button', { name: '使用 Notion 登录', exact: true })
     await expect(login).toBeEnabled({ timeout: 32_000 })
     const authorizationRequest = useDefaultBrowser ? undefined : page.context().waitForEvent('request', {
       predicate: request => {
@@ -161,7 +161,7 @@ test('Feature 14 43：从官方插件目录安装 Notion 并在真实浏览器�
       timeout: 30_000,
     })
     const [navigation] = await Promise.all([authorizationRequest, login.click()])
-    const authorizationLink = dialog.getByRole('link', { name: '打开授权页', exact: true })
+    const authorizationLink = service.getByRole('link', { name: '打开授权页', exact: true })
     if (useDefaultBrowser) await expect(authorizationLink).toBeVisible({ timeout: 30_000 })
     const href = navigation?.url() ?? await authorizationLink.getAttribute('href')
     if (!href || !URL.canParse(href)) throw new Error('Notion 授权地址无效')
@@ -182,7 +182,8 @@ test('Feature 14 43：从官方插件目录安装 Notion 并在真实浏览器�
       console.log('等待用户在默认浏览器完成 Notion 授权')
     }
     // 10 分钟等待用户授权，另留时间交换凭据和发现工具。
-    await expect(toggle).toBeChecked({ timeout: 650_000 })
+    await expect.poll(() => mcpService(page, 'notion'), { timeout: 650_000 }).toMatchObject({ status: 'connected' })
+    if (await service.isVisible()) await page.keyboard.press('Escape')
     expect(oauth.evidence.registrationRequests, 'Notion 动态登记请求次数').toBe(clientMetadata ? 0 : 1)
     expect(oauth.evidence.tokenStatuses, 'Notion 换取令牌的 HTTP 状态').toEqual([200])
     await info.attach('case-30-notion-oauth', {
@@ -193,7 +194,7 @@ test('Feature 14 43：从官方插件目录安装 Notion 并在真实浏览器�
         ...oauth.evidence,
       }),
     })
-    expect(await mcpTools(page, 'Notion')).toContain('mcp__notion__notion_fetch')
+    expect(await mcpTools(page, 'notion')).toContain('mcp__notion__notion_fetch')
     await returnToChat(page)
     const first = model.requests.length
     const toolName = 'mcp__notion__notion_fetch'

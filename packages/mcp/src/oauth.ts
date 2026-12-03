@@ -12,6 +12,23 @@ import {
 export interface McpSignInOptions extends PiSignInOptions {
   fetch?: McpFetch
   clientMetadataRedirectUrl?: string
+  githubApp?: true
+}
+
+export const GITHUB_ISSUES_MCP_URL = 'https://api.githubcopilot.com/mcp/x/issues/readonly'
+export const GITHUB_MCP_CALLBACK = 'http://127.0.0.1:3000/api/mcp/oauth/callback'
+const githubIssuer = 'https://github.com/login/oauth'
+const githubTokenEndpoint = `${githubIssuer}/access_token`
+const githubDiscovery: OAuthDiscoveryState = {
+  authorizationServerUrl: githubIssuer,
+  authorizationServerMetadata: {
+    issuer: githubIssuer,
+    authorization_endpoint: `${githubIssuer}/authorize`,
+    token_endpoint: githubTokenEndpoint,
+    response_types_supported: ['code'],
+    code_challenge_methods_supported: ['S256'],
+    token_endpoint_auth_methods_supported: ['client_secret_post'],
+  },
 }
 
 const OAUTH_TIMEOUT_MS = 15_000
@@ -36,7 +53,9 @@ function oauthFetch(options: McpSignInOptions): McpFetch {
   return (input, init) => {
     const timeout = AbortSignal.timeout(OAUTH_TIMEOUT_MS)
     const signal = init?.signal ? AbortSignal.any([timeout, init.signal]) : timeout
-    return fetch(checkEndpoint(input, options.serverUrl), { ...init, signal, redirect: 'error' })
+    const endpoint = checkEndpoint(input, options.serverUrl)
+    if (options.githubApp && endpoint.href !== githubTokenEndpoint) throw new Error('Unexpected GitHub token endpoint')
+    return fetch(endpoint, { ...init, signal, redirect: 'error' })
   }
 }
 
@@ -47,7 +66,9 @@ function throwIfCancelled(signal: AbortSignal | undefined): void {
 async function load(options: McpSignInOptions): Promise<McpOAuthState> {
   const serverUrl = new URL(options.serverUrl).href
   const state = await options.store.load()
-  return state?.serverUrl === serverUrl ? state : { serverUrl }
+  return state?.serverUrl === serverUrl && (!options.githubApp ||
+    options.settings.clientId && state.clientInformation?.client_id === options.settings.clientId && serverUrl === GITHUB_ISSUES_MCP_URL)
+    ? state : { serverUrl }
 }
 
 function checkDiscovery(discovery: OAuthDiscoveryState, serverUrl: string): void {
@@ -60,6 +81,12 @@ function checkDiscovery(discovery: OAuthDiscoveryState, serverUrl: string): void
 }
 
 async function discover(options: McpSignInOptions, stored?: OAuthDiscoveryState): Promise<OAuthDiscoveryState> {
+  if (options.githubApp) {
+    if (options.serverUrl !== GITHUB_ISSUES_MCP_URL || options.redirectUrl !== GITHUB_MCP_CALLBACK) {
+      throw new Error('Invalid GitHub App resource or callback')
+    }
+    return githubDiscovery
+  }
   const metadataUrl = options.challenge?.resourceMetadataUrl?.href
   const discovery = stored && (!metadataUrl || metadataUrl === stored.resourceMetadataUrl) ? stored : {
     ...await discoverOAuthServerInfo(options.serverUrl, {
@@ -85,6 +112,7 @@ interface Identity {
 
 function selectIdentity(options: McpSignInOptions, discovery: OAuthDiscoveryState, state: McpOAuthState): Identity | undefined {
   const { settings, redirectUrl, clientMetadataDocuments: documents } = options
+  if (options.githubApp && (!settings.clientId || !settings.clientSecret)) throw new Error('GitHub App credentials are unavailable')
   if (settings.clientId) {
     return { client: { client_id: settings.clientId, client_secret: settings.clientSecret }, redirectUrl }
   }
@@ -116,7 +144,7 @@ function tokenOptions(options: McpSignInOptions, discovery: OAuthDiscoveryState,
   return {
     metadata: discovery.authorizationServerMetadata,
     clientInformation: identity.client,
-    resource: selectResource(options.serverUrl, discovery.resourceMetadata) ?? new URL(options.serverUrl).href,
+    resource: options.githubApp ? undefined : selectResource(options.serverUrl, discovery.resourceMetadata) ?? new URL(options.serverUrl).href,
     fetch: oauthFetch(options),
   }
 }
@@ -160,8 +188,10 @@ export async function startMcpSignIn(options: McpSignInOptions): Promise<McpSign
     identity = { client: registration, registration, redirectUrl: options.redirectUrl }
   }
   const challenged = stepUp ? stepUpScope(current.tokens?.scope, options.challenge?.scope) : options.challenge?.scope
-  const scope = [...new Set([options.settings.scope, challenged].flatMap(value => value?.split(/\s+/).filter(Boolean) ?? []))].join(' ')
+  const scope = options.githubApp ? 'offline_access' : (
+    [...new Set([options.settings.scope, challenged].flatMap(value => value?.split(/\s+/).filter(Boolean) ?? []))].join(' ')
     || discovery.resourceMetadata?.scopes_supported?.join(' ')
+  )
   const oauthState = randomBytes(32).toString('hex')
   const authorization = await startAuthorization(discovery.authorizationServerUrl, {
     ...tokenOptions(options, discovery, identity), redirectUrl: identity.redirectUrl, state: oauthState, scope,
@@ -189,7 +219,7 @@ export async function completeMcpSignIn(options: McpSignInOptions & {
   if (response.state !== authorization.state || state.oauthState !== authorization.state || !state.codeVerifier || !state.discovery) {
     throw new Error('The OAuth authorization attempt is no longer valid')
   }
-  const discovery = state.discovery
+  const discovery = options.githubApp ? await discover(options) : state.discovery
   checkDiscovery(discovery, options.serverUrl)
   const metadata = discovery.authorizationServerMetadata
   if ((response.iss !== undefined || metadata?.authorization_response_iss_parameter_supported) && response.iss !== metadata?.issuer) {
@@ -231,7 +261,9 @@ async function refresh(options: McpSignInOptions, staleToken: string | undefined
         await options.store.save(withTokens(current, tokens, state.tokens.scope))
       }
     } catch (error) {
-      if (!(error instanceof OAuthError) || !['invalid_grant', 'invalid_client', 'unauthorized_client'].includes(error.code)) throw error
+      const invalidated = error instanceof OAuthError && (['invalid_grant', 'invalid_client', 'unauthorized_client'].includes(error.code)
+        || options.githubApp && ['bad_refresh_token', 'incorrect_client_credentials'].includes(error.code))
+      if (!invalidated) throw error
       const current = await load(options)
       if (current.tokens?.access_token === staleToken) {
         await options.store.save({

@@ -1,5 +1,6 @@
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readLiveKey } from './live-key'
 import { expect, test, type Page } from './chinese-fixture'
@@ -9,6 +10,7 @@ import type { observe } from './test-utils'
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
 
 const keyPath = process.env.DEEPSEEK_LIVE_KEY_FILE
+const coldBrowser = process.env.SI_FEATURE14_COLD_BROWSER === '1'
 const broken = '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>SI Save Check</title></head><body>' +
   '<button id="save">保存</button><p id="status">READY</p><script>document.querySelector("#save").onclick = () => {' +
   'document.querySelector("#status").textContent = "SAVE_FAILED"; localStorage.setItem("si-save", "clicked");' +
@@ -43,8 +45,11 @@ async function run(page: Page, events: ReturnType<typeof observe>, prompt: strin
     const outcome = change.message.message
     return [{ name: calls.get(outcome.toolCallId), id: outcome.toolCallId, text: content(outcome.content), error: outcome.isError }]
   })
-  expect(modelTurns.at(-1)?.stopReason).toBe('stop')
-  return { results, answer: content(modelTurns.at(-1)?.content ?? []) }
+  const error = changes.filter(change => change.type === 'model' && change.event.type === 'error').at(-1)
+  return {
+    results, answer: content(modelTurns.at(-1)?.content ?? []), stopReason: modelTurns.at(-1)?.stopReason,
+    modelError: error?.type === 'model' && error.event.type === 'error' ? error.event.error.errorMessage : undefined,
+  }
 }
 
 function controlledModel(url: () => string) {
@@ -84,15 +89,24 @@ for (const live of [false, true]) {
     test.setTimeout(360_000)
     if (live) await context.tracing.stop().catch(() => {})
     let site: Awaited<ReturnType<typeof testSite>> | undefined
-    const backend = await mcpTestServer(live ? {} : { modelOptions: { fetch: controlledModel(() => site!.url) } })
+    const browserCache = coldBrowser ? await mkdtemp(join(tmpdir(), 'si-chromium-cold-')) : undefined
+    const originalCache = process.env.PLAYWRIGHT_BROWSERS_PATH
+    if (browserCache) process.env.PLAYWRIGHT_BROWSERS_PATH = browserCache
+    let backend: Awaited<ReturnType<typeof mcpTestServer>> | undefined
     try {
+      backend = await mcpTestServer({
+        browserPackageFixture: !live,
+        ...(!live && { modelOptions: { fetch: controlledModel(() => site!.url) } }),
+        ...(coldBrowser && { plugins: { refreshOnStart: false, findChrome: async () => undefined } }),
+      })
       const path = join(backend.cwd, 'index.html')
       site = await testSite(path)
       const key = live ? await readLiveKey(keyPath!) : 'fixture-model-key'
       const events = await setupMcpChat(page, backend.authUrl, key)
       await installBrowserPlugin(page)
       const execution = await run(page, events, `使用已安装的浏览器操控在独立 Chromium 打开 ${site.url}，必须实际点「保存」并用浏览器快照或页面读取核对状态。先复现，再读项目 index.html，修复保存按钮点击后的错误，实际修改文件，将输出从 SAVE_FAILED 修为 SAVED_OK。修改后重新打开或刷新真实页面，再点保存，并通过浏览器读回最终状态。每次通过浏览器工具操作，浏览器工具可通过 tool_search 发现在工具列表里。只修改这个文件，并按实际结果报告。`)
-      await info.attach('browser-check-results', { body: JSON.stringify({ results: execution.results, answer: execution.answer }, null, 2), contentType: 'application/json' })
+      await info.attach('browser-check-results', { body: JSON.stringify(execution, null, 2), contentType: 'application/json' })
+      expect(execution.stopReason, execution.modelError).toBe('stop')
       expect(await readFile(path, 'utf8')).toContain('SAVED_OK')
       const browser = execution.results.filter(result => result.name?.includes('__browser_') && !result.error)
       expect(browser.some(result => result.name?.endsWith('__browser_click') || result.name?.endsWith('__browser_run_code_unsafe'))).toBe(true)
@@ -101,8 +115,15 @@ for (const live of [false, true]) {
       expect(passing.length).toBeGreaterThan(0)
       expect(execution.answer).toContain('SAVED_OK')
     } finally {
-      try { await backend.close() }
-      finally { await site?.close() }
+      try { await backend?.close() }
+      finally {
+        await site?.close()
+        if (browserCache) {
+          if (originalCache === undefined) delete process.env.PLAYWRIGHT_BROWSERS_PATH
+          else process.env.PLAYWRIGHT_BROWSERS_PATH = originalCache
+          await rm(browserCache, { recursive: true, force: true })
+        }
+      }
     }
   })
 }

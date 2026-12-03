@@ -104,7 +104,7 @@ function validRecord(record: McpCredential<{ serverUrl: string }> | null): boole
     return false;
   }
   if (record.authMode === 'token') {
-    return typeof record.accessToken === 'string' && record.accessToken.length > 0
+    return (record.accessToken === undefined || typeof record.accessToken === 'string' && record.accessToken.length > 0)
       && record.clientSecret === undefined && record.state === undefined;
   }
   return record.authMode === 'oauth' && record.accessToken === undefined

@@ -55,6 +55,7 @@ type MessageInputProps = {
   commandsEnabled?: boolean
   goalCommandEnabled?: boolean
   skillWorkspaceId?: string
+  skillRevision?: number
   draft?: { text: string }
   onDraftChange?: (text: string) => void
   editorRef?: Ref<HTMLDivElement>
@@ -119,7 +120,7 @@ export function MessageInput(props: MessageInputProps) {
   )
 }
 
-function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, action = 'send', abortDisabled = false, onAbort, onStop, contextMeter, permissionControl, footerControl, commandsEnabled = true, goalCommandEnabled = false, skillWorkspaceId, draft, onDraftChange, editorRef, quote, onRemoveQuote,
+function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, action = 'send', abortDisabled = false, onAbort, onStop, contextMeter, permissionControl, footerControl, commandsEnabled = true, goalCommandEnabled = false, skillWorkspaceId, skillRevision = 0, draft, onDraftChange, editorRef, quote, onRemoveQuote,
   attachments, onAddFiles, hasAttachments = false, attachmentsPending = false, referenceDraft,
   referenceSessions, onSelectReference, onPlan, planActive = false, onExitPlan }: MessageInputProps) {
   const { t } = useTranslation()
@@ -138,13 +139,13 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
   const [query, setQuery] = useState<string | null>(null)
   const menu = useRef<string | null>(null)
   const [highlight, setHighlight] = useState(0)
-  const [catalog, setCatalog] = useState<{ workspaceId: string; view?: WorkspaceSkills; error?: Notice } | null>(null)
-  const loadedCatalog = useRef<string | undefined>(undefined)
+  const [catalog, setCatalog] = useState<{ workspaceId: string; revision: number; view?: WorkspaceSkills; error?: Notice } | null>(null)
+  const loadedCatalog = useRef<{ workspaceId: string; revision: number }>(undefined)
   const menuOpen = query !== null
   const referenceMenu = Boolean(query?.startsWith('@'))
   const slashMenu = menuOpen && !referenceMenu
   const skillMenu = slashMenu && Boolean(skillWorkspaceId)
-  const currentCatalog = catalog?.workspaceId === skillWorkspaceId ? catalog : null
+  const currentCatalog = catalog?.workspaceId === skillWorkspaceId && catalog?.revision === skillRevision ? catalog : null
   const canRunCompact = commandsEnabled && !sendDisabled
   const canRunPlan = Boolean(onPlan) && !sendDisabled
   const canCreateGoal = goalCommandEnabled && !sendDisabled
@@ -192,19 +193,20 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
   }, [closeMenu, canRunCompact, canRunPlan, canCreateGoal, onStop, editor, skillWorkspaceId, referenceSessions])
   const needsCatalog = skillMenu || hasSkillPrefix
   useEffect(() => {
-    if (!skillWorkspaceId || !needsCatalog || (!skillMenu && loadedCatalog.current === skillWorkspaceId)) return
+    if (!skillWorkspaceId || !needsCatalog || (!skillMenu && loadedCatalog.current?.workspaceId === skillWorkspaceId
+      && loadedCatalog.current.revision === skillRevision)) return
     const controller = new AbortController()
     void getWorkspaceSkills(skillWorkspaceId, controller.signal).then(view => {
       if (controller.signal.aborted) return
-      loadedCatalog.current = skillWorkspaceId
-      setCatalog({ workspaceId: skillWorkspaceId, view })
+      loadedCatalog.current = { workspaceId: skillWorkspaceId, revision: skillRevision }
+      setCatalog({ workspaceId: skillWorkspaceId, revision: skillRevision, view })
     }, error => {
       if (controller.signal.aborted) return
       loadedCatalog.current = undefined
-      setCatalog({ workspaceId: skillWorkspaceId, error: errorNotice('chat.skillsUnavailable', error) })
+      setCatalog({ workspaceId: skillWorkspaceId, revision: skillRevision, error: errorNotice('chat.skillsUnavailable', error) })
     })
     return () => controller.abort()
-  }, [needsCatalog, skillMenu, skillWorkspaceId])
+  }, [needsCatalog, skillMenu, skillWorkspaceId, skillRevision])
   const availableSkills = currentCatalog?.view?.skills
   const styledCatalog = useRef(false)
   useEffect(() => {

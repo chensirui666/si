@@ -9,7 +9,7 @@ import { WebSocketServer, WebSocket } from 'ws'
 import {
   AgentSession, SessionSubmitError, Sessions, SessionStore, SessionReadError, SessionWriteError, ToolRuntime, createTools, createWebTools, discoverSkills, isPermissionMode, loadExtensions,
   AttachmentInputError, SessionAttachments, ATTACHMENT_TTL_MS, MAX_ATTACHMENT_UPLOAD_BYTES,
-  McpManager, McpSettingsError, MemoryStore, MemoryStoreError,
+  McpManager, McpSettingsError, MemoryStore, MemoryStoreError, PluginManager, type PluginManagerOptions,
   type AttachmentScope, type ConversationMessage, type ExtensionEntry, type PermissionMode, type QuestionWaitSettings, type SessionPersistence, type SessionSubscriptionEvent, type WebProvider,
 } from '@agent-learning/coding-agent'
 import { Credentials, loadOrCreateBrowserSecret } from '@agent-learning/credentials'
@@ -22,6 +22,7 @@ import { isSettingsObject, readSettingsFile, updateSettingsFile } from '../setti
 import { createTavilyProvider } from '../web-providers.js'
 import { BrowserAuth, trustedRequest } from './browser-auth.js'
 import { finishMcpOAuth, handleMcpSettings, isMcpOAuthCallback, isMcpSettingsPath, mcpClientMetadataDocuments } from './mcp.js'
+import { handlePluginSettings, isPluginSettingsPath } from './plugins.js'
 import { MemorySettings } from './memory.js'
 import { classifyScheduleHandoffError } from './schedule-handoff.js'
 import { formatSessionExport, isSessionExportFormat } from './session-export.js'
@@ -104,6 +105,7 @@ export type WebServerOptions = {
   globalContextDirectory?: string
   mcpConfigDirectory?: string
   mcpClientMetadataBaseUrl?: string
+  plugins?: Pick<PluginManagerOptions, 'fetch' | 'findChrome'> & { applicationRoot?: string; refreshOnStart?: boolean }
   skillHome?: string
   extensionsDirectory?: string
   directoryPicker?: DirectoryPicker
@@ -230,6 +232,7 @@ export class WebServer {
   private selection?: AbortController
   private stopWatching?: () => void
   private mcp?: McpManager
+  private plugins?: PluginManager
   private stopWatchingMcp?: () => void
 
   constructor(private readonly options: WebServerOptions = {}) {
@@ -257,7 +260,7 @@ export class WebServer {
       createSession: this.options.createSession ?? ((resolveDirectory, persistence, permissionMode, sessionId) => new AgentSession({
         resolveDirectory, persistence, permissionMode, sessionId, extensions, stream, subagents: () => this.sessions.subagents, discoverModels: () => this.modelDiscovery(),
         tools: cwd => createTools(runtime, createWebTools(this.webSettings, runtime, sessionId), cwd, sessionId), compaction: this.options.compaction,
-        mcp: this.mcp, questionWait: () => this.readQuestionWaitSettings(),
+        mcp: this.mcp, pluginSkills: () => this.plugins?.skillSnapshot(), questionWait: () => this.readQuestionWaitSettings(),
         memory: {
           store: this.memoryStore,
           settings: () => this.memorySettings.read(true),
@@ -336,6 +339,7 @@ export class WebServer {
         server.once('error', onError)
         server.listen(this.options.port ?? 3000, '127.0.0.1', () => { server.off('error', onError); done() })
       })
+      if (this.server !== server) throw new Error('服务启动已取消')
       const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
       const { mcpConfigDirectory, modelAuthPath } = this.options
       const configDirectory = mcpConfigDirectory ?? (modelAuthPath ? dirname(resolve(modelAuthPath)) : join(homedir(), '.agent-learning'))
@@ -344,12 +348,20 @@ export class WebServer {
       const stopCatalog = mcp.subscribeToolCatalog(catalog => this.store?.reconcileMcpToolLoads(catalog))
       this.stopWatchingMcp = () => { stopCatalog(); stopChanges() }
       await mcp.start()
+      if (this.server !== server) throw new Error('服务启动已取消')
+      this.plugins = new PluginManager(configDirectory, mcp, {
+        applicationRoot: this.options.plugins?.applicationRoot ?? siRoot,
+        fetch: this.options.plugins?.fetch, findChrome: this.options.plugins?.findChrome,
+        home: this.options.skillHome, onChange: () => this.notify('mcp_settings_changed'),
+      })
+      await this.plugins.recoverPackages()
+      if (this.server !== server) throw new Error('服务启动已取消')
+      if (this.options.plugins?.refreshOnStart !== false) this.plugins.start()
       const registeredMcp = mcp.registeredToolReferences()
       if (registeredMcp) {
         try { this.store?.pruneMcpToolLoads(registeredMcp) }
         catch { console.error('无法清理已移除的 MCP 工具引用。') }
       }
-      if (this.server !== server) throw new Error('服务启动已取消')
       this.listenOrigin = url
       this.origins = new Set([url])
       if (this.options.devOrigin) this.origins.add(this.options.devOrigin)
@@ -445,7 +457,7 @@ export class WebServer {
     if (req.method === 'GET' && isMcpOAuthCallback(target.split('?', 1)[0])) {
       if (!this.listenOrigin || this.listenOrigin !== `http://${req.headers.host}`) { this.respond(res, 403, '访问地址不可信'); return }
       const ok = !!this.mcp && !this.closing && await finishMcpOAuth(this.mcp, new URL(target, this.listenOrigin))
-      this.respond(res, ok ? 200 : 400, ok ? 'MCP 授权成功。请返回插件页查看连接状态。' : 'MCP 授权未完成。请返回插件页重试。')
+      this.respond(res, ok ? 200 : 400, ok ? 'MCP 授权成功。请返回插件页查看连接状态。' : 'MCP 授权未完成。请返回插件页重新登录。')
       return
     }
     if (!trustedRequest(req.headers, this.origins)) { this.respond(res, 403, '访问地址或来源不可信'); return }
@@ -460,6 +472,20 @@ export class WebServer {
     }
     if (this.admit(req) !== 200) { this.respond(res, 401, '需要网页授权，请重新打开终端中的启动链接。'); return }
     if (this.closing) { this.json(res, 503, { error: '服务正在关闭' }); return }
+    if (this.plugins && isPluginSettingsPath(url.pathname)) {
+      try {
+        const result = await handlePluginSettings(this.plugins, url.pathname, req.method, () => readJson(req))
+        if (result.contentType) this.respond(res, result.status, result.body, {
+          'content-type': result.contentType,
+          'content-security-policy': "default-src 'none'; sandbox",
+        })
+        else this.json(res, result.status, result.body)
+      } catch (error) {
+        if (error instanceof McpSettingsError) this.json(res, error.statusCode, { error: error.message })
+        else this.sessionError(res, error, '无法读取或更新插件设置，请检查本机配置后重试。')
+      }
+      return
+    }
     if (this.mcp && this.listenOrigin && isMcpSettingsPath(url.pathname)) {
       try {
         const result = await handleMcpSettings(this.mcp, this.listenOrigin, url.pathname, req.method, () => readJson(req))
@@ -532,8 +558,13 @@ export class WebServer {
         const id = decodeURIComponent(skillWorkspace)
         if (!validId(id)) throw new InputError(400, '工作区编号无效')
         const cwd = await this.workspaces.resolveDirectory(id)
-        const { complete, skills } = await discoverSkills(cwd, { applicationRoot: siRoot, home: this.options.skillHome })
-        this.json(res, 200, { complete, skills: skills.map(({ path: _path, ...skill }) => skill) } satisfies WorkspaceSkills)
+        const snapshot = await this.plugins?.skillSnapshot()
+        try {
+          const { complete, skills } = await discoverSkills(cwd, { ...snapshot, applicationRoot: siRoot, home: this.options.skillHome })
+          this.json(res, 200, {
+            complete, skills: skills.map(({ path: _path, packageRoot: _root, ...skill }) => skill),
+          } satisfies WorkspaceSkills)
+        } finally { snapshot?.release() }
       } catch (error) { this.sessionError(res, error, '无法查询 Skill 目录，请重试。') }
       return
     }
@@ -1199,8 +1230,10 @@ export class WebServer {
       this.ws = undefined
       const mcp = this.mcp
       this.mcp = undefined
+      const plugins = this.plugins
+      this.plugins = undefined
       try {
-        const results = await Promise.allSettled([this.sessions?.close(), mcp?.close()])
+        const results = await Promise.allSettled([this.sessions?.close(), plugins?.close(), mcp?.close()])
         const failure = results.find(result => result.status === 'rejected')
         if (failure) throw failure.reason
       }

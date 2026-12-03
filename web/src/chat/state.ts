@@ -116,7 +116,7 @@ function modelMessage(value: unknown): value is ModelMessage {
 }
 
 export const isSkillSource = (value: unknown): value is SkillSource =>
-  value === 'project-si' || value === 'project-agents' || value === 'user-si' || value === 'user-agents' || value === 'bundled'
+  value === 'project-si' || value === 'project-agents' || value === 'user-si' || value === 'user-agents' || value === 'bundled' || value === 'plugin'
 
 function skillInvocation(value: unknown, message: ModelMessage): boolean {
   return value === undefined || (message.role === 'user' && record(value) && typeof value.name === 'string'

@@ -89,13 +89,6 @@ test('连接切换、快照恢复和输入区增高时保留草稿、焦点与�
   await expect(editor).toHaveText('')
   await expect.poll(async () => (await editor.boundingBox())!.height).toBeCloseTo(before!.height, 0)
   expect(await scroll.evaluate(el => el.scrollTop)).toBeCloseTo(readingPosition, 0)
-  await list.focus()
-  const keyboardBefore = await scroll.evaluate(el => el.scrollTop)
-  await list.press('PageDown')
-  await expect.poll(() => scroll.evaluate(el => el.scrollTop)).toBeGreaterThan(keyboardBefore)
-  await scroll.evaluate(el => { el.scrollTop = el.scrollHeight })
-  await expect(items.last()).toBeInViewport()
-  const bottom = await scroll.evaluate(el => el.scrollTop)
   await page.evaluate(history => {
     window.dispatchEvent(new CustomEvent('chat-test-state', { detail: {
       connection: 'ready', slow: false, error: null,
@@ -103,8 +96,14 @@ test('连接切换、快照恢复和输入区增高时保留草稿、焦点与�
     } }))
   }, history)
   await expect(items).toHaveCount(27)
-  expect(await scroll.evaluate(el => el.scrollTop)).toBeCloseTo(bottom, 0)
-  expect(await scroll.evaluate(el => el.scrollTop + el.clientHeight < el.scrollHeight)).toBe(true)
+  expect(await scroll.evaluate(el => el.scrollTop)).toBeCloseTo(readingPosition, 0)
+  expect((await oldItem.boundingBox())!.y).toBeCloseTo(oldTop, 0)
+  await expect(items.last()).not.toBeInViewport()
+
+  await list.focus()
+  const keyboardBefore = await scroll.evaluate(el => el.scrollTop)
+  await list.press('PageDown')
+  await expect.poll(() => scroll.evaluate(el => el.scrollTop)).toBeGreaterThan(keyboardBefore)
   expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true)
 })
 

@@ -7,7 +7,7 @@ export {
   McpAbortError, McpAuthRequiredError, McpConnectionClosedError, McpHttpError, McpSessionExpiredError, McpTimeoutError,
   type CallToolResult, type ContentBlock, type McpFetch, type Tool,
 } from '@earendil-works/pi-mcp'
-export { completeMcpSignIn, startMcpSignIn, type McpSignInOptions } from './oauth.js'
+export { completeMcpSignIn, GITHUB_ISSUES_MCP_URL, GITHUB_MCP_CALLBACK, startMcpSignIn, type McpSignInOptions } from './oauth.js'
 export {
   McpOAuthAuthorizationRequiredError, McpRefreshLockBusyError, McpSignInCancelledError,
   type McpAuthorizationResponse, type McpClientMetadataDocuments, type McpOAuthServerStore, type McpOAuthSettings,

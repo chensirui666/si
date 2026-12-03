@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import { discoverSkills, loadSkill } from '../src/skills.js'
+import { discoverPersonalSkills, discoverSkills, loadSkill } from '../src/skills.js'
 
 let root: string, cwd: string, home: string
 beforeEach(async () => {
@@ -80,4 +80,32 @@ test('classifies personal roots as personal even when the workspace is the home 
   await put('home/.agents/skills/triage/SKILL.md', 'triage')
   const { skills } = await discoverSkills(home, { home })
   expect(skills.map(({ source }) => source)).toEqual(['user-si', 'user-agents'])
+})
+
+test('lists personal files before name deduplication and skips only the disabled file in chat', async () => {
+  const first = await put('home/.si/skills/review/SKILL.md', 'review', 'first copy')
+  const second = await put('home/.agents/skills/review/SKILL.md', 'review', 'second copy')
+  await symlink(dirname(first), join(home, '.agents/skills/alias'))
+  const { skills: entries } = await discoverPersonalSkills(home)
+  expect(entries.map(skill => skill.path)).toEqual([first, second])
+  expect(entries[0]!.id).not.toBe(entries[1]!.id)
+  await mkdir(join(cwd, '.si/skills'), { recursive: true })
+  await symlink(dirname(first), join(cwd, '.si/skills/review'))
+  const { skills } = await discoverSkills(cwd, { home, disabledPersonalSkills: [entries[0]!.id] })
+  expect(skills).toEqual([expect.objectContaining({ path: second })])
+  expect(await loadSkill(skills[0]!)).toMatchObject({ status: 'loaded', body: 'second copy' })
+})
+
+test('adds explicit plugin files after existing sources and keeps their package boundary', async () => {
+  const first = await put('home/.si/skills/review/SKILL.md', 'review')
+  const second = await put('app/review/SKILL.md', 'review')
+  const extra = await put('app/triage/SKILL.md', 'triage')
+  const packageRoot = join(root, 'app')
+  const pluginSkills = [second, extra, first].map(path => ({ path, root: packageRoot }))
+  const catalog = await discoverSkills(cwd, { home, pluginSkills })
+  expect(catalog.skills.map(skill => [skill.name, skill.source])).toEqual([['review', 'user-si'], ['triage', 'plugin']])
+  expect(catalog.diagnostics).toContainEqual(expect.objectContaining({ path: first }))
+  await rm(extra)
+  await symlink(first, extra)
+  expect(await loadSkill(catalog.skills[1]!)).toMatchObject({ status: 'failed' })
 })

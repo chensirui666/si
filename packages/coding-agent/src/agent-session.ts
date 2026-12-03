@@ -12,6 +12,7 @@ import { buildModelHistory, createSummaryContext, prepareCompaction } from './co
 import { loadProjectContextFiles, ProjectContextOverflow, type ProjectContextFile } from './project-context.js'
 import { SessionWriteError, runSelection, submissionReceipt, type SessionPersistence, type StoredRun } from './session-store.js'
 import { discoverSkills, loadSkill, skillCommand, type SkillSummary } from './skills.js'
+import type { PluginManager } from './plugins/manager.js'
 import { withModelRetry } from './model-retry.js'
 import { extractPlan, planCommandArgument, planGitArgs, planInstruction, planReadTools } from './plan-mode.js'
 import { buildSystemPrompt, escapePromptAttribute } from './system-prompt.js'
@@ -28,7 +29,7 @@ import { ATTACHMENT_TTL_MS, type AttachmentScope, type SessionAttachments } from
 import { ReferenceInputError, prepareSessionReferences, removeReferenceSnapshots } from './session-references.js'
 import { generateSessionTitle, temporarySessionTitle } from './session-title.js'
 import type { McpToolIdentity } from './mcp/manager.js'
-import { createMcpToolSearch, isMcpToolSearchDetails, MCP_TOOL_SEARCH_NAME } from './mcp/tool-search.js'
+import { createMcpToolSearch, discoverMcpCandidates, isMcpToolSearchDetails, MCP_TOOL_SEARCH_NAME } from './mcp/tool-search.js'
 import { createMcpTools, mcpToolIdentity, mcpToolKey, type McpToolSource } from './mcp/tools.js'
 import { createCronjobTool, CRONJOB_TOOL_NAME, type ManageSchedule } from './cronjob-tool.js'
 import type { AgentInputSource, InteractionState, PendingSubmission, QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult, SubmissionPending, UserQuestion, UserQuestionBatch } from './collaboration.js'
@@ -151,6 +152,7 @@ export class AgentSession {
     mcp?: McpToolSource
     documentationRoot?: string
     skillHome?: string
+    pluginSkills?(): ReturnType<PluginManager['skillSnapshot']> | undefined
     globalContextDirectory?: string
     resolveDirectory: () => Promise<string>
     discoverModels?: typeof import('@agent-learning/model').discoverModels
@@ -344,13 +346,16 @@ export class AgentSession {
     }
     const remote = createMcpTools(local, bindings, mcp, checkPermission).filter(tool => !scheduled || tool.name !== CRONJOB_TOOL_NAME)
     const declared = new Set([...local, ...remote].map(tool => tool.name))
-    const search = createMcpToolSearch(async signal => {
-      await mcp.waitForToolDiscovery(signal)
-      checkPermission(MCP_TOOL_SEARCH_NAME, {})
-      const namespaces = new Map(mcp.listDiscoveryServers().map(server => [server.id, server]))
-      return mcp.listToolsForAgent(this).filter(binding => !declared.has(binding.name))
-        .map(binding => ({ binding, namespace: namespaces.get(binding.serverId) }))
-    })
+    const search = createMcpToolSearch((signal, query) => discoverMcpCandidates(query, false, signal, {
+      servers: mcp.listDiscoveryServers(),
+      candidates: () => {
+        checkPermission(MCP_TOOL_SEARCH_NAME, {})
+        const namespaces = new Map(mcp.listDiscoveryServers().map(server => [server.id, server]))
+        return mcp.listToolsForAgent(this).filter(binding => !declared.has(binding.name))
+          .map(binding => ({ binding, namespace: namespaces.get(binding.serverId) }))
+      },
+      wait: (signal, targets) => mcp.waitForToolDiscovery(signal, targets),
+    }))
     return { local: [...local, search], remote, servers }
   }
 
@@ -947,7 +952,8 @@ export class AgentSession {
       this.initializing?.abort()
     }
     admissionSignal?.addEventListener('abort', stopPreparing, { once: true })
-    const promise = this.accept(input, selection, model, controller, { approvedPlanId, planArgument, scheduled, manualCompaction, queued, delegated, objective, goalWork })
+    const skillLease: { release?: () => void } = {}
+    const promise = this.accept(input, selection, model, controller, skillLease, { approvedPlanId, planArgument, scheduled, manualCompaction, queued, delegated, objective, goalWork })
     this.submitting = { input, scheduled, settled: promise }
     try {
       return await promise
@@ -955,11 +961,12 @@ export class AgentSession {
       admissionSignal?.removeEventListener('abort', stopPreparing)
       this.submitting = undefined
       this.preparing = undefined
+      skillLease.release?.()
       if (!this.state.running) void this.drainQueue()
     }
   }
 
-  private async accept(input: SubmissionInput, selection: ModelSelection, model: ModelInfo, controller: AbortController,
+  private async accept(input: SubmissionInput, selection: ModelSelection, model: ModelInfo, controller: AbortController, skillLease: { release?: () => void },
     { approvedPlanId, planArgument, scheduled, manualCompaction: manual, queued, delegated, objective, goalWork }:
       { approvedPlanId?: string; planArgument?: string; scheduled: boolean; manualCompaction: boolean; queued?: PendingSubmission; delegated?: DelegatedInput; objective?: string; goalWork?: GoalWork },
   ): Promise<SubmissionResult> {
@@ -992,7 +999,11 @@ export class AgentSession {
       text = result.text
       for (const notice of notices) this.publishNotice(notice)
     }
-    const skills = manual ? [] : (await discoverSkills(cwd, { home: this.options.skillHome, applicationRoot: this.options.documentationRoot })).skills
+    const snapshot = !manual ? await this.options.pluginSkills?.() : undefined
+    skillLease.release = snapshot?.release
+    const skills = manual ? [] : (await discoverSkills(cwd, {
+      ...snapshot, home: this.options.skillHome, applicationRoot: this.options.documentationRoot,
+    })).skills
     const namedSkill = agentSource ? undefined : skillCommand.exec(text)?.[1]
     const selectedSkill = namedSkill ? skills.find(skill => skill.name === namedSkill) : undefined
     const skillInvocation = selectedSkill ? await loadSkill(selectedSkill) : undefined
@@ -1141,7 +1152,11 @@ export class AgentSession {
     if (approvedPlanId) this.approvedPlans.set(approvedPlanId, { ...receipt })
     if (planChange !== undefined) this.publish({ type: 'plan', plan: planChange })
     if (workingGoal) this.publishGoal()
-    this.task = Promise.resolve().then(() => this.runTask(model, selection.reasoningEffort, running, cwd, tools, skills, controller.signal, user, systemPrompt, scheduled, delegated, workingGoal))
+    const releaseSkills = skillLease.release
+    skillLease.release = undefined
+    this.task = Promise.resolve()
+      .then(() => this.runTask(model, selection.reasoningEffort, running, cwd, tools, skills, controller.signal, user, systemPrompt, scheduled, delegated, workingGoal))
+      .finally(releaseSkills)
     if (run && title) this.startTitle(model, submittedText, title)
     return receipt
   }
@@ -1854,6 +1869,23 @@ export class AgentSession {
         if (denial) throw Object.assign(new Error(denial.message), { code: denial.code })
       })]
     }
+    const discoverNestedTools: AgentRunInput['discoverNestedTools'] = mcp && discover && (async (query, exact, discoverySignal) => {
+      const policy = this.effectiveToolPolicy(Boolean(this.state.plan))
+      if (policy.readOnly || policy.planning || policy.unconfirmed) return []
+      const child = this.options.persistence?.summary.subagent
+      const servers = mcp.listDiscoveryServers().filter(server => !child ||
+        child.mcpToolKeys?.some(key => key.startsWith(`[${JSON.stringify(server.id)},`)))
+      let tools: CodingTool[] = []
+      await discoverMcpCandidates(query, exact, discoverySignal, {
+        servers,
+        candidates: () => {
+          tools = resolveNestedTools()
+          return discover(tools)
+        },
+        wait: (signal, targets) => mcp.waitForToolDiscovery(signal, targets ?? (child ? servers.map(server => server.id) : undefined)),
+      })
+      return tools
+    })
     const saveNestedToolCheckpoint: NonNullable<AgentRunInput['saveNestedToolCheckpoint']> = checkpoint => {
       const record: NestedToolCallRecord = {
         ...summarizeNestedTool(checkpoint), runId, parent: { assistantMessageId: messageId, contentIndex: checkpoint.contentIndex },
@@ -2020,7 +2052,7 @@ export class AgentSession {
       const hooks = runtime && toolHooks(runtime, ctx, runId, tool => Boolean((tool as CodingTool | undefined)?.preserveFailure))
       const options: Omit<AgentRunInput, 'context'> = {
         model, reasoningEffort, tools, signal, prepareContext, finalizeContext, afterStep: scheduled || !this.options.persistence ? undefined : afterStep, beforeToolCall,
-        resolveNestedTools, saveNestedToolCheckpoint,
+        resolveNestedTools, discoverNestedTools, saveNestedToolCheckpoint,
         prepareToolCall: hooks?.prepareToolCall ?? (async (call, tool, nested) => ({
           arguments: call.arguments,
           ...(nested && !(tool.validateArguments?.(call.arguments) ?? Check(tool.parameters, call.arguments))

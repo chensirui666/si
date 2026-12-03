@@ -41,6 +41,31 @@ export type McpToolSearchDetails = {
   bindings: McpToolBinding[]
 }
 
+export async function discoverMcpCandidates(query: string, exact: boolean, signal: AbortSignal, input: {
+  servers: readonly { id: string; name: string }[]
+  candidates(): McpToolSearchCandidate[]
+  wait(signal: AbortSignal, targets?: readonly string[]): Promise<void>
+}): Promise<McpToolSearchCandidate[]> {
+  const current = input.candidates()
+  if (!query.trim() || exact && current.some(candidate => candidate.binding.name === query)) return current
+  const queryTerms = tokenize(query)
+  const words = ` ${queryTerms.join(' ')} `
+  const normalized = normalizeName(query)
+  const targets = input.servers.filter(server => {
+    const namespace = `mcp__${server.name.toLowerCase().replace(/[^a-z0-9_]/g, '_')}__`
+    // Tool declarations use a hash suffix when the name exceeds the provider's 64-character limit.
+    if (normalized.startsWith(namespace.slice(0, 55))) return true
+    if (exact) return false
+    const key = tokenize(server.name).join(' ')
+    return normalized === normalizeName(server.id) || (key && words.includes(` ${key} `))
+  }).map(server => server.id)
+  if (targets.length) await input.wait(signal, targets)
+  else if (exact || rankCandidates(query, current, 1)[0]?.covered === new Set(queryTerms).size) return current
+  else await input.wait(signal)
+  signal.throwIfAborted()
+  return input.candidates()
+}
+
 const wordSegmenter = new Intl.Segmenter(undefined, { granularity: 'word' })
 const stopWords = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'in', 'is',
   'it', 'of', 'on', 'or', 'that', 'the', 'this', 'to', 'with'])
@@ -169,11 +194,11 @@ export function rankCandidates(query: string, candidates: readonly McpToolSearch
   }
   // Match Pi's priority: exact name, term coverage, then BM25 relevance.
   return matches.sort((a, b) => Number(b.exact) - Number(a.exact) || b.covered - a.covered || b.score - a.score)
-    .slice(0, limit).map(match => match.document)
+    .slice(0, limit).map(({ document, covered }) => ({ ...document, covered }))
 }
 
 export function createMcpToolSearch(
-  resolveCandidates: (signal: AbortSignal) => Promise<readonly McpToolSearchCandidate[]>,
+  resolveCandidates: (signal: AbortSignal, query: string) => Promise<readonly McpToolSearchCandidate[]>,
 ): CodingTool {
   return {
     name: MCP_TOOL_SEARCH_NAME,
@@ -191,7 +216,7 @@ export function createMcpToolSearch(
         throw new Error('limit must be a positive integer')
       }
       signal.throwIfAborted()
-      const candidates = await resolveCandidates(signal)
+      const candidates = await resolveCandidates(signal, query)
       signal.throwIfAborted()
       const matches = rankCandidates(query, candidates, max)
       if (!matches.length) return 'No matching tools found.'

@@ -1,11 +1,33 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test, type Page } from './chinese-fixture'
-import { mcpTestServer, mcpTools, observeMcpModelRequests, openMcpSettings, returnToChat, runMcpTask, setupMcpChat, type McpModelRequest } from './mcp-test-utils'
+import { mcpTestServer, mcpTools, observeMcpModelRequests, openMcpSettings, openPluginCatalog, returnToChat, runMcpTask, setupMcpChat, type McpModelRequest } from './mcp-test-utils'
+import { siPluginSourceFixture } from './si-plugin-source'
 import { authorize } from './test-utils'
 
-test('Feature 14 插件目录显示全部应用和本地图标，浏览详情不会安装', async ({ page }) => {
-  const backend = await mcpTestServer()
+test('Feature 14 插件目录显示全部应用和包内图标，浏览详情不会安装', async ({ page }) => {
+  const siSource = await siPluginSourceFixture(['browser', 'gitlab', 'atlassian'])
+  let finishIcons!: () => void
+  const holdIcons = new Promise<void>(resolve => { finishIcons = resolve })
+  const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWP4z8AAAAMBAQCc479ZAAAAAElFTkSuQmCC', 'base64'))
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="9"/></svg>'
+  let pendingIcons = 0
+  let peakIcons = 0
+  const backend = await mcpTestServer({ plugins: { fetch: async input => {
+    const url = new URL(input instanceof Request ? input.url : input)
+    const ownPackage = url.origin === 'https://raw.githubusercontent.com' && url.pathname.startsWith('/chensirui666/SI-plugin/')
+    const ownResponse = ownPackage ? siSource.respond(url) ?? new Response(null, { status: 404 }) : undefined
+    if (url.origin !== 'https://raw.githubusercontent.com' || !/\.(png|svg)$/.test(url.pathname)) {
+      return ownResponse ?? new Response(null, { status: 404 })
+    }
+    pendingIcons++
+    peakIcons = Math.max(peakIcons, pendingIcons)
+    try {
+      // Hold the upstream response while Chromium keeps its real same-origin connection open.
+      await holdIcons
+      return ownResponse ?? new Response(url.pathname.endsWith('.png') ? png : svg)
+    } finally { pendingIcons-- }
+  } } })
   try {
     await authorize(page, backend.authUrl)
     const writes: string[] = []
@@ -13,12 +35,17 @@ test('Feature 14 插件目录显示全部应用和本地图标，浏览详情不
       const path = new URL(request.url()).pathname
       if (path.startsWith('/api/plugins/') && request.method() !== 'GET') writes.push(path)
     })
-    const plugins = await openMcpSettings(page)
+    const plugins = await openPluginCatalog(page)
+    await expect.poll(() => pendingIcons).toBe(3)
+    expect(await page.evaluate(async () =>
+      (await fetch('/api/skills/personal', { signal: AbortSignal.timeout(2_000) })).status)).toBe(200)
+    expect(pendingIcons).toBe(3)
+    expect(peakIcons).toBe(3)
+    finishIcons()
     const groups = [
-      ['推荐', ['浏览器操控', 'Notion', 'Vercel']],
-      ['网页验证与排错', ['浏览器操控', 'Sentry']],
-      ['开发与部署', ['GitLab.com', 'Vercel', 'Cloudflare']],
+      ['开发与部署', ['Superpowers', 'Vercel', 'Cloudflare', 'GitHub', 'GitLab.com']],
       ['项目协作', ['Notion', 'Linear', 'ClickUp', 'Atlassian']],
+      ['网页验证与排错', ['Sentry', '浏览器操控']],
       ['数据与支付', ['Supabase', 'Stripe']],
     ] as const
     const groupLabels = groups.map(([label]) => label)
@@ -40,47 +67,32 @@ test('Feature 14 插件目录显示全部应用和本地图标，浏览详情不
         expect(line).toEqual({ oneLine: true, whiteSpace: 'nowrap', overflow: 'ellipsis' })
       }
     }
-    await expect(plugins.getByRole('heading', { level: 2 })).toHaveText(groupLabels)
+    await expect.poll(async () => (await plugins.getByRole('heading', { level: 2 }).allTextContents()).sort()).toEqual([...groupLabels].sort())
     await expect(lists).toHaveCount(groups.length)
     await expect(plugins.getByText('可安装', { exact: true })).toHaveCount(0)
-    const coloredIcons = new Set(['浏览器操控', 'Sentry', 'Supabase', 'ClickUp', 'GitLab.com', 'Atlassian', 'Cloudflare', 'Stripe'])
     for (const [label, names] of groups) {
       const group = plugins.getByRole('list', { name: label, exact: true })
       const entries = group.getByRole('button')
       await expect(entries).toHaveCount(names.length)
-      for (const [index, name] of names.entries()) {
-        const entry = entries.nth(index)
+      for (const name of names) {
+        const entry = entries.filter({ hasText: name })
         await expect(entry).toHaveAccessibleName(name)
         await expect(entry.locator('svg.lucide-plus')).toBeVisible()
         const logo = entry.locator('img')
+        await expect(logo).toHaveAttribute('src', /^\/api\/plugins\/[^/]+\/assets\/logo\?v=/)
         await expect.poll(() => logo.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
-        if (coloredIcons.has(name)) {
-          const hasBrandColor = await logo.evaluate(image => {
-            const canvas = document.createElement('canvas')
-            canvas.width = canvas.height = 32
-            const context = canvas.getContext('2d')!
-            context.drawImage(image as HTMLImageElement, 0, 0, 32, 32)
-            const { data } = context.getImageData(0, 0, 32, 32)
-            for (let i = 0; i < data.length; i += 4) {
-              const [red, green, blue, alpha] = data.subarray(i, i + 4)
-              if (alpha > 220 && Math.max(red, green, blue) - Math.min(red, green, blue) >= 28) return true
-            }
-            return false
-          })
-          expect(hasBrandColor, `${name} 图标应保留品牌色`).toBe(true)
-        }
       }
     }
     const heights = await rows.evaluateAll(entries => entries.map(entry => entry.getBoundingClientRect().height))
-    expect(heights).toEqual(Array(rowCount).fill(60))
+    expect(heights).toEqual(Array(rowCount).fill(56))
     await expectSingleLineDescriptions()
 
-    const recommended = plugins.getByRole('list', { name: '推荐', exact: true })
-    const notion = recommended.getByRole('button', { name: 'Notion', exact: true })
-    await expect(recommended.getByRole('button', { name: '浏览器操控', exact: true }))
+    const collaboration = plugins.getByRole('list', { name: '项目协作', exact: true })
+    const notion = collaboration.getByRole('button', { name: 'Notion', exact: true })
+    await expect(plugins.getByRole('button', { name: '浏览器操控', exact: true }))
       .toHaveAccessibleDescription('在 Chromium 中验证网页')
     await expect(notion).toHaveAccessibleDescription('搜索并读取页面')
-    const notionRow = recommended.locator('.plugin-row').filter({
+    const notionRow = collaboration.locator('.plugin-row').filter({
       has: page.getByRole('button', { name: 'Notion', exact: true }),
     })
     await expect(notionRow).toHaveCSS('border-top-width', '0px')
@@ -88,14 +100,13 @@ test('Feature 14 插件目录显示全部应用和本地图标，浏览详情不
     await notion.hover()
     await expect(notionRow).toHaveCSS('background-color', 'rgb(240, 240, 238)')
     const addIcon = await notion.locator('svg.lucide-plus').boundingBox()
-    if (!addIcon) throw new Error('推荐列表的 Notion 条目未显示加号')
+    if (!addIcon) throw new Error('目录的 Notion 条目未显示加号')
     await page.mouse.click(addIcon.x + addIcon.width / 2, addIcon.y + addIcon.height / 2)
     const detail = plugins.getByRole('article', { name: 'Notion', exact: true })
     await expect(detail.getByText('搜索和读取获准的 Notion 工作区内容。', { exact: true })).toBeVisible()
-    await expect(detail.getByRole('heading', { name: '使用示例', exact: true })).toBeVisible()
-    await expect(detail.getByRole('heading', { name: '能力预览', exact: true })).toBeVisible()
+    await expect(detail.getByRole('heading', { level: 2 })).toHaveText(['版本信息'])
     await expect(detail.getByRole('button', { name: '安装', exact: true })).toBeEnabled()
-    await expect(detail.locator('img')).toHaveAttribute('src', '/plugins/notion.svg')
+    await expect(detail.locator('img')).toHaveAttribute('src', /^\/api\/plugins\/notion\/assets\/logo\?v=/)
     await page.setViewportSize({ width: 390, height: 844 })
     await expect(detail.getByRole('heading', { name: 'Notion', exact: true })).toBeVisible()
     expect(await plugins.evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(390)
@@ -106,7 +117,7 @@ test('Feature 14 插件目录显示全部应用和本地图标，浏览详情不
     await expect(section).toHaveText('插件')
     await sidebar.getByRole('button', { name: '官方插件', exact: true }).click()
     await expect(sidebar).toHaveCount(0)
-    await expect(plugins.getByRole('heading', { level: 2 })).toHaveText(groupLabels)
+    await expect.poll(async () => (await plugins.getByRole('heading', { level: 2 }).allTextContents()).sort()).toEqual([...groupLabels].sort())
     expect(await plugins.evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(390)
     await expectSingleLineDescriptions()
 
@@ -116,11 +127,11 @@ test('Feature 14 插件目录显示全部应用和本地图标，浏览详情不
     await expect(plugins).toBeHidden()
     await expandSidebar.click()
     await expect(section).toHaveText('首页')
-    await openMcpSettings(page)
+    await openPluginCatalog(page)
     await expect(sidebar).toHaveCount(0)
-    await expect(plugins.getByRole('heading', { level: 2 })).toHaveText(groupLabels)
+    await expect.poll(async () => (await plugins.getByRole('heading', { level: 2 }).allTextContents()).sort()).toEqual([...groupLabels].sort())
     expect(writes).toEqual([])
-  } finally { await backend.close() }
+  } finally { finishIcons(); await backend.close() }
 })
 
 async function addStdio(page: Page, name: string, program: string, args: string[]) {
@@ -165,10 +176,10 @@ test('Feature 14 从网页注册真实 stdio 服务，自动读取工具并可�
     `)
     await authorize(page, backend.authUrl)
     const detail = await addStdio(page, 'local_echo', process.execPath, [fixture, processLog])
-    const installed = page.getByRole('navigation', { name: '已安装' }).getByRole('button', { name: 'local_echo', exact: true })
+    const installed = page.getByRole('list', { name: '自定义 MCP', exact: true }).getByRole('button', { name: 'local_echo', exact: true })
     const toggle = detail.getByRole('switch', { name: '启用 local_echo', exact: true })
     await expect(toggle).toBeChecked()
-    await expect(installed).toBeVisible()
+    await expect(installed).toHaveCount(0)
     await detail.getByRole('button', { name: '工具（1）', exact: true }).click()
     await expect(detail.getByText('mcp__local_echo__echo', { exact: true })).toBeVisible()
     await expect(detail.getByText('Echo a supplied message.', { exact: true })).toBeVisible()
@@ -181,7 +192,7 @@ test('Feature 14 从网页注册真实 stdio 服务，自动读取工具并可�
 
     await toggle.click()
     await expect(toggle).not.toBeChecked()
-    await expect(installed).toBeVisible()
+    await expect(installed).toHaveCount(0)
     expect(await mcpTools(page, 'local_echo')).toEqual([])
     await detail.getByRole('button', { name: '更多操作', exact: true }).click()
     await page.getByRole('menuitem', { name: '删除', exact: true }).click()
@@ -189,6 +200,7 @@ test('Feature 14 从网页注册真实 stdio 服务，自动读取工具并可�
     await deletion.getByRole('button', { name: '删除', exact: true }).click()
     await expect(deletion).toHaveCount(0)
     await expect(installed).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '添加自定义 MCP 服务器', exact: true })).toBeVisible()
     expect(await mcpTools(page, 'local_echo')).toBeUndefined()
   } finally { await backend.close() }
 })

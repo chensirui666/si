@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "gitlab",
+  "version": "1.0.0",
+  "extensions": {
+    "com.chensirui.si": {
+      "logo": "./assets/icon.svg",
+      "logoSource": "https://about.gitlab.com/images/press/gitlab-logo-500-rgb.svg"
+    }
+  }
+}

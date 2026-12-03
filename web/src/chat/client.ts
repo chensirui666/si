@@ -1,6 +1,6 @@
 import type { ModelDiscovery } from '@agent-learning/model'
 import { isPermissionMode } from '@agent-learning/server/protocol'
-import type { BashJobsView, StopBashJobResult, WorkspaceSkills, PermissionMode, PermissionSettings, SessionPermission, SaveModelSelectionRequest, AbortRequest, AbortResult, ClientFrame, InterfaceLanguage, McpOAuthStartView, McpServerView, OfficialPluginView, SaveMcpServerRequest, SessionList, SessionSummary, StartSessionResult, StartSessionRequest, SubmitMessageAccepted, SubmitMessageRequest, SubmitMessageResult, WebSettingsView, WorkspacePick, WorkspaceView } from '@agent-learning/server/protocol'
+import type { BashJobsView, StopBashJobResult, WorkspaceSkills, PermissionMode, PermissionSettings, SessionPermission, SaveModelSelectionRequest, AbortRequest, AbortResult, ClientFrame, InterfaceLanguage, McpOAuthStartView, McpServerView, ManagedSkillView, PluginView, SaveMcpServerRequest, SessionList, SessionSummary, StartSessionResult, StartSessionRequest, SubmitMessageAccepted, SubmitMessageRequest, SubmitMessageResult, WebSettingsView, WorkspacePick, WorkspaceView } from '@agent-learning/server/protocol'
 import type { QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult } from '@agent-learning/server/protocol'
 import type { GoalControlInput, GoalView } from '@agent-learning/server/protocol'
 import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, ProjectMemoryView, SchedulePatch, ScheduleView, UserMemoryView } from '@agent-learning/server/protocol'
@@ -449,6 +449,9 @@ const mcpServerPath = (id: string) => `${mcpPath}/${encodeURIComponent(id)}`
 const mcpStatuses = [
   'not_connected', 'connecting', 'connected', 'connection_failed', 'authorization_required', 'authorizing', 'disconnected', 'recovering', 'disabled',
 ] satisfies McpServerView['status'][]
+const mcpAuthorizationStatuses = [
+  'succeeded', 'denied', 'expired', 'failed', 'cancelled',
+] satisfies NonNullable<McpServerView['authorizationResults']>[number]['status'][]
 
 function mcpServer(value: unknown): value is McpServerView {
   return record(value) && typeof value.id === 'string' && typeof value.name === 'string'
@@ -460,15 +463,21 @@ function mcpServer(value: unknown): value is McpServerView {
         && (value.authMode === 'token' || value.authMode === 'oauth'))
     && (value.clientId === undefined || typeof value.clientId === 'string')
     && (value.pluginId === undefined || typeof value.pluginId === 'string')
+    && (value.pluginEnabled === undefined || typeof value.pluginEnabled === 'boolean')
     && (value.error === undefined || typeof value.error === 'string')
     && (value.attemptId === undefined || typeof value.attemptId === 'string')
+    && (value.authorizationResults === undefined || Array.isArray(value.authorizationResults)
+      && value.authorizationResults.every(result => record(result) && typeof result.attemptId === 'string'
+        && mcpAuthorizationStatuses.some(status => status === result.status)))
     && mcpStatuses.some(status => status === value.status)
     && Array.isArray(value.tools) && value.tools.every(tool => record(tool) && typeof tool.name === 'string'
       && (tool.description === undefined || typeof tool.description === 'string'))
 }
 
 function mcpOAuthStart(value: unknown): value is McpOAuthStartView {
-  if (!record(value) || typeof value.attemptId !== 'string' || typeof value.authorizationUrl !== 'string') return false
+  if (!record(value) || typeof value.attemptId !== 'string') return false
+  if (value.authorizationUrl === undefined) return true
+  if (typeof value.authorizationUrl !== 'string') return false
   try {
     const url = new URL(value.authorizationUrl)
     return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password
@@ -503,47 +512,83 @@ export const cancelMcpOAuth = (id: string, attemptId: string) =>
 const pluginsPath = '/api/plugins'
 const pluginPath = (id: string) => `${pluginsPath}/${encodeURIComponent(id)}`
 
+function managedSkill(value: unknown): value is ManagedSkillView {
+  return record(value) && typeof value.id === 'string' && typeof value.name === 'string'
+    && typeof value.description === 'string' && typeof value.enabled === 'boolean' && typeof value.available === 'boolean'
+    && ['user-si', 'user-agents', 'plugin'].some(source => source === value.source)
+    && (value.pluginId === undefined || typeof value.pluginId === 'string')
+}
+
+function pluginSource(value: unknown) {
+  return record(value) && (value.kind === 'local' || value.kind === 'github') && typeof value.path === 'string'
+    && (value.repository === undefined || typeof value.repository === 'string')
+    && (value.revision === undefined || typeof value.revision === 'string')
+    && (value.version === undefined || typeof value.version === 'string')
+}
+
+function pluginProgress(value: unknown, states: readonly string[]) {
+  return value === undefined || record(value) && states.some(status => status === value.status)
+    && (value.failure === undefined || value.failure === 'download' || value.failure === 'install')
+    && (value.error === undefined || typeof value.error === 'string')
+}
+
+function strings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(item => typeof item === 'string')
+}
+
 function pluginCopy(value: unknown) {
   return record(value) && typeof value.name === 'string' && typeof value.description === 'string'
-    && Array.isArray(value.examples) && value.examples.every(example => typeof example === 'string')
-    && Array.isArray(value.capabilities) && value.capabilities.every(capability => typeof capability === 'string')
+    && (value.examples === undefined || strings(value.examples))
+    && (value.capabilities === undefined || strings(value.capabilities))
 }
 
-function officialPlugin(value: unknown): value is OfficialPluginView {
-  if (!record(value)) return false
-  const installation = value.installation
-  return typeof value.id === 'string' && pluginCopy(value) && pluginCopy(value.english)
-    && typeof value.publisher === 'string' && (value.homepage === undefined || typeof value.homepage === 'string')
-    && (value.transport === 'http' || value.transport === 'stdio')
-    && (value.url === undefined || typeof value.url === 'string')
-    && (value.installedServerId === undefined || typeof value.installedServerId === 'string')
-    && (installation === undefined || record(installation)
-      && ['preparing', 'authorization_required', 'dependency_required', 'authorizing', 'connecting', 'failed'].some(status => status === installation.status)
-      && typeof installation.attemptId === 'string'
-      && (installation.failure === undefined || ['check', 'authorization', 'connection', 'dependency'].some(stage => stage === installation.failure))
-      && (installation.reason === undefined || ['expired', 'denied', 'insufficient_scope'].some(reason => reason === installation.reason))
-      && (installation.error === undefined || typeof installation.error === 'string'))
+function pluginView(value: unknown): value is PluginView {
+  return record(value) && typeof value.id === 'string' && pluginCopy(value)
+    && (value.english === undefined || pluginCopy(value.english))
+    && (value.category === undefined || typeof value.category === 'string')
+    && (value.publisher === undefined || typeof value.publisher === 'string')
+    && (value.homepage === undefined || typeof value.homepage === 'string')
+    && typeof value.available === 'boolean' && typeof value.installed === 'boolean' && typeof value.enabled === 'boolean'
+    && pluginSource(value.source) && (value.package === undefined || pluginSource(value.package))
+    && pluginProgress(value.installation, ['preparing', 'failed'])
+    && pluginProgress(value.update, ['available', 'preparing', 'failed'])
+    && Array.isArray(value.skills) && value.skills.every(managedSkill) && strings(value.connectors)
+    && Array.isArray(value.mcp) && value.mcp.every(item => record(item) && typeof item.id === 'string'
+      && typeof item.name === 'string' && (item.serverId === undefined || typeof item.serverId === 'string')
+      && (item.error === undefined || typeof item.error === 'string')
+      && (item.status === undefined || ['dependency_required', 'preparing', 'credential_required', 'failed'].some(status => status === item.status)))
 }
 
-export const getOfficialPlugins = async () => (await requestMcp(pluginsPath, (value): value is { plugins: OfficialPluginView[] } =>
-  record(value) && Array.isArray(value.plugins) && value.plugins.every(officialPlugin))).plugins
+export const getPlugins = async () => (await requestMcp(pluginsPath, (value): value is { plugins: PluginView[] } =>
+  record(value) && Array.isArray(value.plugins) && value.plugins.every(pluginView))).plugins
 
-const pluginInstallPath = (id: string, attemptId?: string) =>
-  `${pluginPath(id)}/install${attemptId ? `/${encodeURIComponent(attemptId)}` : ''}`
+async function changePlugin(path: string, options: RequestInit, secret?: string) {
+  return (await requestMcp(path, (value): value is { plugin: PluginView } =>
+    record(value) && pluginView(value.plugin), options, secret)).plugin
+}
 
-export const installOfficialPlugin = async (id: string, attemptId?: string) =>
-  (await requestMcp(pluginInstallPath(id, attemptId), (value): value is { plugin: OfficialPluginView } =>
-    record(value) && officialPlugin(value.plugin), { method: 'POST' })).plugin
+export const installPlugin = (id: string) => changePlugin(`${pluginPath(id)}/install`, { method: 'POST' })
+export const updatePlugin = (id: string) => changePlugin(`${pluginPath(id)}/update`, { method: 'POST' })
+export const enablePlugin = (id: string, enabled: boolean) => changePlugin(`${pluginPath(id)}/enabled`, putJson({ enabled }))
 
-export const startPluginOAuth = (id: string) =>
-  requestMcp(`${pluginPath(id)}/oauth`, mcpOAuthStart, { method: 'POST' })
+export const preparePluginMcp = (id: string, componentId: string, input: { confirm?: boolean; token?: string }) =>
+  changePlugin(`${pluginPath(id)}/mcp/${encodeURIComponent(componentId)}/prepare`, { ...putJson(input), method: 'POST' }, input.token)
 
-export const cancelPluginInstall = (id: string, attemptId: string) =>
-  requestMcp(pluginInstallPath(id, attemptId), (value): value is undefined => value === undefined, { method: 'DELETE' })
+export const saveMcpToken = (id: string, token: string) =>
+  requestMcp(`${mcpServerPath(id)}/token`, mcpServer, putJson({ token }), token)
 
-export const deleteOfficialPlugin = (id: string) => requestMcp(pluginPath(id),
+export const deletePlugin = (id: string) => requestMcp(pluginPath(id),
   (value): value is { removed: true; error?: string } => record(value) && value.removed === true
     && (value.error === undefined || typeof value.error === 'string'), { method: 'DELETE' })
+
+const skillPath = (id: string) => `/api/skills/${encodeURIComponent(id)}`
+export const getPersonalSkills = async () => (await requestView('/api/skills/personal', 'plugins.personalSkills',
+  (value): value is { skills: ManagedSkillView[] } => record(value) && Array.isArray(value.skills) && value.skills.every(managedSkill))).skills
+
+export const getSkill = (id: string, signal: AbortSignal) => requestView(skillPath(id), 'plugins.skills',
+  (value): value is ManagedSkillView & { body: string } => managedSkill(value) && typeof (value as { body?: unknown }).body === 'string', { signal })
+export const enableSkill = (id: string, enabled: boolean) =>
+  requestView(`${skillPath(id)}/enabled`, 'plugins.skills', managedSkill, putJson({ enabled }))
 
 export type StopSessionResult = { stopped: number; completed: number; unconfirmed: number }
 export const stopSession = (sessionId: string) => requestView(`/api/sessions/${encodeURIComponent(sessionId)}/stop`, 'chat.stopCommand',

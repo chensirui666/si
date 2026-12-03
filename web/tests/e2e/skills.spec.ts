@@ -6,6 +6,7 @@ import type { WorkspacePick, WorkspaceSkills } from '@agent-learning/server/prot
 import { expect, test } from './chinese-fixture'
 import { startModelServer } from './model-server'
 import { addWorkspace, authorize, observe, saveKey } from './test-utils'
+import { mcpTestServer, openPluginCatalog, returnToChat, setupMcpChat } from './mcp-test-utils'
 
 type Exchange = Awaited<ReturnType<typeof startModelServer>>['exchanges'][number]
 function calls(exchange: Exchange, ...operations: { name: string; args: object }[]) {
@@ -195,5 +196,97 @@ test('Skill 从正式入口发现、显式与自动加载、重试恢复，以�
   } finally {
     await Promise.allSettled([server.close(), restarted?.close(), model.close()])
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('个人 Skill 按文件启停，同一聊天只向模型加载当前选中的文件', async ({ page }) => {
+  const model = await startModelServer()
+  const backend = await mcpTestServer({ modelOptions: { baseURL: model.baseURL } })
+  const review = 'code-review'
+  const alpha = 'PERSONAL-REVIEW-A'
+  const beta = 'PERSONAL-REVIEW-B'
+  const editor = page.getByRole('textbox', { name: '消息', exact: true })
+  const send = page.getByRole('button', { name: '发送', exact: true })
+
+  try {
+    await Promise.all([
+      [backend.home, '.si/skills', review, alpha],
+      [backend.home, '.agents/skills', review, beta],
+      [backend.cwd, '.si/skills', 'workspace-only', 'WORKSPACE-SKILL'],
+    ].map(async ([root, relative, name, body]) => {
+      const directory = join(root, relative, name)
+      await mkdir(directory, { recursive: true })
+      await writeFile(join(directory, 'SKILL.md'), markdown(name, body))
+    }))
+    const observed = await setupMcpChat(page, backend.authUrl, 'fixture-key')
+    const sessionId = observed.snapshots.at(-1)?.sessionId
+
+    const openPersonal = async () => {
+      const plugins = await openPluginCatalog(page)
+      await plugins.getByRole('button', { name: '插件设置', exact: true }).click()
+      await plugins.getByRole('tab', { name: '个人 Skill', exact: true }).click()
+      return plugins.getByRole('tabpanel', { name: '个人 Skill', exact: true })
+    }
+
+    const useReview = async (index: number, marker: string, source: 'user-si' | 'user-agents') => {
+      await editor.click()
+      await editor.pressSequentially('/')
+      await page.getByRole('option', { name: /code-review/ }).click()
+      await editor.pressSequentially(`verify ${index}`)
+      const begin = observed.updates.length
+      await send.click()
+      await expect.poll(() => model.exchanges.length).toBe(index + 1)
+      expect(model.exchanges[index].body.messages.at(-1)?.content).toContain(marker)
+      expect(model.exchanges[index].body.messages.at(-1)?.content).not.toContain(marker === alpha ? beta : alpha)
+      model.exchanges[index].delta({ content: `Verified ${index}` })
+      model.exchanges[index].finish()
+      await expect(page.locator('.message-list')).toContainText(`Verified ${index}`)
+      await expect(page.getByRole('button', { name: '中止', exact: true })).toHaveCount(0)
+      expect(observed.updates.slice(begin)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ sessionId, update: expect.objectContaining({
+          change: expect.objectContaining({ type: 'accepted', user: expect.objectContaining({
+            skillInvocation: { name: review, status: 'loaded', source },
+          }) }),
+        }) }),
+      ]))
+    }
+
+    const list = await openPersonal()
+    const rowA = list.getByRole('listitem').filter({ hasText: '~/.si/skills' })
+    const rowB = list.getByRole('listitem').filter({ hasText: '~/.agents/skills' })
+    await expect(rowA).toHaveCount(1)
+    await expect(rowB).toHaveCount(1)
+    await expect(list.getByRole('button', { name: 'workspace-only' })).toHaveCount(0)
+    await rowA.getByRole('button', { name: review, exact: true }).click()
+    const preview = page.getByRole('dialog', { name: review, exact: true })
+    await expect(preview.getByText(alpha, { exact: true })).toBeVisible()
+    await preview.getByRole('switch').click()
+    await expect(preview.getByRole('switch')).not.toBeChecked()
+    await preview.getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(rowA.getByRole('switch')).not.toBeChecked()
+    expect(model.exchanges).toHaveLength(0)
+    expect(observed.submissions).toHaveLength(0)
+
+    await returnToChat(page)
+    await useReview(0, beta, 'user-agents')
+    await openPersonal()
+    await rowB.getByRole('switch').click()
+    await expect(rowB.getByRole('switch')).not.toBeChecked()
+    await returnToChat(page)
+    await editor.click()
+    await editor.pressSequentially('/')
+    await page.getByRole('option', { name: /skill-creator/ }).waitFor()
+    await expect(page.getByRole('option', { name: /code-review/ })).toHaveCount(0)
+    await editor.press('Backspace')
+    await expect(editor).toHaveText('')
+
+    await openPersonal()
+    await rowA.getByRole('switch').click()
+    await expect(rowA.getByRole('switch')).toBeChecked()
+    await returnToChat(page)
+    await expect(editor).toHaveText('')
+    await useReview(1, alpha, 'user-si')
+  } finally {
+    await Promise.allSettled([backend.close(), model.close()])
   }
 })

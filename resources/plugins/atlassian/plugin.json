@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "atlassian",
+  "version": "1.0.0",
+  "extensions": {
+    "com.chensirui.si": {
+      "logo": "./assets/icon.svg",
+      "logoSource": "https://registry.npmjs.org/@atlaskit/logo/-/logo-23.3.3.tgz"
+    }
+  }
+}

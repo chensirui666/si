@@ -1,11 +1,12 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmod, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { McpClient, McpOutcomeUnknownError } from '@agent-learning/mcp';
+import { GITHUB_ISSUES_MCP_URL, GITHUB_MCP_CALLBACK, McpClient, McpOAuthAuthorizationRequiredError, McpOutcomeUnknownError } from '@agent-learning/mcp';
 import { McpManager, type McpToolCatalog } from '../src/mcp/manager.js';
+import { credentialBinding, McpSettingsStore, type StoredHttpMcpServer } from '../src/mcp/settings.js';
 
 function gate() {
   let release!: () => void;
@@ -30,6 +31,8 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   await manager.close();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   for (const close of closeServers.splice(0)) close();
   await rm(directory, { recursive: true, force: true });
 });
@@ -235,10 +238,11 @@ it('automatically recovers a dropped connection, shares recovery and revalidates
   await status(saved.id, 'connected');
   const [binding] = manager.listToolsForAgent();
   await expect(manager.callTool(binding, { query: 'x' }, active, () => {})).rejects.toBeInstanceOf(McpOutcomeUnknownError);
-  await vi.waitFor(() => expect(lists).toBe(2));
+  await status(saved.id, 'disconnected');
   expect(manager.listServers()[0]).toMatchObject({
-    status: 'recovering', enabled: true, tools: [{ name: expect.stringContaining('lookup') }],
+    status: 'disconnected', enabled: true, tools: [],
   });
+  expect(lists).toBe(1);
   const stop = new AbortController();
   const waiting = manager.callTool(binding, { query: 2 }, stop.signal, () => {});
   const cancelled = expect(waiting).rejects.toMatchObject({ code: 'interrupted' });
@@ -248,6 +252,8 @@ it('automatically recovers a dropped connection, shares recovery and revalidates
     if (!permitted) throw new Error('permission revoked');
   })).rejects.toThrow('permission revoked');
   const next = manager.callTool(binding, { query: 3 }, active, () => {});
+  await vi.waitFor(() => expect(lists).toBe(2));
+  await status(saved.id, 'recovering');
   permitted = false;
   stop.abort();
   await cancelled;
@@ -257,6 +263,82 @@ it('automatically recovers a dropped connection, shares recovery and revalidates
   expect(await next).toMatchObject({ content: [{ text: 'refreshed' }] });
   expect(remote.requests.filter(request => request.method === 'initialize')).toHaveLength(2);
   expect(calls).toBe(2);
+});
+
+it('shares handshake retries only when the disconnected service is next accessed', async () => {
+  let down = true;
+  const remote = await fixture({ initializeStatus: () => down ? 503 : undefined });
+  const other = await fixture();
+  const broken = await add(remote.url, 'Broken');
+  const healthy = await add(other.url, 'Healthy');
+  await manager.connectServer(broken.id);
+  await manager.connectServer(healthy.id);
+  await status(healthy.id, 'connected');
+  await status(broken.id, 'disconnected');
+  const count = () => remote.requests.filter(request => request.method === 'initialize').length;
+  expect(count()).toBe(3);
+  expect(manager.listServers().find(server => server.id === broken.id)).toMatchObject({ enabled: true, tools: [] });
+  await manager.waitForToolDiscovery(active, [healthy.id]);
+  expect(count()).toBe(3);
+  down = false;
+  await Promise.all([
+    manager.waitForToolDiscovery(active, [broken.id]),
+    manager.waitForToolDiscovery(active, [broken.name]),
+  ]);
+  expect(count()).toBe(4);
+  await status(broken.id, 'connected');
+});
+
+it('ends explicit offline failure without retrying or changing the enabled setting', async () => {
+  const remote = await fixture();
+  const saved = await add(remote.url);
+  const offline = new TypeError('fetch failed', { cause: Object.assign(new Error('unreachable'), { code: 'ENETUNREACH' }) });
+  const connect = vi.spyOn(McpClient.prototype, 'connect').mockRejectedValue(offline);
+  await manager.connectServer(saved.id);
+  await status(saved.id, 'disconnected');
+  expect(connect).toHaveBeenCalledTimes(1);
+  expect(manager.listServers()[0]).toMatchObject({ enabled: true, error: 'The network is unavailable.', tools: [] });
+  connect.mockRestore();
+  await manager.waitForToolDiscovery(active, [saved.id]);
+  await status(saved.id, 'connected');
+});
+
+it('cancels recovery when the owning plugin pauses or removes the service', async () => {
+  let down = false;
+  let stream: ServerResponse | undefined;
+  const remote = await fixture({
+    stream: res => {
+      if (down) { res.writeHead(404).end(); return; }
+      res.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders();
+      stream = res;
+    },
+    initializeStatus: () => down ? 503 : undefined,
+  });
+  const saved = await add(remote.url);
+  const { value: configs } = await new McpSettingsStore(directory).load();
+  const owned = { ...configs[0], pluginId: 'fixture', enabled: true, connectRequested: true };
+  await manager.syncPluginServices([owned], [{ id: 'fixture', enabled: true }]);
+  await status(saved.id, 'connected');
+  await vi.waitFor(() => expect(stream).toBeDefined());
+  down = true;
+  stream!.end();
+  await status(saved.id, 'disconnected');
+  const recovery = manager.waitForToolDiscovery(active, [saved.id]);
+  const attempts = () => remote.requests.filter(request => request.method === 'initialize').length;
+  await vi.waitFor(() => expect(attempts()).toBe(2));
+  await manager.syncPluginServices([owned], [{ id: 'fixture', enabled: false }]);
+  await recovery;
+  expect(manager.listServers()[0]).toMatchObject({ enabled: true, pluginEnabled: false, status: 'disabled', tools: [] });
+  await expect(manager.reconnectServer(saved.id)).rejects.toMatchObject({ statusCode: 409 });
+  await expect(manager.setEnabled(saved.id, true)).rejects.toMatchObject({ statusCode: 409 });
+  await expect(manager.startOAuth(saved.id, 'http://127.0.0.1:3000/api/mcp/oauth/callback')).rejects.toMatchObject({ statusCode: 409 });
+  down = false;
+  await manager.syncPluginServices([owned], [{ id: 'fixture', enabled: true }]);
+  await status(saved.id, 'connected');
+  await manager.syncPluginServices([], []);
+  expect(manager.listServers()).toEqual([]);
+  expect(manager.listToolsForAgent()).toEqual([]);
+  expect(attempts()).toBe(3);
 });
 
 it('refreshes a live catalog sequentially and rejects obsolete bindings and arguments', async () => {
@@ -410,11 +492,12 @@ it('keeps declaration names owned by the same tools when a colliding tool is wit
   expect(manager.listToolsForAgent()[0].name).toBe(previous.name);
 });
 
-it.each(['exhaust', 'disable', 'shutdown'])('recovers an idle stream drop with bounded retries (%s)', async action => {
+it.each(['exhaust', 'disable', 'shutdown'])('recovers an idle stream drop on access with bounded retries (%s)', async action => {
   let stream: ServerResponse | undefined;
   let down = false;
   const remote = await fixture({
     stream: res => {
+      if (down) { res.writeHead(404).end(); return; }
       res.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders();
       stream = res;
     },
@@ -427,6 +510,9 @@ it.each(['exhaust', 'disable', 'shutdown'])('recovers an idle stream drop with b
   down = true;
   stream!.end();
   const count = () => remote.requests.filter(request => request.method === 'initialize').length;
+  await status(saved.id, 'disconnected');
+  expect(count()).toBe(1);
+  const recovery = manager.waitForToolDiscovery(active, [saved.id]);
   await vi.waitFor(() => expect(count()).toBe(2));
   expect(manager.listServers()[0]).toMatchObject({ status: 'recovering', enabled: true });
   if (action === 'shutdown') {
@@ -445,29 +531,31 @@ it.each(['exhaust', 'disable', 'shutdown'])('recovers an idle stream drop with b
     await new Promise(resolve => setTimeout(resolve, 350));
     expect(count()).toBe(2);
   } else {
-    await status(saved.id, 'connection_failed');
+    await status(saved.id, 'disconnected');
     expect(count()).toBe(4);
   }
-  expect(manager.listServers()[0]).toMatchObject({ enabled: false, hasCredential: true, tools: [] });
+  await recovery;
+  expect(manager.listServers()[0]).toMatchObject({ enabled: action !== 'disable', hasCredential: true, tools: [] });
   await manager.close();
+  down = false;
   manager = new McpManager(directory);
   await manager.start();
-  await status(saved.id, 'disabled');
-  expect(count()).toBe(action === 'disable' ? 2 : 4);
+  await status(saved.id, action === 'disable' ? 'disabled' : 'connected');
+  expect(count()).toBe(action === 'disable' ? 2 : 5);
 });
 
-it('turns off on a rejected access token and keeps the saved credential', async () => {
+it('preserves the switch and credential when the access token is rejected', async () => {
   const remote = await fixture({ rejectToken: () => true });
   const saved = await add(remote.url);
   await manager.setEnabled(saved.id, true);
-  await status(saved.id, 'connection_failed');
+  await status(saved.id, 'authorization_required');
   expect(manager.listServers()[0]).toMatchObject({
-    enabled: false, hasCredential: true, error: 'The MCP service rejected its access token.', tools: [],
+    enabled: true, hasCredential: true, error: 'The MCP service rejected its access token.', tools: [],
   });
   expect(remote.requests.filter(request => request.method === 'initialize')).toHaveLength(1);
 });
 
-it('turns off a stalled discovery and discards its late tools', async () => {
+it('bounds stalled discovery and discards its late tools', async () => {
   const list = gate();
   const remote = await fixture({ list: async () => { await list.waiting; return [definition]; } });
   const timeout = AbortSignal.timeout.bind(AbortSignal);
@@ -476,8 +564,8 @@ it('turns off a stalled discovery and discards its late tools', async () => {
     const saved = await add(remote.url);
     await manager.setEnabled(saved.id, true);
     await vi.waitFor(() => expect(remote.requests.some(request => request.method === 'tools/list')).toBe(true));
-    await status(saved.id, 'connection_failed');
-    expect(manager.listServers()[0]).toMatchObject({ enabled: false, tools: [] });
+    await status(saved.id, 'disconnected');
+    expect(manager.listServers()[0]).toMatchObject({ enabled: true, tools: [] });
     list.release();
     expect(manager.listToolsForAgent()).toEqual([]);
   } finally {
@@ -508,19 +596,22 @@ it('validates OAuth callback path and issuer, cancels stale attempts, and exchan
   await status(saved.id, 'authorization_required');
   const base = 'http://127.0.0.1:3000/api/mcp/oauth/callback';
   const first = await manager.startOAuth(saved.id, base);
+  expect(manager.listServers()[0]).toMatchObject({ attemptId: first.attemptId, status: 'authorizing' });
+  expect(manager.listServers()[0]).not.toHaveProperty('authorizationResults');
   expect(await manager.startOAuth(saved.id, base)).toEqual(first);
-  const firstQuery = new URL(first.authorizationUrl).searchParams;
+  const firstQuery = new URL(first.authorizationUrl!).searchParams;
   const path = new URL(firstQuery.get('redirect_uri')!).pathname;
   const callback = (state: string, issuer = remote.origin) => new URLSearchParams({ state, code: 'fixture-code', iss: issuer });
   await manager.cancelOAuth(saved.id, first.attemptId);
   expect(await manager.finishOAuth(path, callback(firstQuery.get('state')!))).toBe(false);
-  await status(saved.id, 'disabled');
-  expect(manager.listServers()[0].enabled).toBe(false);
-  await manager.setEnabled(saved.id, true);
   await status(saved.id, 'authorization_required');
+  expect(manager.listServers()[0].enabled).toBe(true);
 
   const second = await manager.startOAuth(saved.id, base);
-  const auth = new URL(second.authorizationUrl);
+  expect(manager.listServers()[0]).toMatchObject({ attemptId: second.attemptId, authorizationResults: [
+    { attemptId: first.attemptId, status: 'cancelled' },
+  ] });
+  const auth = new URL(second.authorizationUrl!);
   const state = auth.searchParams.get('state')!;
   expect(remote.registrations).toHaveLength(1);
   expect(await manager.finishOAuth(path + '/wrong', callback(state))).toBe(false);
@@ -540,6 +631,65 @@ it('validates OAuth callback path and issuer, cancels stale attempts, and exchan
     .toBe(auth.searchParams.get('code_challenge'));
   await status(saved.id, 'connected');
   expect(manager.listServers()[0]).toMatchObject({ hasCredential: true, tools: [{ name: expect.stringContaining('lookup') }] });
+  expect(manager.listServers()[0].authorizationResults).toEqual([
+    { attemptId: first.attemptId, status: 'cancelled' }, { attemptId: second.attemptId, status: 'succeeded' },
+  ]);
+  expect(manager.listServers()[0].attemptId).toBeUndefined();
+});
+
+it('uses the SI GitHub App on the fixed callback and retains the plugin when consent is cancelled', async () => {
+  const settings = new McpSettingsStore(directory);
+  const config: StoredHttpMcpServer = {
+    id: randomUUID(), credentialRef: randomUUID(), name: 'GitHub', enabled: true, connectRequested: true,
+    url: GITHUB_ISSUES_MCP_URL, authMode: 'oauth', pluginId: 'github', pluginComponentId: 'github',
+  };
+  // Route the GitHub OAuth and MCP exchanges to a controlled fixture.
+  vi.stubEnv('SI_GITHUB_MCP_CLIENT_ID', 'fixture-app');
+  vi.stubEnv('SI_GITHUB_MCP_CLIENT_SECRET', 'fixture-secret');
+  const exchanges: URLSearchParams[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (target: string | URL, init?: RequestInit) => {
+    if (String(target) === 'https://github.com/login/oauth/access_token') {
+      exchanges.push(new URLSearchParams(String(init?.body)));
+      return Response.json({ token_type: 'bearer', access_token: 'fixture-user-token' });
+    }
+    expect(String(target)).toBe(GITHUB_ISSUES_MCP_URL);
+    if (init?.method !== 'POST') return new Response(null, { status: 405 });
+    if (new Headers(init.headers).get('authorization') !== 'Bearer fixture-user-token') return new Response(null, { status: 401 });
+    const message = JSON.parse(String(init.body)) as Message;
+    if (message.method === 'notifications/initialized') return new Response(null, { status: 202 });
+    const result = {
+      initialize: { protocolVersion: '2025-11-25', serverInfo: { name: 'GitHub', version: '1' }, capabilities: { tools: {} } },
+      'tools/list': { tools: [{ ...definition, name: 'issue_read' }] },
+    }[message.method];
+    return Response.json({ jsonrpc: '2.0', id: message.id, result });
+  }));
+  await manager.mutatePluginServices(() => settings.commitPluginChange(async state => {
+    await settings.credentials.create(credentialBinding(config));
+    state.servers.push(config);
+    state.plugins.push({
+      id: 'github', installationId: randomUUID(), enabled: true, disabledSkills: [], mcpServerIds: [config.id],
+    });
+  }));
+  await status(config.id, 'authorization_required');
+  const first = await manager.startOAuth(config.id, GITHUB_MCP_CALLBACK);
+  const callback = new URL(GITHUB_MCP_CALLBACK);
+  const query = new URL(first.authorizationUrl!).searchParams;
+  expect(query.get('client_id')).toBe('fixture-app');
+  expect(query.get('redirect_uri')).toBe(GITHUB_MCP_CALLBACK);
+  const stale = new URLSearchParams({ state: query.get('state')!, code: 'stale' });
+  await manager.cancelOAuth(config.id, first.attemptId);
+  expect(await manager.finishOAuth(callback.pathname, stale)).toBe(false);
+  expect(exchanges).toHaveLength(0);
+  expect(manager.listServers()[0]).toMatchObject({
+    enabled: true, pluginEnabled: true, status: 'authorization_required', tools: [],
+  });
+  const second = await manager.startOAuth(config.id, GITHUB_MCP_CALLBACK);
+  const fresh = new URLSearchParams({ state: new URL(second.authorizationUrl!).searchParams.get('state')!, code: 'fresh' });
+  expect(await manager.finishOAuth(callback.pathname, fresh)).toBe(true);
+  await status(config.id, 'connected');
+  expect(exchanges).toHaveLength(1);
+  expect(exchanges[0].get('client_secret')).toBe('fixture-secret');
+  expect(manager.listToolsForAgent().map(binding => binding.tool.name)).toEqual(['issue_read']);
 });
 
 async function startAuthorization(url: string) {
@@ -551,14 +701,15 @@ async function startAuthorization(url: string) {
 
 async function callbackFor(id: string, issuer: string) {
   const attempt = await manager.startOAuth(id, 'http://127.0.0.1:3000/api/mcp/oauth/callback');
-  const query = new URL(attempt.authorizationUrl).searchParams;
+  const query = new URL(attempt.authorizationUrl!).searchParams;
   return {
+    attemptId: attempt.attemptId,
     path: new URL(query.get('redirect_uri')!).pathname,
     query: new URLSearchParams({ code: 'fixture-code', state: query.get('state')!, iss: issuer }),
   };
 }
 
-it('expires the browser authorization, turns off and rejects its late callback', async () => {
+it('expires browser authorization and rejects its late callback while retaining the switch', async () => {
   const remote = await fixture({ oauth: true });
   const id = await startAuthorization(remote.url);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -566,20 +717,22 @@ it('expires the browser authorization, turns off and rejects its late callback',
     const pending = await callbackFor(id, remote.origin);
     await vi.advanceTimersByTimeAsync(300_000);
     expect(await manager.finishOAuth(pending.path, pending.query)).toBe(false);
+    expect(manager.listServers()[0].authorizationResults).toEqual([{ attemptId: pending.attemptId, status: 'expired' }]);
   } finally {
     vi.useRealTimers();
   }
-  expect(manager.listServers()[0]).toMatchObject({ status: 'connection_failed', enabled: false, tools: [] });
+  expect(manager.listServers()[0]).toMatchObject({ status: 'authorization_required', enabled: true, tools: [] });
   expect(remote.exchanges).toHaveLength(0);
 });
 
-it('turns off when an idle OAuth connection cannot recover its grant and needs a fresh enable', async () => {
+it('requests OAuth again when access reveals that the remote grant expired', async () => {
   let stream: ServerResponse | undefined;
   let revoked = false;
   const remote = await fixture({
     oauth: true,
     rejectToken: () => revoked,
     stream: res => {
+      if (revoked) { res.writeHead(404).end(); return; }
       res.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders();
       stream = res;
     },
@@ -591,19 +744,21 @@ it('turns off when an idle OAuth connection cannot recover its grant and needs a
   await vi.waitFor(() => expect(stream).toBeDefined());
   revoked = true;
   stream!.end();
+  await status(id, 'disconnected');
+  await manager.waitForToolDiscovery(active, [id]);
   await status(id, 'authorization_required');
-  expect(manager.listServers()[0]).toMatchObject({ enabled: false, tools: [] });
-  await expect(callbackFor(id, remote.origin)).rejects.toMatchObject({ statusCode: 409 });
+  expect(manager.listServers()[0]).toMatchObject({ enabled: true, tools: [] });
 
-  await manager.setEnabled(id, true);
-  await status(id, 'authorization_required');
   const declined = await callbackFor(id, remote.origin);
   const denied = new URLSearchParams(declined.query);
   denied.delete('code');
   denied.set('error', 'access_denied');
   expect(await manager.finishOAuth(declined.path, denied)).toBe(false);
-  await status(id, 'connection_failed');
-  expect(manager.listServers()[0]).toMatchObject({ enabled: false, error: 'MCP authorization was declined.' });
+  await status(id, 'authorization_required');
+  expect(manager.listServers()[0]).toMatchObject({ enabled: true, error: 'MCP authorization was declined.' });
+  expect(manager.listServers()[0].authorizationResults).toEqual([
+    { attemptId: accepted.attemptId, status: 'succeeded' }, { attemptId: declined.attemptId, status: 'denied' },
+  ]);
   expect(await manager.finishOAuth(declined.path, declined.query)).toBe(false);
   expect(remote.exchanges).toHaveLength(1);
 });
@@ -611,16 +766,15 @@ it('turns off when an idle OAuth connection cannot recover its grant and needs a
 it('does not claim OAuth success if tokens cannot be written and can authorize again', async () => {
   const remote = await fixture({ oauth: true });
   const id = await startAuthorization(remote.url);
-  const { path, query } = await callbackFor(id, remote.origin);
+  const { attemptId, path, query } = await callbackFor(id, remote.origin);
   const authFile = join(directory, 'mcp-auth.json');
   await chmod(authFile, 0o644);
   expect(await manager.finishOAuth(path, query)).toBe(false);
   await chmod(authFile, 0o600);
-  await status(id, 'connection_failed');
-  expect(manager.listServers()[0]).toMatchObject({ enabled: false, hasCredential: false });
-  expect(await manager.finishOAuth(path, query)).toBe(false);
-  await manager.setEnabled(id, true);
   await status(id, 'authorization_required');
+  expect(manager.listServers()[0]).toMatchObject({ enabled: true, hasCredential: false });
+  expect(manager.listServers()[0].authorizationResults).toEqual([{ attemptId, status: 'failed' }]);
+  expect(await manager.finishOAuth(path, query)).toBe(false);
   const retry = await callbackFor(id, remote.origin);
   expect(await manager.finishOAuth(retry.path, retry.query)).toBe(true);
   await status(id, 'connected');
@@ -629,16 +783,67 @@ it('does not claim OAuth success if tokens cannot be written and can authorize a
 
 it('keeps a saved grant if tool discovery fails and reconnects without a browser', async () => {
   let failDiscovery = true;
-  const remote = await fixture({ oauth: true, list: () => failDiscovery ? 'invalid' : [definition] });
+  const list = gate();
+  const remote = await fixture({ oauth: true, list: async () => {
+    await list.waiting;
+    return failDiscovery ? 'invalid' : [definition];
+  } });
   const id = await startAuthorization(remote.url);
-  const { path, query } = await callbackFor(id, remote.origin);
-  expect(await manager.finishOAuth(path, query)).toBe(true);
+  const { attemptId, path, query } = await callbackFor(id, remote.origin);
+  try {
+    expect(await manager.finishOAuth(path, query)).toBe(true);
+    expect(manager.listServers()[0]).toMatchObject({
+      status: 'connecting', tools: [], authorizationResults: [{ attemptId, status: 'succeeded' }],
+    });
+  } finally { list.release(); }
   await status(id, 'connection_failed');
-  expect(manager.listServers()[0]).toMatchObject({ enabled: false, hasCredential: true, tools: [] });
+  expect(manager.listServers()[0]).toMatchObject({
+    enabled: true, hasCredential: true, tools: [], authorizationResults: [{ attemptId, status: 'succeeded' }],
+  });
   failDiscovery = false;
-  await manager.setEnabled(id, true);
+  await manager.reconnectServer(id);
   await status(id, 'connected');
   expect(remote.exchanges).toHaveLength(1);
+});
+
+it('retains a short bounded history of authorization results per service', async () => {
+  const remote = await fixture({ oauth: true });
+  const id = await startAuthorization(remote.url);
+  const base = 'http://127.0.0.1:3000/api/mcp/oauth/callback';
+  const attempts: string[] = [];
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    for (let count = 0; count < 9; count++) {
+      const { attemptId } = await manager.startOAuth(id, base);
+      attempts.push(attemptId);
+      await manager.cancelOAuth(id, attemptId);
+    }
+    expect(manager.listServers()[0].authorizationResults?.map(result => result.attemptId)).toEqual(attempts.slice(1));
+    vi.setSystemTime(Date.now() + 600_000);
+    expect(manager.listServers()[0]).not.toHaveProperty('authorizationResults');
+  } finally { vi.useRealTimers(); }
+});
+
+it('returns the attempt and a successful result when explicit authorization can refresh the existing grant', async () => {
+  const remote = await fixture({ oauth: true, token: params => params.get('grant_type') === 'refresh_token'
+    ? { access_token: 'refreshed', token_type: 'Bearer', expires_in: 600 }
+    : { access_token: 'initial', token_type: 'Bearer', expires_in: 600, refresh_token: 'refresh' } });
+  const id = await startAuthorization(remote.url);
+  const first = await callbackFor(id, remote.origin);
+  expect(await manager.finishOAuth(first.path, first.query)).toBe(true);
+  await status(id, 'connected');
+  await manager.setEnabled(id, false);
+  vi.spyOn(McpClient.prototype, 'connect').mockRejectedValueOnce(new McpOAuthAuthorizationRequiredError());
+  await manager.setEnabled(id, true);
+  await status(id, 'authorization_required');
+
+  const next = await manager.startOAuth(id, 'http://127.0.0.1:3000/api/mcp/oauth/callback');
+  expect(next).toEqual({ attemptId: expect.any(String) });
+  expect(manager.listServers()[0].authorizationResults).toEqual([
+    { attemptId: first.attemptId, status: 'succeeded' }, { attemptId: next.attemptId, status: 'succeeded' },
+  ]);
+  await status(id, 'connected');
+  expect(remote.exchanges.map(form => form.get('grant_type'))).toEqual(['authorization_code', 'refresh_token']);
 });
 
 it('refreshes the expired OAuth token in the current credential record, retaining its refresh token', async () => {

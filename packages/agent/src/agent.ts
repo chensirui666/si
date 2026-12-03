@@ -37,7 +37,7 @@ export class Agent {
   }
 
   private async loop({ model, reasoningEffort, context, tools = [], signal, prepareContext, finalizeContext, afterStep, beforeToolCall, saveToolCheckpoint, observe, userMessage, resolveTools, prepareToolCall,
-    rewriteToolResult, streamOptions, resolveNestedTools, saveNestedToolCheckpoint }: AgentRunInput, messages: AgentObservations['agent_end']['messages']): Promise<AgentResult> {
+    rewriteToolResult, streamOptions, resolveNestedTools, discoverNestedTools, saveNestedToolCheckpoint }: AgentRunInput, messages: AgentObservations['agent_end']['messages']): Promise<AgentResult> {
     if (tools.length) context = {
       ...context,
       tools: tools.map(({ name, description, parameters }) => ({ name, description, parameters })),
@@ -116,7 +116,8 @@ export class Agent {
           const identity = { toolCallId: call.id, toolName: call.name }
           const nestedRunner = tool?.nestedExecution && !nested && resolveNestedTools
             ? createNestedToolRunner(call.id, resolveNestedTools,
-              (child, binding, childSignal) => runTool(child, contentIndex, binding, childSignal, true))
+              (child, binding, childSignal) => runTool(child, contentIndex, binding, childSignal, true),
+              discoverNestedTools)
             : undefined
           const saveNested = (checkpoint: Pick<NestedToolCheckpoint, 'arguments'> &
             ({ status: 'running' } | { status: Exclude<NestedToolCheckpoint['status'], 'running'>; outcome: NestedToolOutcome })) =>

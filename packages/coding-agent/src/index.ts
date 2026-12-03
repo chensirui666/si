@@ -34,9 +34,9 @@ export { discoverSkills, type SkillSummary, type SkillInvocation, type SkillSour
 
 export { loadExtensions } from './extensions/loader.js'
 export type { ExtensionAPI, ExtensionContext, ExtensionEntry, ExtensionEvents, ExtensionMessage, ExtensionMessageEntry } from './extensions/runtime.js'
-export { McpManager, type McpOAuthStartView, type McpServerView } from './mcp/manager.js'
-export type { OfficialPluginView } from './mcp/plugin-catalog.js'
+export { McpManager, type McpOAuthResult, type McpOAuthStartView, type McpServerView } from './mcp/manager.js'
 export { McpSettingsError } from './mcp/settings.js'
+export { PluginManager, type PluginManagerOptions, type PluginView, type ManagedSkillView } from './plugins/manager.js'
 export { MemoryStore, MemoryStoreError, type ProjectMemory } from './memory-store.js'
 
 export type { InteractionState, PendingMessage, QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult, SubmissionPending, UserQuestion, UserQuestionBatch } from './collaboration.js'
