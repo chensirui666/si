@@ -38,6 +38,10 @@ export type SessionHistory = {
   goal?: GoalRecord
   goalWork?: GoalWork
 }
+export type SessionTranscript = {
+  summary: SessionSummary
+  messages: { role: 'user' | 'assistant'; text: string }[]
+}
 export type SessionPersistence = {
   store: SessionStore
   summary: SessionSummary
@@ -91,6 +95,15 @@ function storedMessage(entry: ConversationMessage): ConversationMessage {
   const { message } = entry
   if (message.role !== 'toolResult' || !message.content.some(block => block.type === 'image')) return entry
   return { ...entry, imageOmitted: true, message: { ...message, content: message.content.filter(block => block.type === 'text') } }
+}
+
+function transcriptMessages(messages: ConversationMessage[]): SessionTranscript['messages'] {
+  return messages.flatMap<SessionTranscript['messages'][number]>(({ message, extension, goalContinuation }) => {
+    if (extension || goalContinuation || (message.role !== 'user' && message.role !== 'assistant')) return []
+    const text = typeof message.content === 'string' ? message.content
+      : message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
+    return text.trim() ? [{ role: message.role, text }] : []
+  })
 }
 
 const schema = `
@@ -721,19 +734,18 @@ export class SessionStore {
     }
   }
 
+  readSessionTranscript(id: string): SessionTranscript | undefined {
+    const history = this.loadSession(id)
+    if (!history || history.summary.subagent) return
+    return { summary: history.summary, messages: transcriptMessages(history.messages.filter(message => !message.agentSource)) }
+  }
+
   readReferenceSource(id: string): ReferenceSource | undefined {
     if (this.readSessionSummary(id)?.subagent) return
     const history = this.loadSession(id)
     if (!history) return
     const capturedThroughSeq = this.db.prepare('SELECT MAX(seq) AS seq FROM messages WHERE session_id = ?').get(id)?.seq
-    return { summary: history.summary, capturedThroughSeq: Number(capturedThroughSeq ?? 0),
-      messages: history.messages.flatMap<ReferenceSource['messages'][number]>(({ message, extension, goalContinuation }) => {
-        if (extension || goalContinuation || (message.role !== 'user' && message.role !== 'assistant')) return []
-        const text = typeof message.content === 'string' ? message.content
-          : message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
-        return text.trim() ? [{ role: message.role, text }] : []
-      }),
-    }
+    return { summary: history.summary, capturedThroughSeq: Number(capturedThroughSeq ?? 0), messages: transcriptMessages(history.messages) }
   }
 
   private readHistory(summary: SessionSummary): SessionHistory {

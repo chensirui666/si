@@ -20,6 +20,7 @@ import { MessageQueue } from '../components/MessageQueue'
 import { QuestionComposer } from '../components/QuestionComposer'
 import { MessageList } from '../components/MessageList'
 import { BackgroundTasks } from '../components/BackgroundTasks'
+import { SessionExport } from '../components/SessionExport'
 import { NewChatParticles } from '../components/NewChatParticles'
 import { ScheduleActionDialog, ScheduleCreateDialog, ScheduledTasks, ScheduledTaskSidebar, useScheduleCatalog, type ScheduleDialogRequest } from '../components/ScheduledTasks'
 import { getModels as queryModels, getWorkspaces as queryWorkspaces, pickWorkspace as chooseWorkspace, getSessions as querySessions, startSession as postFirstMessage, saveModelSelection, getDefaultPermission as queryDefaultPermission, saveDefaultPermission, saveSessionPermission, getWebSettings, getMcpServers, getOfficialPlugins, abortMessage as postAbort, submitMessage as postMessage, subscribe as subscribeToChat, createSession, stopSession, type StopSessionResult } from '../chat/client'
@@ -109,6 +110,7 @@ function useServerView<T>(load: () => Promise<T>, failure: Notice['key']) {
 export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = queryDefaultPermission, getModels = queryModels, getWorkspaces = queryWorkspaces, getSessions = querySessions, startSession = postFirstMessage, pickWorkspace: pickDirectory = chooseWorkspace, submitMessage = postMessage, abortMessage = postAbort }: Props) {
   const { t, i18n } = useTranslation()
   const [state, setState] = useState(initialState)
+  const [exportFailure, setExportFailure] = useState<string>()
   const [section, setSection] = useState<MainSection>('home')
   const activeSection = useRef<MainSection>('home')
   const [pluginSelection, setPluginSelection] = useState<PluginSelection>({ kind: 'catalog' })
@@ -1242,10 +1244,13 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
         <h1 title={session?.name}>{session?.name || t('chat.title')}</h1>
         <div className="chat-header-controls">
           <p className="connection-status" role="status">{stopPending ? t('background.stopping') : status}</p>
+          {sessionId && <SessionExport key={sessionId} sessionId={sessionId}
+            onFailureChange={failed => setExportFailure(current => failed ? sessionId : current === sessionId ? undefined : current)} />}
           {sessionId && <BackgroundTasks sessionId={sessionId} subagents={state.snapshot?.subagents}
             stopDisabled={state.connection !== 'ready' || stopPending} onSync={() => syncConversation(sessionId)} />}
         </div>
       </header>}
+      {sessionId && exportFailure === sessionId && <p className="configuration-error session-export-error" role="alert">{t('chat.exportFailed')}</p>}
       <div className="chat-main-frame">
       {section === 'home' && isNew && <NewChatParticles />}
       <main ref={chatScroll} className="chat-main" onScroll={updateToBottom}>

@@ -24,6 +24,7 @@ import { BrowserAuth, trustedRequest } from './browser-auth.js'
 import { finishMcpOAuth, handleMcpSettings, isMcpOAuthCallback, isMcpSettingsPath, mcpClientMetadataDocuments } from './mcp.js'
 import { MemorySettings } from './memory.js'
 import { classifyScheduleHandoffError } from './schedule-handoff.js'
+import { formatSessionExport, isSessionExportFormat } from './session-export.js'
 import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, ScheduleView, UserMemoryView } from './protocol.js'
 import type { BashJobsView, StopBashJobResult, GoalControlInput, ClientFrame, ConversationMessage as BrowserMessage, LanguageSettings, PermissionSettings, SessionPermission, ServerFrame, StartSessionResult, StartSessionRequest, WorkspaceSkills } from './protocol.js'
 
@@ -543,6 +544,20 @@ export class WebServer {
     if (url.pathname === '/api/sessions' && req.method === 'GET') {
       try { this.json(res, 200, { sessions: this.sessions.list() }) }
       catch (error) { this.sessionError(res, error, '无法读取会话列表，请重试') }
+      return
+    }
+    const exportSession = /^\/api\/sessions\/([^/]+)\/export$/.exec(url.pathname)?.[1]
+    if (exportSession && req.method === 'GET') {
+      try {
+        const id = checkedPathId(exportSession)
+        const [format, ...extraFormats] = url.searchParams.getAll('format')
+        if (!isSessionExportFormat(format) || extraFormats.length) throw new InputError(400, '导出格式无效')
+        if (!this.store) throw new InputError(503, '会话存储暂时不可用')
+        const transcript = this.store.readSessionTranscript(id)
+        if (!transcript) throw new InputError(404, '会话已不可用')
+        const { content, headers } = formatSessionExport(transcript, format)
+        this.respond(res, 200, content, headers)
+      } catch (error) { this.sessionError(res, error, '无法导出对话，请重试') }
       return
     }
     if (url.pathname === '/api/sessions' && req.method === 'POST') {
