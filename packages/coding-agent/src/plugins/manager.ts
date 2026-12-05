@@ -9,7 +9,7 @@ import {
   type InstalledPlugin, type StoredMcpServer, type StoredStdioMcpServer,
 } from '../mcp/settings.js'
 import { discoverPersonalSkills, loadSkill, managedSkillId, type PluginSkillSource, type SkillSummary } from '../skills.js'
-import { PluginCatalog, type PluginCatalogEntry } from './catalog.js'
+import { PluginCatalog, type PluginCatalogEntry, type PluginCatalogOptions } from './catalog.js'
 import { pluginAssetVersion, type PluginAssetPaths, type PluginAssetVariant } from './icon-paths.js'
 import { localImage, localPackageRoot, localPluginIcons, RemotePluginIcons } from './icons.js'
 import { finishPackageInstall, recoverPackageInstalls } from './package-installation.js'
@@ -62,12 +62,10 @@ export type PluginView = {
   connectors: string[]
 }
 
-export type PluginManagerOptions = {
+export type PluginManagerOptions = PluginCatalogOptions & {
   applicationRoot: string
   home?: string
-  fetch?: typeof fetch
   findChrome?: typeof installedChrome
-  onChange?: () => void
 }
 
 type SkillEntry = {
@@ -109,7 +107,7 @@ export class PluginManager {
     this.settings = new McpSettingsStore(directory)
     this.packageRoot = resolve(directory, 'plugins')
     this.remoteIcons = new RemotePluginIcons({ fetch: options.fetch, signal: this.closing.signal })
-    this.catalog = new PluginCatalog(options.applicationRoot, directory, { fetch: options.fetch, onChange: options.onChange })
+    this.catalog = new PluginCatalog(options.applicationRoot, directory, options)
   }
 
   start(): void {

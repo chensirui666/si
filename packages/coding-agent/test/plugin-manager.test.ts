@@ -82,7 +82,9 @@ async function fixture(nextAuth?: 'token') {
   async function open() {
     const mcp = new McpManager(settingsDirectory);
     await mcp.start();
-    const manager = new PluginManager(settingsDirectory, mcp, { applicationRoot, home: directory, fetch: download });
+    const manager = new PluginManager(settingsDirectory, mcp, {
+      applicationRoot, home: directory, fetch: download, resolveGitHubCommit: async () => state.selected,
+    });
     current = { manager, mcp };
     return manager;
   }

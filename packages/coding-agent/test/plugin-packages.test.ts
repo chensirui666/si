@@ -3,7 +3,7 @@ import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'n
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { create } from 'tar';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { McpSettingsStore } from '../src/mcp/settings.js';
 import { PluginCatalog } from '../src/plugins/catalog.js';
 import { preparePluginPackage, readPluginPackage } from '../src/plugins/package.js';
@@ -72,34 +72,130 @@ test('installs only the selected Github subdirectory and rejects links in the pa
   await expect(preparePluginPackage(entry, directory, join(directory, 'installed'), { fetch: download })).rejects.toThrow(/archive/i);
 });
 
-test('keeps the prior valid market snapshot across an unavailable refresh and resolves full commits', async () => {
+const bundledMarketRevision = 'a'.repeat(40);
+const newMarketRevision = 'b'.repeat(40);
+const marketCommitApi = 'https://api.github.com/repos/example/plugins/commits/main';
+const pinnedMarketUrl = `https://raw.githubusercontent.com/example/plugins/${newMarketRevision}/.agents/plugins/marketplace.json`;
+
+async function marketRoot() {
   const directory = await root();
-  const bundled = 'a'.repeat(40);
-  const target = 'b'.repeat(40);
   const repo = 'https://github.com/example/plugins.git';
   await save(join(directory, 'marketplace.json'), { name: 'si', plugins: [{
-    name: 'sample', source: { source: 'git-subdir', url: repo, path: './plugins/sample', sha: bundled },
+    name: 'sample', source: { source: 'git-subdir', url: repo, path: './plugins/sample', sha: bundledMarketRevision },
   }], markets: [{ url: repo, branch: 'main', plugins: ['sample'] }] });
-  let unavailable = false;
-  const request: typeof fetch = async (input) => {
-    if (unavailable) return new Response('', { status: 503 });
-    if (String(input).includes('api.github.com')) return Response.json({ sha: target });
-    expect(String(input)).toContain(target);
-    return Response.json({ name: 'upstream', plugins: [
-      { name: 'sample', source: { source: 'local', path: './plugins/new-sample' } },
-      { name: 'unreviewed', source: { source: 'local', path: './plugins/unreviewed' } },
-    ] });
+  return directory;
+}
+
+function marketResponse() {
+  return Response.json({ name: 'upstream', plugins: [
+    { name: 'sample', source: { source: 'local', path: './plugins/new-sample' } },
+    { name: 'unreviewed', source: { source: 'local', path: './plugins/unreviewed' } },
+  ] });
+}
+
+test('uses the Git branch revision to refresh the market when GitHub REST is unavailable', async () => {
+  const directory = await marketRoot();
+  const requests: string[] = [];
+  const options = {
+    resolveGitHubCommit: async (repository: string, branch: string) => {
+      expect([repository, branch]).toEqual(['example/plugins', 'main']);
+      return newMarketRevision;
+    },
+    fetch: (async input => {
+      requests.push(String(input));
+      return String(input) === pinnedMarketUrl ? marketResponse() : new Response('', { status: 403 });
+    }) satisfies typeof fetch,
   };
-  const catalog = new PluginCatalog(directory, directory, { fetch: request });
-  await expect(catalog.entries()).resolves.toMatchObject([{ id: 'sample', source: { revision: bundled } }]);
+  const catalog = new PluginCatalog(directory, directory, options);
+  await expect(catalog.entries()).resolves.toMatchObject([{ id: 'sample', source: { revision: bundledMarketRevision } }]);
+  await catalog.refresh();
+  await expect(catalog.entries()).resolves.toMatchObject([
+    { id: 'sample', source: { revision: newMarketRevision, path: './plugins/new-sample' } },
+  ]);
+  expect(requests).toEqual([pinnedMarketUrl]);
+});
+
+test.each([
+  ['Git lookup fails', async () => { throw new Error('Git unavailable'); }],
+  ['Git returns a partial SHA', async () => 'b'.repeat(7)],
+] as const)('falls back to the GitHub REST commit when %s', async (_name, resolveGitHubCommit) => {
+  const directory = await marketRoot();
+  const lookups: string[] = [];
+  const options = {
+    resolveGitHubCommit: async () => {
+      lookups.push('git');
+      return resolveGitHubCommit();
+    },
+    fetch: (async input => {
+      lookups.push(String(input));
+      if (String(input) === marketCommitApi) return Response.json({ sha: newMarketRevision });
+      return String(input) === pinnedMarketUrl ? marketResponse() : new Response('', { status: 404 });
+    }) satisfies typeof fetch,
+  };
+  const catalog = new PluginCatalog(directory, directory, options);
+  await catalog.refresh();
+  await expect(catalog.entries()).resolves.toMatchObject([
+    { id: 'sample', source: { revision: newMarketRevision, path: './plugins/new-sample' } },
+  ]);
+  expect(lookups).toEqual(['git', marketCommitApi, pinnedMarketUrl]);
+});
+
+test('does not fetch the pinned market again when the saved revision still matches after restart', async () => {
+  const directory = await marketRoot();
+  const requests: string[] = [];
+  const options = {
+    resolveGitHubCommit: async () => newMarketRevision,
+    fetch: (async input => {
+      if (String(input) === marketCommitApi) return Response.json({ sha: newMarketRevision });
+      requests.push(String(input));
+      return String(input) === pinnedMarketUrl ? marketResponse() : new Response('', { status: 404 });
+    }) satisfies typeof fetch,
+  };
+  const catalog = new PluginCatalog(directory, directory, options);
+  await catalog.refresh();
+  await catalog.refresh();
+  const restarted = new PluginCatalog(directory, directory, options);
+  await restarted.refresh();
+  expect(requests).toEqual([pinnedMarketUrl]);
+  await expect(restarted.entries()).resolves.toMatchObject([{ id: 'sample', source: { revision: newMarketRevision } }]);
+});
+
+test('keeps the valid market snapshot when both Git and GitHub REST fail', async () => {
+  const directory = await marketRoot();
+  let unavailable = false;
+  const failedLookups: string[] = [];
+  const options = {
+    resolveGitHubCommit: async () => {
+      if (unavailable) {
+        failedLookups.push('git');
+        throw new Error('Git unavailable');
+      }
+      return newMarketRevision;
+    },
+    fetch: (async input => {
+      if (unavailable) {
+        failedLookups.push(String(input));
+        return new Response('', { status: 403 });
+      }
+      if (String(input) === marketCommitApi) return Response.json({ sha: newMarketRevision });
+      return String(input) === pinnedMarketUrl ? marketResponse() : new Response('', { status: 404 });
+    }) satisfies typeof fetch,
+  };
+  const catalog = new PluginCatalog(directory, directory, options);
   await catalog.refresh();
   unavailable = true;
-  const restarted = new PluginCatalog(directory, directory, { fetch: request });
-  await restarted.refresh();
-  await expect(restarted.entries()).resolves.toMatchObject([
-    { id: 'sample', source: { revision: target, path: './plugins/new-sample' } },
+  const restarted = new PluginCatalog(directory, directory, options);
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await restarted.refresh();
+  } finally {
+    warning.mockRestore();
+  }
+  const freshCatalog = new PluginCatalog(directory, directory, options);
+  await expect(freshCatalog.entries()).resolves.toMatchObject([
+    { id: 'sample', source: { revision: newMarketRevision, path: './plugins/new-sample' } },
   ]);
-  expect(await restarted.entries()).toHaveLength(1);
+  expect(failedLookups).toEqual(['git', marketCommitApi]);
 });
 
 test('migrates official records atomically while preserving same-address custom records', async () => {

@@ -5,13 +5,19 @@ import { marketplaceIconPaths, pluginAssetVersion } from './icon-paths.js';
 import { readCredentialFile, withCredentialFileLock, writeCredentialFile } from '@agent-learning/credentials';
 import {
   commitPattern, fetchPluginBytes, isRecord, localRevisionPattern, packageSubpath, repositoryPattern,
-  validPluginId, type PluginCatalogEntry, type PluginPackageSource,
+  resolveGitHubBranch, validPluginId, type PluginCatalogEntry, type PluginFetchOptions, type PluginPackageSource,
 } from './source.js';
 
 export type { PluginCatalogEntry } from './source.js';
 
 type Market = { repository: string; branch: string; path: string; plugins: string[] };
 type MarketSnapshot = Market & { revision: string; pluginsData: unknown };
+type ValidatedSnapshot = { revision: string; entries: PluginCatalogEntry[] };
+export type PluginCatalogOptions = {
+  fetch?: typeof fetch;
+  onChange?: () => void;
+  resolveGitHubCommit?: typeof resolveGitHubBranch;
+};
 
 function repository(value: unknown): string {
   if (typeof value === 'string') {
@@ -89,15 +95,27 @@ function parseEntries(
 const snapshotName = (market: Market) =>
   `market-${createHash('sha256').update(JSON.stringify([market.repository, market.branch, market.path])).digest('hex')}.json`;
 
+async function marketRevision(market: Market, options: PluginFetchOptions, resolveGitHubCommit: typeof resolveGitHubBranch) {
+  options.signal?.throwIfAborted();
+  const revision = await resolveGitHubCommit(market.repository, market.branch, options.signal).catch(() => undefined);
+  if (revision && commitPattern.test(revision)) return revision;
+  const commit = await fetchPluginBytes(
+    `https://api.github.com/repos/${market.repository}/commits/${encodeURIComponent(market.branch)}`, 512 * 1024, options, 10_000,
+  );
+  const { sha } = JSON.parse(commit.toString('utf8'));
+  if (typeof sha !== 'string' || !commitPattern.test(sha)) throw new Error('Marketplace revision is not a full commit SHA.');
+  return sha;
+}
+
 export class PluginCatalog {
   private directory?: Promise<{ baseline: Map<string, PluginCatalogEntry>; markets: Market[] }>;
-  private readonly snapshots = new Map<string, PluginCatalogEntry[]>();
+  private readonly snapshots = new Map<string, ValidatedSnapshot>();
   private refreshing?: Promise<void>;
 
   constructor(
     private readonly applicationRoot: string,
     private readonly settingsDirectory: string,
-    private readonly options: { fetch?: typeof fetch; onChange?: () => void } = {},
+    private readonly options: PluginCatalogOptions = {},
   ) {}
 
   private load() {
@@ -115,13 +133,15 @@ export class PluginCatalog {
         owners.add(id);
       }
       try {
-        const path = join(this.settingsDirectory, snapshotName(market));
+        const key = snapshotName(market);
+        const path = join(this.settingsDirectory, key);
         const saved = await readCredentialFile(path);
         if (saved === undefined) continue;
         const snapshot = JSON.parse(saved) as MarketSnapshot;
         if (snapshot.repository !== market.repository || snapshot.branch !== market.branch || snapshot.path !== market.path ||
           typeof snapshot.revision !== 'string' || !commitPattern.test(snapshot.revision)) throw new Error('Invalid marketplace snapshot.');
-        this.snapshots.set(snapshotName(market), parseEntries(snapshot.pluginsData, { ...market, revision: snapshot.revision, pluginsData: snapshot.pluginsData }, baseline));
+        const entries = parseEntries(snapshot.pluginsData, { ...market, revision: snapshot.revision, pluginsData: snapshot.pluginsData }, baseline);
+        this.snapshots.set(key, { revision: snapshot.revision, entries });
       } catch (error) {
         console.warn(`Unable to load plugin market snapshot for ${market.repository}.`, error instanceof Error ? error.message : '');
       }
@@ -136,7 +156,7 @@ export class PluginCatalog {
       const snapshot = this.snapshots.get(snapshotName(market));
       if (!snapshot) continue;
       for (const id of market.plugins) entries.delete(id);
-      for (const entry of snapshot) entries.set(entry.id, entry);
+      for (const entry of snapshot.entries) entries.set(entry.id, entry);
     }
     return [...entries.values()];
   }
@@ -150,26 +170,23 @@ export class PluginCatalog {
     const options = { fetch: this.options.fetch, signal };
     await Promise.all(markets.map(async market => {
       try {
-        const commit = await fetchPluginBytes(
-          `https://api.github.com/repos/${market.repository}/commits/${encodeURIComponent(market.branch)}`, 512 * 1024, options, 10_000,
-        );
-        const { sha: revision } = JSON.parse(commit.toString('utf8'));
-        if (typeof revision !== 'string' || !commitPattern.test(revision)) throw new Error('Marketplace revision is not a full commit SHA.');
+        const key = snapshotName(market);
+        const previous = this.snapshots.get(key);
+        const revision = await marketRevision(market, options, this.options.resolveGitHubCommit ?? resolveGitHubBranch);
+        if (previous?.revision === revision) return;
         const marketPath = market.path.split('/').map(encodeURIComponent).join('/');
         const content = await fetchPluginBytes(
           `https://raw.githubusercontent.com/${market.repository}/${revision}/${marketPath}`, 2 * 1024 * 1024, options, 10_000,
         );
         const snapshot = { ...market, revision, pluginsData: JSON.parse(content.toString('utf8')) };
-        const validated = parseEntries(snapshot.pluginsData, snapshot, baseline);
-        const key = snapshotName(market);
+        const entries = parseEntries(snapshot.pluginsData, snapshot, baseline);
         const path = join(this.settingsDirectory, key);
         await withCredentialFileLock(path, async () => {
           signal?.throwIfAborted();
           await writeCredentialFile(path, JSON.stringify(snapshot) + '\n');
         });
-        if (JSON.stringify(this.snapshots.get(key)) === JSON.stringify(validated)) return;
-        this.snapshots.set(key, validated);
-        this.options.onChange?.();
+        this.snapshots.set(key, { revision, entries });
+        if (JSON.stringify(previous?.entries) !== JSON.stringify(entries)) this.options.onChange?.();
       } catch (error) {
         if (!signal?.aborted) console.warn(`Unable to refresh plugin market ${market.repository}.`, error instanceof Error ? error.message : '');
       }
