@@ -384,6 +384,7 @@ export const zh = {
   'chat.connecting': '正在连接…',
   'chat.restoring': '正在恢复对话…',
   'chat.disconnected': '正在重新连接…',
+  'chat.reconnect': '重新连接',
   'chat.connectionSlow': '连接较慢，正在等待对话恢复…',
   'chat.offline': '已离线，联网后自动恢复',
   'chat.firstSending': '正在发送第一条消息…',

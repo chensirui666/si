@@ -1102,6 +1102,9 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
       : state.snapshot?.running ? 'chat.generating' : waiting ? 'chat.waitingReceipt' : null,
   } as const)[state.connection])
   const status = state.error ? t('chat.sessionReadFailed') : statusKey ? t(statusKey) : ''
+  const reconnectButton = state.connection === 'disconnected' && statusKey !== 'chat.offline' && subscription.current?.reconnect
+    ? <Button type="button" size="sm" variant="outline" onClick={() => subscription.current?.reconnect?.()}>{t('chat.reconnect')}</Button>
+    : null
 
   const modelSelect = <ModelPicker discovery={discovery} selection={selection} model={selectedModel}
     disabled={!discovery?.models.length || selectionBusy || state.connection !== 'ready' || (isNew ? firstPhase !== null : !state.snapshot)}
@@ -1246,6 +1249,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
         <h1 title={session?.name}>{session?.name || t('chat.title')}</h1>
         <div className="chat-header-controls">
           <p className="connection-status" role="status">{stopPending ? t('background.stopping') : status}</p>
+          {reconnectButton}
           {sessionId && <SessionExport key={sessionId} sessionId={sessionId}
             onFailureChange={failed => setExportFailure(current => failed ? sessionId : current === sessionId ? undefined : current)} />}
           {sessionId && <BackgroundTasks sessionId={sessionId} subagents={state.snapshot?.subagents}
@@ -1296,6 +1300,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
           {workspaceNotice && <p className="configuration-error" role="alert"><NoticeText notice={workspaceNotice} /></p>}
           {sessionNotice && <p className="configuration-error" role="alert"><NoticeText notice={sessionNotice} /></p>}
           {listError && <Button variant="ghost" className="self-start" onClick={() => { void refreshSessions() }}>{t('chat.reloadSessions')}</Button>}
+          {isNew && reconnectButton}
           {isNew && firstError && <p className="configuration-error" role="alert"><NoticeText notice={firstError} /></p>}
           {isNew && firstPhase === 'unconfirmed' && <div className="new-session-retry">
             <p className="configuration-error" role="alert">{t('chat.firstUnconfirmed')}</p>

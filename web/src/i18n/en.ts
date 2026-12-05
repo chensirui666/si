@@ -382,6 +382,7 @@ export const en = {
   'chat.connecting': 'Connecting…',
   'chat.restoring': 'Restoring chat…',
   'chat.disconnected': 'Reconnecting…',
+  'chat.reconnect': 'Reconnect',
   'chat.connectionSlow': 'Connection is slow. Waiting for chat to recover…',
   'chat.offline': 'You are offline. Chat will reconnect when you are back online.',
   'chat.firstSending': 'Sending first message…',
