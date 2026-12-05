@@ -436,7 +436,7 @@ it('提交保留完整原文，只发送一次请求并校验 202 回执', async
   await expect(submitMessage(input)).resolves.toEqual(accepted)
   expect(fetch.mock.calls).toEqual([['/api/messages', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }]])
   fetch.mockResolvedValue({ status: 202, ok: true, json: async () => ({ ...accepted, clientMessageId: 'wrong' }) })
-  await expect(submitMessage(input)).rejects.toThrow('提交回执无效')
+  await expect(submitMessage(input)).rejects.toMatchObject({ notice: { key: 'request.sendInvalid' } })
 })
 
 it('明确拒绝带状态码，网络失败保持接收状态未知且没有自动重发', async () => {
@@ -446,7 +446,7 @@ it('明确拒绝带状态码，网络失败保持接收状态未知且没有自�
   const input = { clientMessageId: 'local', modelId: 'deepseek-flash', sessionId, text: 'hello' }
   await expect(submitMessage(input)).rejects.toMatchObject({ status: 409, message: '正在生成' })
   fetch.mockRejectedValue(new Error('network'))
-  await expect(submitMessage(input)).rejects.toMatchObject({ message: '网络请求失败，未确认接收' })
+  await expect(submitMessage(input)).rejects.toMatchObject({ message: '连接中断' })
   expect(fetch).toHaveBeenCalledTimes(2)
 })
 
@@ -500,7 +500,7 @@ it('压缩与普通消息按各自类型校验接收回执', async () => {
   const { submitMessage } = await import('./client')
   const input = { clientMessageId: 'draft', modelId: 'deepseek-flash', sessionId, text: ' /compact ' }
   await expect(submitMessage(input)).resolves.toEqual(receipt)
-  await expect(submitMessage({ ...input, text: '普通问题' })).rejects.toThrow('提交回执无效')
+  await expect(submitMessage({ ...input, text: '普通问题' })).rejects.toMatchObject({ notice: { key: 'request.sendInvalid' } })
   fetch.mockResolvedValue({ status: 202, ok: true, json: async () => ({ kind: 'message', clientMessageId: 'draft', userMessageId: 'u', acceptedSeq: 2 }) })
-  await expect(submitMessage(input)).rejects.toThrow('提交回执无效')
+  await expect(submitMessage(input)).rejects.toMatchObject({ notice: { key: 'request.sendInvalid' } })
 })

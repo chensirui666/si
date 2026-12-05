@@ -105,7 +105,7 @@ test('a slow language read opens in English and can be retried in settings', asy
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
     await expect(page.getByRole('alert')).toHaveText('Could not load the saved language.')
     pending.release()
-    await page.getByRole('button', { name: 'Retry' }).click()
+    await page.getByRole('button', { name: 'Reload', exact: true }).click()
     await expect(page.getByRole('combobox', { name: '语言' })).toHaveText('简体中文')
     await expect(page.getByRole('alert')).toHaveCount(0)
     expect(reads).toBe(2)

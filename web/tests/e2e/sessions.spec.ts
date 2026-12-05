@@ -317,6 +317,57 @@ test('Feature8 运行中的会话可切换、并行与独立中止，重开页�
   }
 })
 
+test('会话列表读取失败时在侧栏重试，并保留已有列表、原会话和草稿', async ({ page }) => {
+  const temporary = await mkdtemp(join(tmpdir(), 'agent-session-list-feedback-'))
+  let backend: Awaited<ReturnType<typeof startBackend>> | undefined
+  try {
+    backend = await startBackend(join(temporary, 'browser-auth.json'))
+    const observed = observe(page)
+    await authorize(page, backend.result.authUrl)
+    const workspaceId = await addWorkspace(page)
+    const sessionId = await seedSession(page, observed, workspaceId)
+    const editor = page.getByRole('textbox', { name: '消息', exact: true })
+    await editor.fill('原会话里的草稿')
+    let allowRead = false
+    await page.route('**/api/sessions', route => allowRead ? route.continue() : route.fulfill({
+      status: 503, json: { error: '测试会话列表暂不可用' },
+    }))
+
+    const url = new URL('/api/sessions', page.url())
+    const created = await page.request.post(url.href, { data: { workspaceId }, headers: { Origin: url.origin } })
+    expect(created.status()).toBe(201)
+    const sidebar = page.getByRole('navigation', { name: '工作区', exact: true })
+    const region = sidebar.locator('.region-feedback')
+    const retry = region.getByRole('button', { name: '重新读取会话', exact: true })
+    const currentRow = sidebar.locator(`[data-session-id="${sessionId}"]`)
+    await expect(region).toHaveAttribute('data-populated', 'true')
+    await expect(region.getByRole('alert')).toHaveText('会话列表暂不可用')
+    await expect(retry).toHaveAccessibleDescription('测试会话列表暂不可用')
+    await expect(currentRow).toHaveAttribute('aria-current', 'page')
+    await expect(editor).toHaveText('原会话里的草稿')
+    allowRead = true
+    await retry.click()
+    await expect(region).toHaveCount(0)
+    await expect(currentRow).toHaveAttribute('aria-current', 'page')
+
+    allowRead = false
+    const beforeReload = observed.snapshots.length
+    await page.reload()
+    await expect(region).toHaveAttribute('data-populated', 'false')
+    await expect(currentRow).toHaveCount(0)
+    allowRead = true
+    await retry.click()
+    await ready(page, observed, beforeReload)
+    expect(observed.snapshots.at(-1)?.sessionId).toBe(sessionId)
+    await expect(region).toHaveCount(0)
+    await expect(currentRow).toHaveAttribute('aria-current', 'page')
+    await expect(editor).toHaveText('原会话里的草稿')
+  } finally {
+    await stop(backend?.child)
+    await rm(temporary, { recursive: true, force: true })
+  }
+})
+
 test('Feature10 22/23/25：服务正常重启后从侧栏回看，由用户主动续聊', async ({ page }) => {
   const temporary = await mkdtemp(join(tmpdir(), 'agent-feature10-restart-'))
   const secret = join(temporary, 'browser-auth.json')

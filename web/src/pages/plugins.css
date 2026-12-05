@@ -10,7 +10,6 @@
 .chat-layout[data-sidebar-expanded="false"] > .plugins-page .plugins-content { padding-top: 64px; }
 .plugins-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; }
 .plugins-header h1 { margin: 0; font: var(--type-page-title); }
-.plugins-load-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .plugins-catalog { container: plugins-catalog / inline-size; display: grid; gap: 24px; margin-top: 28px; }
 .plugin-group { min-width: 0; }
 .plugin-group h2 { margin: 0 0 6px; font: var(--type-section-title); }

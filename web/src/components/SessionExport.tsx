@@ -2,6 +2,7 @@ import { ChevronDownIcon, DownloadIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { getSessionExport, type SessionExportFormat } from '../chat/client'
 import { Button } from './ui/button'
+import { useToast } from './ui/feedback'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './ui/dropdown-menu'
 
 const formats = [
@@ -10,13 +11,13 @@ const formats = [
   { value: 'json', label: 'JSON' },
 ] as const
 
-export function SessionExport({ sessionId, onFailureChange }: { sessionId: string; onFailureChange(failed: boolean): void }) {
+export function SessionExport({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation()
+  const showToast = useToast()
   const label = t('chat.exportConversation')
   const formatLabel = t('chat.exportFormat')
 
   async function download(format: SessionExportFormat) {
-    onFailureChange(false)
     try {
       const { filename, file } = await getSessionExport(sessionId, format)
       const link = document.createElement('a')
@@ -27,7 +28,7 @@ export function SessionExport({ sessionId, onFailureChange }: { sessionId: strin
       setTimeout(() => URL.revokeObjectURL(url), 1000)
       link.click()
     } catch {
-      onFailureChange(true)
+      showToast(t('chat.exportFailed'), { tone: 'error' })
     }
   }
 

@@ -4,6 +4,7 @@ import type { CompactionRecord, ConversationMessage, SaveFailure } from '@agent-
 import type { LocalSubmission } from '../types'
 import { SubmissionRetryButton, type SubmissionRetry } from './SubmissionRetryButton'
 import { SaveFailureNotice } from './SaveFailureNotice'
+import { TaskFailure } from './TaskFailure'
 import { MarkdownText } from './markdown/MarkdownText'
 
 function RecordView({ record, messages, failure }: { record: CompactionRecord; messages: readonly ConversationMessage[]; failure?: SaveFailure }) {
@@ -11,8 +12,11 @@ function RecordView({ record, messages, failure }: { record: CompactionRecord; m
   const format = (value: number) => value.toLocaleString(i18n.language)
   const followup = record.status === 'success' ? messages.find(item => item.id === record.followupMessageId)?.message : undefined
   const input = followup?.role === 'assistant' ? followup.usage?.input : undefined
+  const title = `${t(`compact.trigger.${record.trigger}`)} · ${t(`compact.status.${record.status}`)}`
   return <div className="compaction-record" data-status={record.status} data-compaction-id={record.id}>
-    <div className="compaction-heading">{t(`compact.trigger.${record.trigger}`)} · {t(`compact.status.${record.status}`)}</div>
+    {record.status === 'failed'
+      ? <TaskFailure title={title}>{record.reason}</TaskFailure>
+      : <div className="compaction-heading">{title}</div>}
     {record.status === 'success' ? <>
       <p>{t('compact.estimate', { before: format(record.estimatedBefore), after: format(record.estimatedAfter), reduction: format(record.estimatedBefore - record.estimatedAfter) })}</p>
       <p>{input === undefined ? t('compact.noInput') : t('compact.input', { input: format(input) })}</p>
@@ -27,7 +31,7 @@ function RecordView({ record, messages, failure }: { record: CompactionRecord; m
           <ul aria-label={t(label)} role="list">{paths.map(path => <li key={path}><code className="whitespace-pre-wrap break-all">{path}</code></li>)}</ul>
         </div>)}
       </details>
-    </> : record.status !== 'running' && <p>{record.reason}</p>}
+    </> : record.status !== 'running' && record.status !== 'failed' && <p>{record.reason}</p>}
     {failure && <SaveFailureNotice failure={failure} />}
     {record.summaryUsage && <p>{t('compact.usage', {
       input: record.summaryUsage.input === undefined ? t('common.notReported') : format(record.summaryUsage.input),
@@ -50,10 +54,17 @@ export function CompactionRecords({ records, messages, pending = [], saveFailure
       {records.slice(0, -1).map(record => <RecordView key={record.id} record={record} messages={messages} failure={saveFailures.find(item => item.runId === record.id)} />)}
     </details>}
     {records.at(-1) && <RecordView record={records.at(-1)!} messages={messages} failure={saveFailures.find(item => item.runId === records.at(-1)?.id)} />}
-    {locals.map(local => <div className="compaction-record" key={local.clientMessageId} data-state={local.state}>
-      <div className="compaction-heading">{t('compact.trigger.manual')} · {t(local.accepted ? 'chat.accepted' : local.state === 'pending' ? 'chat.sending' : local.state === 'failed' ? 'chat.sendFailed' : 'chat.notConfirmed')}</div>
-      {local.errorMessage && <p><NoticeText notice={local.errorMessage} /></p>}
-      <SubmissionRetryButton local={local} {...retry} />
-    </div>)}
+    {locals.map(local => {
+      const status = local.accepted ? 'chat.accepted' : local.state === 'pending' ? 'chat.sending'
+        : local.state === 'failed' ? 'chat.sendFailed' : 'chat.notConfirmed'
+      const error = local.errorMessage
+      return <div className="compaction-record" key={local.clientMessageId} data-state={local.state}>
+        <div className="compaction-heading">{t('compact.trigger.manual')} · {t(status)}</div>
+        {error?.key === status
+          ? error.detail && error.detail !== t(status) && <p>{error.detail}</p>
+          : error && <p><NoticeText notice={error} /></p>}
+        <SubmissionRetryButton local={local} {...retry} />
+      </div>
+    })}
   </section>
 }

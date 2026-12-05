@@ -151,14 +151,29 @@ test('生成中只下载已保存的内容，下载失败后可以重试', async
   expect(original).toContain('已经保存的提问')
   expect(original).not.toMatch(/内部思考|尚未保存的生成片段|还没发送的草稿/)
 
+  await page.clock.install()
   await page.route('**/api/sessions/' + sessionId + '/export?format=markdown', route => route.fulfill({
     status: 500,
     json: { error: '受控导出失败' },
   }), { times: 1 })
-  await exportButton(page).click()
-  await expect(page.getByRole('alert').filter({ hasText: '导出对话失败，请重试。' })).toBeVisible()
+  await page.getByRole('button', { name: '导出格式', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Markdown', exact: true }).click()
+  const failed = page.getByRole('status').filter({ hasText: '导出对话失败' })
+  await expect(failed).toBeVisible()
+  await expect(failed).toHaveText('导出对话失败')
+  await expect(failed).toHaveCount(1)
   expect(downloads).toHaveLength(1)
 
+  const section = page.getByRole('combobox', { name: '内容区', exact: true })
+  await section.click()
+  await page.getByRole('option', { name: '定时任务', exact: true }).click()
+  await expect(exportButton(page)).toBeHidden()
+  await expect(failed).toBeVisible()
+  await page.clock.runFor(4100)
+  await expect(failed).toHaveCount(0)
+  await section.click()
+  await page.getByRole('option', { name: '首页', exact: true }).click()
+  await expect(page.getByRole('textbox', { name: '消息', exact: true })).toHaveText('还没发送的草稿')
   const retry = await clickDownload(page, exportButton(page))
   expect(await downloadedText(retry)).toBe(original)
   expect(downloads).toHaveLength(2)

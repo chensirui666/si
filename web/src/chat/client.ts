@@ -4,7 +4,7 @@ import type { BashJobsView, StopBashJobResult, WorkspaceSkills, PermissionMode, 
 import type { QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult } from '@agent-learning/server/protocol'
 import type { AppConnectionCancel, AppConnectionStart, AppConnectionView, ComposioSettingsView } from '@agent-learning/server/protocol'
 import type { GoalControlInput, GoalView } from '@agent-learning/server/protocol'
-import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, ProjectMemoryView, SchedulePatch, ScheduleView, UserMemoryView } from '@agent-learning/server/protocol'
+import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, ProjectMemoryView, ScheduledRunView, SchedulePatch, ScheduleView, UserMemoryView } from '@agent-learning/server/protocol'
 import { RequestError } from '../i18n/messages'
 import type { CopyKey } from '../i18n/en'
 import { applyFrame, goalView, messageAttachment, extensionNotice, initialState, isSkillSource, modelSelection, reasoningEffort, type ChatState, type Subscribe } from './state'
@@ -417,6 +417,20 @@ export async function getSchedules(signal: AbortSignal) {
     { signal })).schedules
 }
 
+export async function getScheduleRuns(id: string, signal: AbortSignal) {
+  return (await requestView(`${schedulePath(id)}/runs`, 'schedule.runs',
+    (value): value is { runs: ScheduledRunView[] } => record(value) && Array.isArray(value.runs)
+      && value.runs.every(run => record(run) && typeof run.id === 'string' && run.scheduleId === id
+        && isTimestamp(run.scheduledAt) && isTimestamp(run.claimedAt)
+        && typeof run.status === 'string' && ['pending', 'submitting', 'accepted', 'skipped', 'failed', 'unknown'].includes(run.status)
+        && (run.reason === undefined || typeof run.reason === 'string')
+        && (run.sessionId === undefined || typeof run.sessionId === 'string')
+        && (run.runId === undefined || typeof run.runId === 'string')
+        && (run.acceptedAt === undefined || isTimestamp(run.acceptedAt))
+        && (run.runStatus === undefined || typeof run.runStatus === 'string' && ['running', 'completed', 'failed', 'aborted', 'interrupted'].includes(run.runStatus))),
+    { signal })).runs
+}
+
 export async function updateSchedule(id: string, patch: SchedulePatch) {
   return (await requestView(schedulePath(id), 'schedule.title',
     (value): value is { schedule: ScheduleView } => record(value) && isSchedule(value.schedule) && value.schedule.id === id,
@@ -736,7 +750,7 @@ export async function submitMessage(input: SubmitMessageRequest): Promise<Submit
 }
 
 export function updateQueuedMessage(sessionId: string, messageId: string, action: QueueAction) {
-  const statuses: QueueResult['status'][] = ['queued', 'steering', 'started', 'deleted', 'delivered', 'missing', 'unavailable']
+  const statuses: QueueResult['status'][] = ['queued', 'steering', 'started', 'deleted', 'delivered', 'undelivered', 'missing', 'unavailable']
   return requestView(`/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(messageId)}`, 'queue.label',
     (value): value is QueueResult => record(value) && statuses.some(status => status === value.status),
     { ...(action.action === 'delete' ? { method: 'DELETE' } : { ...putJson(action), method: 'PATCH' }), signal: AbortSignal.timeout(10_000) })
@@ -806,5 +820,9 @@ export async function reviewPlan(sessionId: string, planId: string, action: Plan
   }
   if (response.ok) return
   const value: unknown = await response.json().catch(() => null)
-  throw new RequestError({ key: 'plan.reviewFailed', detail: record(value) && typeof value.error === 'string' ? value.error : undefined })
+  throw new RequestError({
+    key: 'plan.reviewFailed',
+    status: record(value) && value.code === 'save_rejected' ? undefined : response.status,
+    detail: record(value) && typeof value.error === 'string' ? value.error : undefined,
+  })
 }

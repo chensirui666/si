@@ -5,6 +5,7 @@ import type { InteractionState, SubmitMessageResult } from '@agent-learning/serv
 import type { ChatState, Subscribe } from '../chat/state'
 import { ChatPage as Page } from './ChatPage'
 import { draftKey, recentSessionKey } from '../chat/drafts'
+import { RequestError } from '../i18n/messages'
 import * as client from '../chat/client'
 
 const sessionId = 'session-a'
@@ -136,10 +137,12 @@ it('中止失败显示未确认并重取快照，仍运行时可手工重试，�
   render(<ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={async () => configured} abortMessage={abortMessage} />)
   await act(async () => { source.emit(runningState()) })
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '中止' })) })
-  expect(screen.getByRole('alert')).toHaveTextContent('中止未确认')
+  expect(screen.getByRole('alert')).toHaveTextContent('中止未确认 · 网络失败 · 正在核对会话')
   expect(requestSnapshot).toHaveBeenCalledTimes(1)
   expect(screen.getByRole('button', { name: '中止' })).toBeDisabled()
   await act(async () => { source.emit(runningState()) })
+  expect(screen.getByRole('alert')).toHaveTextContent('中止未确认 · 网络失败')
+  expect(screen.getByRole('alert')).not.toHaveTextContent('正在核对会话')
   expect(screen.getByRole('button', { name: '中止' })).toBeEnabled()
   expect(abortMessage).toHaveBeenCalledTimes(1)
   fireEvent.click(screen.getByRole('button', { name: '中止' }))
@@ -676,6 +679,23 @@ function submissionRow(text: string) {
   const messages = within(screen.getByRole('region', { name: '消息列表' }))
   return within(messages.getByText(text, { exact: true }).closest('li')!)
 }
+
+it('已有消息回执丢失后遇到服务端忙碌，原编号仍可用于核对', async () => {
+  const source = controlled()
+  const submitMessage = vi.fn<typeof client.submitMessage>()
+    .mockRejectedValueOnce(new Error('网络请求失败'))
+    .mockRejectedValueOnce(Object.assign(new RequestError({ key: 'request.busy', status: 409 }), { status: 409 }))
+  render(<ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={async () => configured} submitMessage={submitMessage} />)
+  await act(async () => { source.emit(idle) })
+  const text = '等待确认的消息'
+  const editor = await pasteDraft(text)
+  await act(async () => { fireEvent.keyDown(editor, { key: 'Enter' }) })
+  const retry = submissionRow(text).getByRole('button', { name: '重试发送' })
+  await act(async () => { fireEvent.click(retry) })
+  expect(submissionRow(text).getByText('未确认接收', { exact: true })).toBeVisible()
+  expect(submissionRow(text).getByRole('button', { name: '重试发送' })).toBeEnabled()
+  expect(submitMessage.mock.calls[1]).toEqual(submitMessage.mock.calls[0])
+})
 
 it.each([false, true])('刷新并重试后明确拒绝，草稿保留原文或较新输入，新草稿：%s', async newer => {
   const source = controlled()

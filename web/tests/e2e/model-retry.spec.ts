@@ -12,6 +12,12 @@ const send = async (page: Page, text: string) => {
 }
 const detail = (page: Page) => page.locator('[data-run-detail]').last()
 const answer = (page: Page) => page.locator('.assistant-message').last()
+async function expectRetryReason(page: Page, reason: string) {
+  const record = answer(page).locator('.model-retry-record')
+  await detail(page).press('Enter')
+  await expect(record.locator('.model-retry-reason')).toContainText(reason)
+  await detail(page).press('Enter')
+}
 
 async function setup(page: Page) {
   const dir = await mkdtemp(join(tmpdir(), 'model-recovery-'))
@@ -81,20 +87,20 @@ test('断线后读取同一轮最新重试，收到新正文才替换旧片段',
     app.provider.exchanges[0].delta({ content: '旧片段' })
     await expect(answer(page)).toContainText('旧片段')
     app.provider.exchanges[0].end()
-    await expect(detail(page)).toContainText('第 1/5 次重试 · 上次回复未完成')
+    await expect(detail(page)).toContainText(/正在重试模型请求（1\/5）.*上次回复未完成/)
     const run = app.observed.updates.find(entry => entry.update.run?.status === 'running')!.update.run!.id
     await app.tick(2_000)
     await expect.poll(count).toBe(2)
-    await expect(detail(page)).toHaveText('正在重试 · 第 1/5 次 · 上次回复未完成')
+    await expect(detail(page)).toHaveText('正在重试模型请求（1/5） · 上次回复未完成')
     app.provider.exchanges[1].delta({ reasoning_content: '先准备新回复' })
     await expect(answer(page)).toContainText('旧片段')
     await expect(answer(page)).not.toContainText('先准备新回复')
     app.provider.exchanges[1].end()
-    await expect(detail(page)).toContainText('第 2/5 次重试')
+    await expect(detail(page)).toContainText('正在重试模型请求（2/5）')
     block = true
     await socket!.close()
     await upstream!.close()
-    await expect(page.getByText('正在重新连接…', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '重新连接', exact: true })).toBeVisible()
     await expect(detail(page)).toHaveCount(0)
     await app.tick(3_000)
     await expect.poll(count).toBe(3)
@@ -103,7 +109,7 @@ test('断线后读取同一轮最新重试，收到新正文才替换旧片段',
     block = false
     const after = app.observed.snapshots.length
     await ready(page, app.observed, after, false)
-    await expect(detail(page)).toContainText('第 3/5 次重试')
+    await expect(detail(page)).toContainText('正在重试模型请求（3/5）')
     expect(app.observed.snapshots.at(-1)?.snapshot.running).toMatchObject({ runId: run, retry: { attempt: 3 } })
     expect(count()).toBe(3)
     await app.tick(5_000)
@@ -125,13 +131,13 @@ test('120 秒等待和已发出的重试都可中止', async ({ page }) => {
   const count = () => app.provider.exchanges.length + app.provider.rejected
   const abort = async () => {
     await page.getByRole('button', { name: '中止', exact: true }).click()
-    await expect(detail(page)).toHaveText('已停止 · 本轮已取消')
+    await expect(detail(page)).toHaveText('本轮已停止')
     await expect.poll(() => app.observed.updates.at(-1)?.update.run?.status).toBe('aborted')
   }
   try {
     app.provider.rejectOnce({ status: 429, retryAfter: '120' })
     await send(page, '等待时停止')
-    await expect(detail(page)).toContainText('模型服务限制了请求')
+    await expectRetryReason(page, '模型服务限制了请求')
     await app.tick(61_000)
     expect(count()).toBe(1)
     await abort()
@@ -140,9 +146,9 @@ test('120 秒等待和已发出的重试都可中止', async ({ page }) => {
 
     app.provider.rejectOnce({ status: 418 })
     await send(page, '发出后停止')
-    await expect(detail(page)).toContainText('模型请求异常（HTTP 418）')
+    await expectRetryReason(page, '模型请求异常（HTTP 418）')
     await app.tick(2_000)
-    await expect(detail(page)).toHaveText('正在重试 · 第 1/5 次')
+    await expect(detail(page)).toHaveText('正在重试模型请求（1/5）')
     await expect.poll(count).toBe(3)
     await abort()
     await expect.poll(() => app.provider.exchanges[0].closed).toBe(true)
@@ -157,7 +163,8 @@ test('HTTP 418 在一秒后用同一输入恢复原轮，明确配额耗尽直�
   try {
     app.provider.rejectOnce({ status: 418 })
     await send(page, '暂时请求失败')
-    await expect(detail(page)).toHaveText('模型请求异常（HTTP 418） · 1 秒后进行第 1/5 次重试')
+    await expect(detail(page)).toHaveText('正在重试模型请求（1/5） · 1 秒')
+    await expectRetryReason(page, '模型请求异常（HTTP 418）')
     const run = app.observed.updates.find(entry => entry.update.run?.status === 'running')!.update.run!.id
     await app.tick(999)
     expect(count()).toBe(1)
@@ -171,7 +178,7 @@ test('HTTP 418 在一秒后用同一输入恢复原轮，明确配额耗尽直�
 
     app.provider.rejectOnce({ status: 429, code: 'insufficient_quota', retryAfter: '60' })
     await send(page, '配额耗尽')
-    await expect(detail(page)).toHaveText('回复失败 · 模型服务配额已用尽，请检查账户额度')
+    await expect(detail(page)).toHaveText('本轮运行失败 模型服务配额已用尽，请检查账户额度')
     await expect.poll(() => app.observed.updates.at(-1)?.update.run).toMatchObject({ status: 'failed' })
     await app.tick(120_000)
     expect(count()).toBe(3)
@@ -187,7 +194,7 @@ test('5 次重试保留已写文件和工具回填，刷新保留失败原因，
     await expect.poll(count).toBe(1)
     exchanges[0].delta({ content: '未完成的旧正文' })
     exchanges[0].end()
-    await expect(detail(page)).toContainText('第 1/5 次重试')
+    await expect(detail(page)).toContainText('正在重试模型请求（1/5）')
     await app.tick(2_000)
     await expect.poll(count).toBe(2)
     exchanges[1].delta({ tool_calls: [{ index: 0, id: 'only-write', type: 'function', function: {
@@ -206,18 +213,22 @@ test('5 次重试保留已写文件和工具回填，刷新保留失败原因，
       attempt.delta({ content: '失败片段' })
       attempt.end()
       if (i < 5) {
-        await expect(detail(page)).toContainText(`第 ${i + 1}/5 次重试`)
+        await expect(detail(page)).toContainText(`正在重试模型请求（${i + 1}/5）`)
         await app.tick(20_000)
         await expect.poll(count).toBe(4 + i)
       }
     }
-    await expect(detail(page)).toHaveText('回复失败 · 模型回复中断，已重试 5 次')
+    await expect(detail(page)).toHaveText('本轮运行失败 模型回复中断')
     const failed = app.observed.updates.find(entry => entry.update.run?.status === 'failed')!.update.run!
     expect(count()).toBe(8)
     const preceding = app.observed.snapshots.length
     await page.reload()
     await ready(page, app.observed, preceding, false)
-    await expect(detail(page)).toHaveText('回复失败 · 模型回复中断，已重试 5 次')
+    await expect(detail(page)).toHaveText('本轮运行失败 模型回复中断')
+    const retryHistory = answer(page).locator('.model-retry-record')
+    await expect(retryHistory.locator('summary')).toHaveText('已重试模型请求（5 次）')
+    await retryHistory.locator('summary').press('Enter')
+    await expect(retryHistory.locator('.model-retry-reason')).toContainText('模型回复中断')
     const snapshot = app.observed.snapshots.at(-1)!.snapshot
     expect(snapshot.runs).toContainEqual(expect.objectContaining({ id: failed.id, status: 'failed', modelId: 'deepseek-flash' }))
     expect(snapshot.messages.filter(entry => entry.message.role === 'toolResult')).toHaveLength(1)
@@ -255,7 +266,7 @@ test('服务进程在重试等待中退出，历史已中断且保留工具结�
     app.provider.exchanges[0].finish('tool_calls')
     await expect.poll(() => app.provider.exchanges.length).toBe(2)
     app.provider.exchanges[1].end()
-    await expect(detail(page)).toContainText('第 1/5 次重试')
+    await expect(detail(page)).toContainText('正在重试模型请求（1/5）')
     await app.restart()
     const state = app.observed.snapshots.at(-1)!.snapshot
     expect(state.running).toBeNull()
@@ -266,5 +277,39 @@ test('服务进程在重试等待中退出，历史已中断且保留工具结�
     expect(await readFile(join(app.dir, 'durable.txt'), 'utf8')).toBe('durable')
     await app.tick(120_000)
     expect(app.provider.exchanges).toHaveLength(2)
+  } finally { await app.close() }
+})
+
+test('单项工具失败仍完成本轮，重新打开会话后保留原失败工具和回答', async ({ page }) => {
+  const app = await setup(page)
+  try {
+    await send(page, '读取一个不存在的文件')
+    await expect.poll(() => app.provider.exchanges.length).toBe(1)
+    app.provider.exchanges[0]!.delta({ tool_calls: [{ index: 0, id: 'missing-file', type: 'function', function: {
+      name: 'read', arguments: '{"path":"missing-feedback.txt"}',
+    } }] })
+    app.provider.exchanges[0]!.finish('tool_calls')
+    await expect.poll(() => app.provider.exchanges.length).toBe(2)
+    const model = app.provider.exchanges[1]!
+    expect(model.body.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'missing-file' })
+    model.delta({ content: '读取失败，仍保留这条回答' })
+    model.finish()
+
+    const check = async () => {
+      await expect(answer(page).getByText('读取失败，仍保留这条回答')).toBeVisible()
+      await expect(answer(page).locator('.task-failure')).toHaveCount(0)
+      const process = answer(page).locator('.process-group > summary')
+      await process.press('Enter')
+      const tool = answer(page).locator('.tool-block').filter({ hasText: 'missing-feedback.txt' })
+      await expect(tool.locator('.tool-status')).toHaveText('失败')
+      await tool.locator('summary').press('Enter')
+      await expect(tool.locator('.tool-result')).toBeVisible()
+    }
+    await expect.poll(() => app.observed.updates.at(-1)?.update.run?.status).toBe('completed')
+    await check()
+    const preceding = app.observed.snapshots.length
+    await page.reload()
+    await ready(page, app.observed, preceding, false)
+    await check()
   } finally { await app.close() }
 })

@@ -1,12 +1,12 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { ManagedSkillView, PluginView } from '@agent-learning/server/protocol'
 import { getPersonalSkills } from '../chat/client'
 import { Button } from '../components/ui/button'
-import { InlineFeedback } from '../components/ui/feedback'
+import { RegionFeedback } from '../components/ui/feedback'
 import { Switch } from '../components/ui/switch'
-import { errorNotice, NoticeText, type Notice } from '../i18n/messages'
+import { errorNotice, type Notice } from '../i18n/messages'
 import { PluginAppRow, PluginIcon } from './PluginAppRow'
 import { PluginSkills } from './PluginSkills'
 
@@ -25,9 +25,14 @@ type Props = {
   onPlugin(id: string): void
   onToggle(plugin: PluginView, enabled: boolean): void
   onSkillChanged(): void
+  readError?: Notice | null
+  onRetry(): void
+  renderFeedback(plugin: PluginView): ReactNode
+  toggleBlocked(id: string): boolean
 }
 
-export function PluginSettings({ plugins, tab, skillRevision, busy, onTab, onBack, onPlugin, onToggle, onSkillChanged }: Props) {
+export function PluginSettings({ plugins, tab, skillRevision, busy, onTab, onBack, onPlugin, onToggle, onSkillChanged,
+  readError, onRetry, renderFeedback, toggleBlocked }: Props) {
   const { t, i18n } = useTranslation()
   const domId = useId()
   const installed = plugins?.filter(plugin => plugin.installed)
@@ -52,16 +57,18 @@ export function PluginSettings({ plugins, tab, skillRevision, busy, onTab, onBac
     </div>
     {tab !== 'mcp' && <div className="plugin-settings-panel" role="tabpanel" id={`${domId}-panel`} aria-labelledby={`${domId}-${tab}`}>
       {tab === 'skills' ? <PersonalSkills revision={skillRevision} onSaved={onSkillChanged} />
-        : installed && <section className="plugin-group">
+        : <section className="plugin-group">
           <h2>{t('plugins.installed')}</h2>
-          {!installed.length && <p className="settings-help">{t('plugins.noInstalled')}</p>}
+          {readError && <RegionFeedback notice={readError} populated={!!installed?.length} onRetry={onRetry} />}
+          {installed?.length === 0 && !readError && <p className="settings-help">{t('plugins.noInstalled')}</p>}
           <ul className="plugin-management-list">
-            {installed.map(plugin => {
+            {installed?.map(plugin => {
               const copy = (!i18n.language.startsWith('zh') && plugin.english) || plugin
               return <PluginAppRow key={plugin.id} name={copy.name} description={copy.description}
                 icon={<PluginIcon src={plugin.logoUrl} fallbackSrc={plugin.composerIconUrl} />}
                 onOpen={() => onPlugin(plugin.id)} trailing={<ChevronRightIcon aria-hidden="true" />}
-                action={<Switch className="plugin-row-toggle" checked={plugin.enabled} disabled={busy} aria-label={t('mcp.toggle', { name: copy.name })}
+                feedback={renderFeedback(plugin)}
+                action={<Switch className="plugin-row-toggle" checked={plugin.enabled} disabled={busy || toggleBlocked(plugin.id)} aria-label={t('mcp.toggle', { name: copy.name })}
                   onCheckedChange={enabled => onToggle(plugin, enabled)} />} />
             })}
           </ul>
@@ -88,10 +95,7 @@ function PersonalSkills({ revision, onSaved }: { revision: number; onSaved(): vo
   }, [revision, retry])
 
   return <>
-    {notice && <div className="plugins-load-error">
-      <InlineFeedback role="alert"><NoticeText notice={notice} /></InlineFeedback>
-      <Button variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}>{t('mcp.refresh')}</Button>
-    </div>}
+    {notice && <RegionFeedback notice={notice} populated={!!skills?.length} onRetry={() => setRetry(value => value + 1)} />}
     {!skills && !notice && <p role="status" className="settings-help">{t('plugins.skillLoading')}</p>}
     {skills && <PluginSkills skills={skills} onSaved={item => {
       setSkills(list => list?.map(skill => skill.id === item.id ? item : skill))

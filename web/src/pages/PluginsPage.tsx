@@ -3,11 +3,11 @@ import { ChevronLeftIcon, DownloadIcon, EllipsisIcon, LoaderCircleIcon, PlugIcon
 import { useTranslation } from 'react-i18next'
 import type { ManagedSkillView, McpServerView, PluginView } from '@agent-learning/server/protocol'
 import { deletePlugin, enablePlugin, installPlugin, updatePlugin } from '../chat/client'
-import { errorNotice, NoticeText, type Notice } from '../i18n/messages'
+import { errorNotice, NoticeText, writeOutcomeUncertain, type Notice } from '../i18n/messages'
 import { Button } from '../components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
-import { InlineFeedback, ToastProvider, useToast } from '../components/ui/feedback'
+import { InlineFeedback, RegionFeedback } from '../components/ui/feedback'
 import { SidebarDismiss } from '../components/ui/sidebar'
 import { Switch } from '../components/ui/switch'
 import { AppConnections } from './AppConnections'
@@ -74,11 +74,13 @@ const categoryNames: Record<string, string> = {
   'data & analytics': 'plugins.group.data',
 }
 
-function OfficialPluginCatalog({ plugins, busy, onOpen, onToggle }: {
+function OfficialPluginCatalog({ plugins, busy, onOpen, onToggle, renderFeedback, toggleBlocked }: {
   plugins: PluginView[]
   busy: boolean
   onOpen(id: string): void
   onToggle(plugin: PluginView, enabled: boolean): void
+  renderFeedback(plugin: PluginView): ReactNode
+  toggleBlocked(id: string): boolean
 }) {
   const { t, i18n } = useTranslation()
   const catalogId = useId()
@@ -107,7 +109,8 @@ function OfficialPluginCatalog({ plugins, busy, onOpen, onToggle }: {
               icon={<PluginIcon src={plugin.logoUrl} fallbackSrc={plugin.composerIconUrl} />}
               onOpen={() => onOpen(plugin.id)}
               trailing={!plugin.installed && <PlusIcon className="plugin-row-add" aria-hidden="true" strokeWidth={1.5} />}
-              action={plugin.installed && <Switch className="plugin-row-toggle" checked={plugin.enabled} disabled={busy}
+              feedback={renderFeedback(plugin)}
+              action={plugin.installed && <Switch className="plugin-row-toggle" checked={plugin.enabled} disabled={busy || toggleBlocked(plugin.id)}
                 aria-label={t('mcp.toggle', { name: copy.name })} onCheckedChange={enabled => onToggle(plugin, enabled)} />} />
           })}
         </ul>
@@ -138,29 +141,26 @@ export function PluginsSidebar({ plugins, selection, onSelect }: PluginCatalog) 
 
 type Props = PluginCatalog & {
   hidden: boolean
-  error: Notice | null
+  pluginError?: Notice | null
+  mcpError?: Notice | null
   servers: McpServerView[] | null
   skillRevision: number
   refreshServers(options?: { requireCurrent?: boolean }): Promise<McpServerView[] | undefined>
-  refreshPlugins(): Promise<PluginView[] | undefined>
+  refreshPlugins(options?: { requireCurrent?: boolean }): Promise<PluginView[] | undefined>
   onPluginChange(view: PluginView): void
   onSkillChanged(): void
   onRemoved(id: string): void
   openComposioSettings(trigger: HTMLButtonElement): void
 }
 
-export function PluginsPage(props: Props) {
-  return <ToastProvider visible={!props.hidden}>
-    <PluginsPageContent {...props} />
-  </ToastProvider>
-}
+type PluginAction = 'install' | 'toggle' | 'update' | 'uninstall'
+type PluginFeedback = { action: PluginAction; notice: Notice; check?: () => Promise<void> }
 
-function PluginsPageContent({ plugins, servers, selection, onSelect, refreshServers, refreshPlugins, onPluginChange, onSkillChanged, onRemoved,
-  error, hidden, skillRevision, openComposioSettings }: Props) {
+export function PluginsPage({ plugins, servers, selection, onSelect, refreshServers, refreshPlugins, onPluginChange, onSkillChanged, onRemoved,
+  pluginError, mcpError, hidden, skillRevision, openComposioSettings }: Props) {
   const { t, i18n } = useTranslation()
-  const showToast = useToast()
   const [removing, setRemoving] = useState<PluginView>()
-  const [notice, setNotice] = useState<Notice>()
+  const [feedback, setFeedback] = useState<Record<string, PluginFeedback | undefined>>({})
   const [busy, setBusy] = useState(false)
   const [connection, setConnection] = useState<McpConnectionTarget>()
   const [installIssue, setInstallIssue] = useState<McpConnectionIssue>()
@@ -173,21 +173,28 @@ function PluginsPageContent({ plugins, servers, selection, onSelect, refreshServ
     await Promise.all([refreshPlugins(), refreshServers()])
   }, [refreshPlugins, refreshServers])
 
-  const pending = startedInstalls.size > 0 || plugins?.some(plugin => plugin.installation?.status === 'preparing' || plugin.update?.status === 'preparing'
-    || plugin.mcp.some(component => component.status === 'preparing'))
+  const pending = plugins?.some(plugin => plugin.installation?.status === 'preparing' || plugin.update?.status === 'preparing'
+    || plugin.mcp.some(component => component.status === 'preparing')
+    || startedInstalls.has(plugin.id) && plugin.installed && firstMcpSetup(plugin, servers) === 'pending')
   useEffect(() => {
-    if (!pending || hidden) return
-    const timer = window.setInterval(() => { void refresh() }, 1000)
-    return () => window.clearInterval(timer)
-  }, [hidden, pending, refresh])
+    if (!pending || busy) return
+    let stopped = false
+    let timer = window.setTimeout(() => { void poll() }, 1000)
+    async function poll() {
+      await refresh()
+      if (!stopped) timer = window.setTimeout(() => { void poll() }, 1000)
+    }
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+    }
+  }, [busy, pending, refresh])
 
   useEffect(() => {
     for (const plugin of plugins ?? []) {
       if (!startedInstalls.has(plugin.id)) continue
       if (plugin.installation?.status === 'failed') {
         startedInstalls.delete(plugin.id)
-        const label = t(plugin.installation.failure === 'download' ? 'plugins.downloadFailed' : 'plugins.installFailed')
-        showToast([label, plugin.installation.error].filter(Boolean).join(' · '), { tone: 'error' })
       }
     }
 
@@ -203,10 +210,9 @@ function PluginsPageContent({ plugins, servers, selection, onSelect, refreshServ
         return
       }
     }
-  }, [connection, hidden, plugins, servers, showToast, startedInstalls, t])
+  }, [connection, hidden, plugins, servers, startedInstalls])
 
   function select(value: PluginSelection) {
-    setNotice(undefined)
     onSelect(value)
   }
 
@@ -214,40 +220,76 @@ function PluginsPageContent({ plugins, servers, selection, onSelect, refreshServ
     onSelect({ kind: 'settings', tab: 'mcp', service })
   }, [onSelect])
 
-  async function run(operation: () => Promise<void>, fallback: Notice['key'] = 'settings.updateFailed') {
+  async function run(operation: () => Promise<void>) {
     if (actionLock.current) return
     setBusy(true)
     actionLock.current = true
-    setNotice(undefined)
     try { await operation() }
-    catch (failure) { setNotice(errorNotice(fallback, failure)) }
     finally {
-      await refresh()
       actionLock.current = false
       setBusy(false)
     }
   }
 
-  function setEnabled(plugin: PluginView, enabled: boolean) {
+  function remember(id: string, value?: PluginFeedback) {
+    setFeedback(current => ({ ...current, [id]: value }))
+  }
+
+  function change(plugin: PluginView, action: PluginAction, fallback: Notice['key'], write: () => Promise<void>,
+    committed: (latest: PluginView | undefined) => boolean, onVerified?: (latest: PluginView | undefined) => void) {
     void run(async () => {
+      remember(plugin.id)
+      try {
+        await write()
+      } catch (failure) {
+        const cause = errorNotice(fallback, failure)
+        const notice: Notice = { key: fallback, detail: cause.detail }
+        if (!writeOutcomeUncertain(cause)) {
+          remember(plugin.id, { action, notice })
+          return
+        }
+        async function check() {
+          const result = await refreshPlugins({ requireCurrent: true })
+          if (!result) {
+            remember(plugin.id, { action, notice, check })
+            return
+          }
+          const latest = result.find(item => item.id === plugin.id)
+          if (committed(latest)) {
+            remember(plugin.id)
+            onVerified?.(latest)
+          } else remember(plugin.id, { action, notice })
+        }
+        remember(plugin.id, { action, notice, check })
+        await check()
+      }
+    })
+  }
+
+  function setEnabled(plugin: PluginView, enabled: boolean) {
+    change(plugin, 'toggle', 'settings.updateFailed', async () => {
       onPluginChange(await enablePlugin(plugin.id, enabled))
       onSkillChanged()
+      void refreshServers()
+    }, latest => latest?.enabled === enabled, () => {
+      onSkillChanged()
+      void refreshServers()
     })
   }
 
   function install(plugin: PluginView) {
-    if (actionLock.current) return
-    const received = installPlugin(plugin.id)
-    void run(async () => {
-      try {
-        const result = await received
-        startedInstalls.add(plugin.id)
-        onPluginChange(result)
-        if (result.installed) onSkillChanged()
-      } catch (error) {
-        const message = errorNotice('plugins.installFailed', error)
-        showToast([t('plugins.installFailed'), message.detail].filter(Boolean).join(' · '), { tone: 'error' })
+    function accepted(result: PluginView) {
+      if (result.installation?.status !== 'failed') startedInstalls.add(plugin.id)
+      onPluginChange(result)
+      if (result.installed) {
+        onSkillChanged()
+        void refreshServers()
       }
+    }
+    change(plugin, 'install', 'plugins.installFailed', async () => {
+      accepted(await installPlugin(plugin.id))
+    }, latest => !!latest && (latest.installed || latest.installation !== undefined), latest => {
+      if (latest) accepted(latest)
     })
   }
 
@@ -258,7 +300,26 @@ function PluginsPageContent({ plugins, servers, selection, onSelect, refreshServ
   }
 
   const copy = official && pluginCopy(official, i18n.language)
-  const noticeText = (message: Notice) => <InlineFeedback role="alert"><NoticeText notice={message} /></InlineFeedback>
+  const renderFeedback = (plugin: Pick<PluginView, 'id' | 'installation'>, action?: PluginAction) => {
+    const current = feedback[plugin.id]
+    if (current && (action === undefined || current.action === action)) {
+      const check = current.check
+      if (check) return <div className="feedback-with-action">
+        <InlineFeedback tone="warning" role="status">{t('plugins.changeUnconfirmed')}</InlineFeedback>
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => void run(check)}>{t('schedule.checkAgain')}</Button>
+      </div>
+      const cleanup = current.notice.key === 'plugins.cleanupFailed' || current.notice.key === 'plugins.cleanupUnconfirmed'
+      return <InlineFeedback tone={cleanup ? 'warning' : 'error'} role={cleanup ? 'status' : 'alert'}>
+        <NoticeText notice={current.notice} />
+      </InlineFeedback>
+    }
+    if ((!action || action === 'install') && plugin.installation?.status === 'failed') {
+      const key = plugin.installation.failure === 'download' ? 'plugins.downloadFailed' : 'plugins.installFailed'
+      return <InlineFeedback role="alert"><NoticeText notice={{ key, detail: plugin.installation.error }} /></InlineFeedback>
+    }
+  }
+  const isChecking = (id: string) => !!feedback[id]?.check
+  const reloadPlugins = () => { void refreshPlugins() }
   const back = selection.kind === 'official' && selection.fromSettings ? { kind: 'settings', tab: 'plugins' } as const : { kind: 'catalog' } as const
   const mcpSettings = selection.kind === 'settings' && selection.tab === 'mcp' ? selection : undefined
   const mcpScope = hidden ? undefined : official ? `plugin:${official.id}`
@@ -286,25 +347,28 @@ function PluginsPageContent({ plugins, servers, selection, onSelect, refreshServ
             {updating && <span className="plugin-update-progress" role="status" aria-label={t('plugins.updating')}>
               <LoaderCircleIcon className="plugin-install-spinner" aria-hidden="true" />
             </span>}
-            <Switch ref={detailSwitch} checked={official.enabled} disabled={busy} aria-label={t('mcp.toggle', { name: copy.name })}
+            <Switch ref={detailSwitch} checked={official.enabled} disabled={busy || isChecking(official.id)} aria-label={t('mcp.toggle', { name: copy.name })}
               onCheckedChange={enabled => setEnabled(official, enabled)} />
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild><Button ref={more} variant="ghost" size="icon-sm"
-                aria-label={t('mcp.moreActions')} disabled={busy}><EllipsisIcon aria-hidden="true" /></Button></DropdownMenuTrigger>
+                aria-label={t('mcp.moreActions')} disabled={busy || isChecking(official.id)}><EllipsisIcon aria-hidden="true" /></Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end" onCloseAutoFocus={event => { if (removing) event.preventDefault() }}>
                 <DropdownMenuItem className="delete-provider" onSelect={() => {
-                  setNotice(undefined)
+                  if (feedback[official.id]?.action === 'uninstall') remember(official.id)
                   setRemoving(official)
                 }}>{t('plugins.uninstall')}</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-          </> : official.available && <Button size="sm" disabled={installing} aria-busy={installing || undefined}
+          </> : official.available && <Button size="sm" disabled={installing || isChecking(official.id)} aria-busy={installing || undefined}
             onClick={() => install(official)}>
             {installing ? <LoaderCircleIcon className="plugin-install-spinner" aria-hidden="true" /> : <DownloadIcon aria-hidden="true" />}
             {t('plugins.install')}
           </Button>}
         </div>
       </header>
+      {pluginError && !isChecking(official.id) && <RegionFeedback notice={pluginError} populated onRetry={reloadPlugins} />}
+      {renderFeedback(official, official.installed ? 'toggle' : 'install')}
+      {!removing && renderFeedback(official, 'uninstall')}
       {!!official.mcp.length && <section className="plugin-profile-section" aria-labelledby="plugin-profile-mcp">
         <h2 id="plugin-profile-mcp">{t('plugins.mcp')}</h2>
         {renderRows(official.id)}
@@ -325,11 +389,13 @@ function PluginsPageContent({ plugins, servers, selection, onSelect, refreshServ
           {official.publisher && <><dt>{t('plugins.publisher')}</dt><dd>{official.publisher}</dd></>}
           {homepage && <><dt>{t('plugins.website')}</dt><dd><a href={homepage} target="_blank" rel="noopener noreferrer">{homepage}</a></dd></>}
         </dl>
-        {official.update?.status === 'failed' && <div className="plugins-load-error">
-          <InlineFeedback role="alert">{t('plugins.updateFailed')}{official.update.error && ` · ${official.update.error}`}</InlineFeedback>
-          {official.available && <Button variant="outline" size="sm" disabled={busy} onClick={() => void run(async () => {
-            onPluginChange(await updatePlugin(official.id))
-          }, 'plugins.updateFailed')}>{t('plugins.update')}</Button>}
+        {(official.update?.status === 'failed' || feedback[official.id]?.action === 'update') && <div className="feedback-with-action">
+          {renderFeedback(official, 'update') ?? <InlineFeedback role="alert">{t('plugins.updateFailed')}{official.update?.status === 'failed' && ` · ${official.update.error}`}</InlineFeedback>}
+          {official.available && <Button variant="outline" size="sm" disabled={busy || isChecking(official.id)} onClick={() => {
+            change(official, 'update', 'plugins.updateFailed', async () => {
+              onPluginChange(await updatePlugin(official.id))
+            }, latest => !!latest?.installed && latest.update?.status !== 'available')
+          }}>{t('plugins.update')}</Button>}
         </div>}
       </section>
     </article>
@@ -337,10 +403,6 @@ function PluginsPageContent({ plugins, servers, selection, onSelect, refreshServ
 
   return <section className="plugins-page" aria-label={t('plugins.title')} hidden={hidden}>
     <div className="plugins-content">
-      {error && <div className="plugins-load-error">
-        {noticeText(error)}<Button variant="outline" size="sm" onClick={() => void refresh()}>{t('mcp.refresh')}</Button>
-      </div>}
-      {notice && !removing && noticeText(notice)}
       {selection.kind === 'catalog' && <>
         <header className="plugins-header">
           <h1>{t('plugins.catalog')}</h1>
@@ -348,8 +410,11 @@ function PluginsPageContent({ plugins, servers, selection, onSelect, refreshServ
             <SettingsIcon aria-hidden="true" />{t('plugins.settings')}
           </Button>
         </header>
-        {!plugins && !error && <p className="settings-help" role="status">{t('plugins.loading')}</p>}
-        {plugins && <OfficialPluginCatalog plugins={plugins} busy={busy} onOpen={id => select({ kind: 'official', id })} onToggle={setEnabled} />}
+        {pluginError && !plugins?.some(plugin => plugin.available && isChecking(plugin.id)) && <RegionFeedback notice={pluginError}
+          populated={!!plugins?.some(plugin => plugin.available)} onRetry={reloadPlugins} />}
+        {!plugins && !pluginError && <p className="settings-help" role="status">{t('plugins.loading')}</p>}
+        {plugins && <OfficialPluginCatalog plugins={plugins} busy={busy} onOpen={id => select({ kind: 'official', id })} onToggle={setEnabled}
+          renderFeedback={renderFeedback} toggleBlocked={isChecking} />}
       </>}
       <AppConnections catalogVisible={!hidden && selection.kind === 'catalog'}
         selectedAppId={!hidden && selection.kind === 'app' ? selection.id : undefined}
@@ -359,13 +424,19 @@ function PluginsPageContent({ plugins, servers, selection, onSelect, refreshServ
         tab={selection.tab} skillRevision={skillRevision} busy={busy}
         onTab={tab => select({ kind: 'settings', tab })} onBack={() => select({ kind: 'catalog' })}
         onPlugin={id => select({ kind: 'official', id, fromSettings: true })}
-        onToggle={setEnabled} onSkillChanged={onSkillChanged} />}
+        onToggle={setEnabled} onSkillChanged={onSkillChanged} readError={pluginError} onRetry={reloadPlugins}
+        renderFeedback={plugin => renderFeedback(plugin, 'toggle')} toggleBlocked={isChecking} />}
       <PluginMcpSettings plugins={plugins} servers={servers} visible={!hidden && !!mcpSettings} selected={mcpSettings?.service}
-        onSelect={selectMcp} refreshServers={refreshServers} refreshPlugins={refreshPlugins} onRemoved={onRemoved}
+        onSelect={selectMcp} refreshServers={refreshServers} refreshPlugins={refreshPlugins} onRemoved={onRemoved} readError={mcpError}
         scope={mcpScope} installIssue={installIssue} connection={connection} showConnection={!hidden}
         onConnection={setConnection} renderPluginDetail={renderPluginDetail}
         restorePluginFocus={() => detailSwitch.current?.focus()} />
-      {selection.kind === 'official' && plugins && !official && <Button variant="ghost" onClick={() => select(back)}>{t('plugins.catalog')}</Button>}
+      {selection.kind === 'official' && !official && <>
+        <Button variant="ghost" onClick={() => select(back)}>{t('plugins.catalog')}</Button>
+        {renderFeedback({ id: selection.id }, 'uninstall') ?? (pluginError
+          ? <RegionFeedback notice={pluginError} populated={false} onRetry={reloadPlugins} />
+          : plugins && <RegionFeedback notice={{ key: 'plugins.missing' }} populated={false} onRetry={reloadPlugins} />)}
+      </>}
     </div>
     {removing && <Dialog open onOpenChange={open => { if (!open && !busy) setRemoving(undefined) }}>
       <DialogContent className="form-dialog" closeLabel={t('common.close')} onCloseAutoFocus={event => {
@@ -374,16 +445,23 @@ function PluginsPageContent({ plugins, servers, selection, onSelect, refreshServ
       }}>
         <DialogTitle>{t('plugins.uninstallTitle', { name: pluginCopy(removing, i18n.language).name })}</DialogTitle>
         <DialogDescription>{t('plugins.uninstallDescription')}</DialogDescription>
-        {notice && noticeText(notice)}
+        {renderFeedback(removing, 'uninstall')}
         <div className="provider-actions">
           <Button variant="outline" disabled={busy} onClick={() => setRemoving(undefined)}>{t('common.cancel')}</Button>
-          <Button variant="outline" className="delete-provider" disabled={busy} onClick={() => void run(async () => {
-            const result = await deletePlugin(removing.id)
-            setRemoving(undefined)
-            if (result.error) setNotice({ key: 'plugins.cleanupFailed', detail: result.error })
-            onSkillChanged()
-            if (selection.kind === 'official' && selection.fromSettings) onSelect({ kind: 'settings', tab: 'plugins' })
-          })}>{t(busy ? 'common.deleting' : 'plugins.uninstall')}</Button>
+          <Button variant="outline" className="delete-provider" disabled={busy || isChecking(removing.id)} onClick={() => {
+            const plugin = removing
+            function finish(detail?: string, verified = false) {
+              setRemoving(undefined)
+              if (detail || verified) remember(plugin.id, { action: 'uninstall', notice: {
+                key: detail ? 'plugins.cleanupFailed' : 'plugins.cleanupUnconfirmed', detail,
+              } })
+              onSkillChanged()
+              void refresh()
+              if (selection.kind === 'official' && selection.fromSettings && !detail && !verified) onSelect({ kind: 'settings', tab: 'plugins' })
+            }
+            change(plugin, 'uninstall', 'settings.updateFailed', async () => finish((await deletePlugin(plugin.id)).error),
+              latest => !latest?.installed, () => finish(undefined, true))
+          }}>{t(busy ? 'common.deleting' : 'plugins.uninstall')}</Button>
         </div>
       </DialogContent>
     </Dialog>}

@@ -1,0 +1,35 @@
+.schedule-run-records {
+  width: var(--message-column-width, 100%);
+  margin: 6px auto 0;
+  min-width: 0;
+  color: var(--secondary-text);
+  font: var(--type-support);
+}
+.schedule-run-records > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  width: fit-content;
+  list-style: none;
+  cursor: pointer;
+}
+.schedule-run-records > summary::-webkit-details-marker { display: none; }
+.schedule-run-records > summary svg { flex: none; width: 14px; height: 14px; }
+.schedule-run-records[open] > summary svg:last-child { transform: rotate(180deg); }
+.schedule-run-content {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.schedule-run-content > ol {
+  max-height: 235px;
+  overflow-y: auto;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.schedule-run-content > ol > li { padding: 6px 0; overflow-wrap: anywhere; }
+.schedule-run-content li + li { border-top: 1px solid var(--border); }
+.schedule-run-content li > p, .schedule-run-content .task-failure { margin: 2px 0 0; }
+.schedule-run-content time { font: var(--type-detail); color: var(--muted-text); }

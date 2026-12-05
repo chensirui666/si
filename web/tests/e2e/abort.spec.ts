@@ -46,7 +46,7 @@ for (const mode of ['node', 'vite'] as const) {
       expect(await response.json()).toMatchObject({ handled: true })
       expect(abortRequests).toBe(1)
       await expect.poll(() => provider.exchanges[0]!.closed).toBe(true)
-      await expect(page.locator('.assistant-message')).toContainText('已取消')
+      await expect(page.locator('.assistant-message').getByRole('alert')).toHaveText('本轮已停止')
       await expect(page.locator('.assistant-message')).toContainText('已经生成的部分内容。')
       await expect(send).toBeEnabled()
       await expect(editor).toHaveText('停止时保留的新草稿')

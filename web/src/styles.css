@@ -45,6 +45,11 @@
   --control-border: #8a8a85;
   --success: #167544;
   --error: #b42318;
+  --feedback-radius: 10px;
+  --feedback-danger-edge: #e6b6ae;
+  --feedback-danger-wash: #fbefec;
+  --feedback-warning-ink: #805315;
+  --feedback-warning-wash: #faf3e5;
   --skill-prefix-color: #2554c7;
   font: var(--type-control);
   letter-spacing: 0;
@@ -269,7 +274,7 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 @media (hover: hover) {
   .schedule-row:has(.schedule-list-button:hover) { background: var(--interaction); }
 }
-.schedule-row > .schedule-error { grid-column: 1 / -1; padding-inline: 8px; font: var(--type-support); }
+.schedule-row > .schedule-entry-feedback { grid-column: 1 / -1; padding-inline: 8px; }
 .schedule-row-actions { width: var(--sidebar-action-width); color: var(--secondary-text); }
 .schedule-row-actions[data-state="open"] { background: var(--interaction); }
 .schedule-row[data-selected="true"] .schedule-row-actions:is(:hover, [data-state="open"]) { background: var(--border); }
@@ -278,9 +283,8 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .schedule-groups .schedule-list-button { width: 100%; height: auto; padding: 8px 0 8px var(--sidebar-row-inset); display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; background: transparent; text-align: start; }
 .schedule-list-button > .schedule-meta { overflow: hidden; text-overflow: ellipsis; }
 .schedule-meta { color: var(--secondary-text); font: var(--type-support); }
-.schedule-actions, .schedule-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.schedule-error, .schedule-notice > p { overflow-wrap: anywhere; }
-.schedule-error, .schedule-notice > p { color: var(--error); }
+.schedule-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.schedule-error { color: var(--error); overflow-wrap: anywhere; }
 .schedule-editor { display: grid; gap: 12px; }
 .schedule-prompt-field { display: grid; gap: 8px; }
 .schedule-prompt-field [data-slot="textarea"] { border-color: var(--border); }
@@ -530,12 +534,10 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .markdown-code { min-width: 0; border-radius: 8px; background: var(--surface); }
 .markdown-code-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 4px 12px; border-bottom: 1px solid var(--border); font: var(--type-detail); color: var(--secondary-text); }
 .markdown-code-header > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.markdown-copy-error { padding: 4px 12px 0; }
 .markdown-text :not(pre) > code { padding: 1px 4px; border-radius: 4px; background: var(--surface); }
 .markdown-text img { max-width: 100%; height: auto; }
 .response-actions { display: flex; margin-block-start: 6px; }
 .markdown-copy { display: inline-flex; align-items: center; }
-.markdown-copy-feedback { padding-inline: 6px; }
 .response-actions, .markdown-table-actions { color: var(--secondary-text); }
 .markdown-table { position: relative; max-width: 100%; overflow-wrap: normal; }
 .markdown-table-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
@@ -674,12 +676,10 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
   padding: 3px 6px; border: 1px solid var(--border); border-radius: 8px;
   color: var(--secondary-text); background: var(--surface); font: var(--type-detail);
 }
-.draft-attachment > .attachment-file { border: 0; padding: 0; }
 .attachment-file svg { width: 14px; height: 14px; flex: none; }
 .attachment-file span, .reference-draft > span, .session-reference-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .attachment-preview { display: inline-flex; }
 .attachment-preview img { width: 52px; height: 46px; object-fit: cover; border-radius: 5px; border: 1px solid var(--border); }
-.attachment-error { color: var(--error); max-width: 200px; }
 .composer-add-trigger { anchor-name: --composer-add-trigger; }
 .composer-add-menu {
   position: fixed; position-anchor: --composer-add-trigger; inset: auto;

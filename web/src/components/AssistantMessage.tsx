@@ -8,6 +8,7 @@ import { CopyMarkdownButton } from './markdown/CopyMarkdownButton'
 import { ModelRequestDetail } from './ModelRequestDetail'
 import { QuestionRecord } from './QuestionRecord'
 import { RunStatus } from './RunStatus'
+import { TaskFailure } from './TaskFailure'
 
 export type AssistantEntry = { id: string; message: Message }
 export type ToolResults = ReadonlyMap<string, ReadonlyMap<number, ConversationMessage>>
@@ -153,7 +154,7 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
   const retry = showRetry ? running?.retry : undefined
   const last = messages.at(-1)?.message
   const detailMessage = last && (last.stopReason === 'length' || last.stopReason === 'aborted'
-    || last.stopReason === 'error' && last.failure) ? last : undefined
+    || last.stopReason === 'error' && (last.failure || last.errorCode !== 'context_overflow' || !running)) ? last : undefined
   const separateSummary = retry || detailMessage
   let activityRun = separateSummary ? undefined : run
   function flushProcess() {
@@ -234,7 +235,9 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
       : message.stopReason === 'error' ? 'assistant.failed' : null
     if (ending) {
       flushProcess()
-      rows.push(<p key={`${id}:ending`} className="message-ending" role={message.stopReason === 'error' || message.stopReason === 'aborted' ? 'alert' : undefined}><NoticeText notice={{ key: ending, detail: message.errorMessage }} /></p>)
+      rows.push(message.stopReason === 'error'
+        ? <TaskFailure key={`${id}:ending`} title={t('assistant.turnFailed')}>{message.errorMessage}</TaskFailure>
+        : <p key={`${id}:ending`} className="message-ending" role={message.stopReason === 'aborted' ? 'alert' : undefined}><NoticeText notice={{ key: ending, detail: message.errorMessage }} /></p>)
     }
   }
   flushProcess()
@@ -254,13 +257,16 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
     reply.push(text)
   }
   const summaryRun = separateSummary ? run : activityRun
+  const durationOnly = detailMessage?.stopReason === 'error' || detailMessage?.stopReason === 'aborted'
   const markdown = reply.join('\n\n')
   return <div className="assistant-message" ref={response}>
-    {summaryRun && <p className="run-status-line"><RunStatus run={summaryRun} /></p>}
-    <ModelRequestDetail retry={retry} ending={detailMessage} />
+    {summaryRun && (!durationOnly || summaryRun.finishedAt !== undefined) && <p className="run-status-line">
+      <RunStatus run={summaryRun} durationOnly={durationOnly} />
+    </p>}
     {rows.map(row => 'steps' in row
       ? <ProcessGroup key={row.key} running={running !== null} run={row.run}>{row.steps}</ProcessGroup> : row)}
     {goalAnswer}
+    <ModelRequestDetail retry={retry} ending={detailMessage} />
     {!running && markdown.trim() && <div className="response-actions">
       <CopyMarkdownButton label={t('markdown.copyResponse')} markdown={markdown}
         getElements={() => response.current?.querySelectorAll(':scope > [data-response-text]') ?? []} />

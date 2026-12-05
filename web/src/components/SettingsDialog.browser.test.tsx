@@ -125,8 +125,11 @@ test('设置弹窗约束键盘焦点，Escape 关闭后返回入口并清空 Key
 test('网页工具分别选择能力服务商，保存共用 Key 后再编辑没有旧 Key', async ({ mount, page }) => {
   const tavily = { id: 'tavily', name: 'Tavily', capabilities: ['search', 'fetch'], status: { state: 'missing' } }
   let view = { searchProvider: 'tavily', fetchProvider: 'tavily', providers: [tavily, { id: 'search-only', name: '测试搜索', capabilities: ['search'], status: { state: 'missing' } }] }
+  let blockCheck = false
+  let deletes = 0
   await page.route('**/api/web/settings', route => {
     if (route.request().method() === 'PUT') view = { ...view, ...route.request().postDataJSON() }
+    if (blockCheck) return route.fulfill({ status: 503, json: { error: '暂时无法重新读取配置' } })
     return route.fulfill({ json: view })
   })
   await page.route('**/api/web/providers/tavily', route => {
@@ -136,6 +139,11 @@ test('网页工具分别选择能力服务商，保存共用 Key 后再编辑没
       expect(route.request().postDataJSON()).toEqual({ apiKey: 'example-tavily-key' })
     }
     view = { ...view, providers: [{ ...tavily, status: { state: deleting ? 'missing' : 'configured' } }, view.providers[1]] }
+    if (deleting) {
+      deletes++
+      blockCheck = true
+      return route.abort('connectionreset')
+    }
     return route.fulfill({ json: view })
   })
   await mount(<ChatPageHarness />)
@@ -175,7 +183,14 @@ test('网页工具分别选择能力服务商，保存共用 Key 后再编辑没
   await expect(remove).toBeFocused()
   await remove.click()
   await confirm.getByRole('button', { name: '删除', exact: true }).click()
+  const check = confirm.getByRole('button', { name: '重新核对', exact: true })
+  await expect(check).toBeEnabled()
+  await expect(confirm.getByRole('status')).toHaveText('设置变更未确认')
+  await expect(page.locator('.settings-content .region-feedback').filter({ hasText: '暂时无法重新读取配置' })).toHaveCount(0)
+  blockCheck = false
+  await check.click()
   await expect(confirm).toHaveCount(0)
+  expect(deletes).toBe(1)
   await expect(card.getByRole('img', { name: '未配置' })).toBeVisible()
   await expect(edit).toBeFocused()
   await expect(search).toHaveText('测试搜索')
@@ -195,13 +210,16 @@ test('切换英文后，已有错误摘要更新并保留诊断原文', async ({
       connection: 'ready', slow: false, error: 'Provider quota exceeded', snapshot: null,
     } }))
   })
-  await expect(page.getByRole('alert')).toHaveText('无法读取会话 · Provider quota exceeded')
+  const error = page.getByRole('alert')
+  await expect(error.getByText('无法读取会话', { exact: true })).toBeVisible()
+  await expect(error.getByText('Provider quota exceeded', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('combobox', { name: '语言' }).click()
   await page.getByRole('option', { name: 'English' }).click()
   await expect(page.getByRole('combobox', { name: 'Language' })).toBeEnabled()
   await page.keyboard.press('Escape')
-  await expect(page.getByRole('alert')).toHaveText('Could not load the chat · Provider quota exceeded')
+  await expect(error.getByText('Could not load the chat', { exact: true })).toBeVisible()
+  await expect(error.getByText('Provider quota exceeded', { exact: true })).toBeVisible()
 })
 
 test('默认权限保存失败后，显示重读确认的原值', async ({ mount, page }) => {
@@ -237,6 +255,40 @@ test('默认权限保存回执断开后，按重读结果显示已保存的值',
   await page.getByRole('option', { name: '只读', exact: true }).click()
   await expect(permission).toHaveText('只读')
   await expect(dialog.getByRole('alert')).toHaveCount(0)
+})
+
+test('默认权限结果未确认时保留原值，重新核对只读取一次', async ({ mount, page }) => {
+  let saved = 'normal'
+  let temporarilyUnreadable = false
+  let writes = 0
+  await page.route('**/api/settings/permission', route => {
+    if (route.request().method() === 'PUT') {
+      writes++
+      saved = route.request().postDataJSON().defaultPermissionMode
+      temporarilyUnreadable = true
+      return route.abort('connectionreset')
+    }
+    return temporarilyUnreadable ? route.abort('connectionreset') : route.fulfill({ json: { defaultPermissionMode: saved } })
+  })
+  await mount(<ChatPageHarness />)
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  const permission = dialog.getByRole('combobox', { name: '权限', exact: true })
+  await expect(permission).toHaveText('普通')
+  await permission.click()
+  await page.getByRole('option', { name: '只读', exact: true }).click()
+  await expect(permission).toBeDisabled()
+  await expect(permission).toHaveText('普通')
+  const notice = dialog.getByText('设置变更未确认', { exact: true })
+  await expect(notice).toBeVisible()
+  await expect(notice).toHaveCount(1)
+  const check = dialog.getByRole('button', { name: '重新核对', exact: true })
+  await expect(check).toBeEnabled()
+  temporarilyUnreadable = false
+  await check.click()
+  await expect(permission).toHaveText('只读')
+  await expect(notice).toHaveCount(0)
+  expect(writes).toBe(1)
 })
 
 test('个性化开关等服务端确认，关闭后仍可编辑个人记忆且冲突保留草稿', async ({ mount, page }) => {
@@ -332,9 +384,16 @@ test('项目摘要展开显示笔记地址，最后一条删除成功后移除�
 
 test('个性化读取失败可重试，保存失败保留已确认的开关值', async ({ mount, page }) => {
   let reads = 0
+  let writes = 0
+  let readable = true
+  let enabled = true
   await page.route('**/api/settings/memory', route => {
-    if (route.request().method() === 'GET' && ++reads > 1) {
-      return route.fulfill({ json: { memoryEnabled: true } })
+    if (route.request().method() === 'GET') {
+      if (++reads > 1 && readable) return route.fulfill({ json: { memoryEnabled: enabled } })
+    } else if (++writes === 2) {
+      enabled = false
+      readable = false
+      return route.abort()
     }
     return route.fulfill({ status: 500, json: { error: '本机记忆设置不可用' } })
   })
@@ -351,4 +410,52 @@ test('个性化读取失败可重试，保存失败保留已确认的开关值',
   await expect(panel.getByRole('alert')).toContainText('无法保存记忆开关')
   await expect(memorySwitch).toBeChecked()
   await expect(memorySwitch).toBeEnabled()
+
+  await memorySwitch.click()
+  const recheck = panel.getByRole('button', { name: '重新核对', exact: true })
+  await expect(recheck).toBeEnabled()
+  await expect(memorySwitch).toBeChecked()
+  await expect(memorySwitch).toBeDisabled()
+  readable = true
+  await recheck.click()
+  await expect(memorySwitch).not.toBeChecked()
+  await expect(memorySwitch).toBeEnabled()
+  await expect(recheck).toHaveCount(0)
+  expect(writes).toBe(2)
+})
+
+test('个人摘要保存未确认，关闭再打开仍可核对原草稿', async ({ mount, page }) => {
+  let readable = true
+  let saved = { markdown: '原摘要', revision: 4 }
+  let writes = 0
+  await page.route('**/api/memory/user', route => {
+    if (route.request().method() === 'GET') return readable ? route.fulfill({ json: saved }) : route.abort()
+    writes++
+    expect(route.request().postDataJSON()).toEqual({ markdown: '本次编辑的内容', expectedRevision: 4 })
+    saved = { markdown: '本次编辑的内容', revision: 5 }
+    readable = false
+    return route.abort()
+  })
+
+  await mount(<ChatPageHarness />)
+  const manage = page.getByRole('button', { name: '管理用户摘要', exact: true })
+  const dialog = page.getByRole('dialog', { name: '用户摘要', exact: true })
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('button', { name: '个性化', exact: true }).click()
+  await manage.click()
+  const editor = dialog.getByRole('textbox', { name: 'Markdown', exact: true })
+  await editor.fill('本次编辑的内容')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  const recheck = dialog.getByRole('button', { name: '重新核对', exact: true })
+  await expect(recheck).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await manage.click()
+  await expect(editor).toHaveValue('本次编辑的内容')
+  await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
+  readable = true
+  await recheck.click()
+  await expect(dialog.getByRole('status')).toContainText('摘要已保存')
+  await expect(editor).toHaveValue('本次编辑的内容')
+  expect(writes).toBe(1)
 })

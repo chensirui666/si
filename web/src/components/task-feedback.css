@@ -1,0 +1,68 @@
+.model-retry-record {
+  margin-block: 6px;
+  color: var(--secondary-text);
+  font: var(--type-support);
+}
+.model-retry-record > summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 24px;
+  padding-block: 2px;
+  border-radius: 4px;
+  list-style: none;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.model-retry-record > summary:hover { color: var(--foreground); }
+.model-retry-record > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.model-retry-record > summary::-webkit-details-marker { display: none; }
+.model-retry-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+.model-retry-record > summary svg { width: 16px; height: 16px; margin-top: 2px; flex: none; }
+.model-retry-record > summary .retry-chevron { width: 12px; height: 12px; margin-top: 4px; }
+.model-retry-record[open] .retry-chevron { transform: rotate(180deg); }
+.model-retry-reason {
+  margin: 2px 0 0 8px;
+  padding-inline-start: 13px;
+  border-inline-start: 1px solid var(--border);
+  color: var(--secondary-text);
+  overflow-wrap: anywhere;
+}
+.model-retry-reason > span { color: var(--foreground); }
+
+.task-failure {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  gap: 6px;
+  margin-block: 6px;
+  padding-block: 2px;
+  color: var(--secondary-text);
+  font: var(--type-support);
+  overflow-wrap: anywhere;
+}
+.task-failure::before,
+.tool-status[data-result="failure"]::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--error);
+}
+.task-failure::before { justify-self: center; margin-block-start: 6px; }
+.task-failure > div { display: flex; flex-wrap: wrap; gap: 1px 8px; min-width: 0; }
+.task-failure strong { color: var(--error); font-weight: 600; }
+.task-failure > div > span { min-width: 0; }
+.tool-status[data-result="failure"]::before {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 5px;
+  vertical-align: .1em;
+}

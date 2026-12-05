@@ -121,6 +121,9 @@ export function MessageList({ messages, activeContent = [], running = null, show
             const first = row.type === 'assistant' && taskRuns.has(runId) && !shown.has(runId)
             const lateReply = row.type === 'user' && row.clientMessageId ? lateReplies.get(row.clientMessageId) : undefined
             const local = row.type === 'user' ? row.local : undefined
+            const submissionStatus = local?.accepted ? 'chat.accepted' : local?.state === 'pending' ? 'chat.sending'
+              : local?.state === 'failed' ? 'chat.sendFailed' : 'chat.notConfirmed'
+            const submissionError = local?.errorMessage
             const waiting = row.type === 'user' && (row.pendingSteering || local?.accepted?.kind === 'steering')
             const submitting = local?.mode === 'steer' && local.state === 'pending' && !local.accepted
             const steeringStatus = waiting ? t('chat.steeringWaiting') : submitting ? t('chat.steerSending') : undefined
@@ -148,8 +151,10 @@ export function MessageList({ messages, activeContent = [], running = null, show
                   <span className="sr-only">{steeringStatus}</span>
                 </span>}
                 {local && !steeringStatus && <div className="submission-status" data-state={local.state}>
-                  <span>{t(local.accepted ? 'chat.accepted' : local.state === 'pending' ? 'chat.sending' : local.state === 'failed' ? 'chat.sendFailed' : 'chat.notConfirmed')}</span>
-                  {local.errorMessage && <p><NoticeText notice={local.errorMessage} /></p>}
+                  <span>{t(submissionStatus)}</span>
+                  {submissionError?.key === submissionStatus
+                    ? submissionError.detail && submissionError.detail !== t(submissionStatus) && <p>{submissionError.detail}</p>
+                    : submissionError && <p><NoticeText notice={submissionError} /></p>}
                   <SubmissionRetryButton local={local} {...retry} />
                 </div>}
               </>}

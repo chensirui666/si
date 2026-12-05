@@ -37,11 +37,13 @@ it('没有后续 input 时保持未知，失败及中止记录不显示节省量
 it('手动压缩就地重试原提交，并在记录同步后移除重试', () => {
   const submission: LocalSubmission = {
     kind: 'compaction', sessionId: 'session', clientMessageId: 'original', modelId: 'model',
-    text: '/compact', state: 'unconfirmed',
+    text: '/compact', state: 'unconfirmed', errorMessage: { key: 'chat.notConfirmed', detail: '连接中断' },
   }
   const onRetrySubmission = vi.fn()
   const { rerender } = render(<CompactionRecords records={[]} messages={[]} pending={[submission]} canRetrySubmission={() => true} onRetrySubmission={onRetrySubmission} />)
   const records = screen.getByRole('region', { name: '压缩记录' })
+  expect(within(records).getAllByText(/未确认接收/)).toHaveLength(1)
+  expect(within(records).getByText('连接中断')).toBeVisible()
   fireEvent.click(within(records).getByRole('button', { name: '重试发送' }))
   expect(onRetrySubmission).toHaveBeenCalledWith(submission)
   rerender(<CompactionRecords records={[{ ...success, clientMessageId: 'original' }]} messages={[]} pending={[submission]} canRetrySubmission={() => true} onRetrySubmission={onRetrySubmission} />)

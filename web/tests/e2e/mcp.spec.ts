@@ -41,12 +41,12 @@ for (const scenario of ['首次找到移除结果', '回读先失败', '服务�
       return
     }
     if (scenario === '回读先失败') {
-      await expect(dialog.getByRole('status')).toContainText('暂时无法确认服务是否已移除。')
+      await expect(dialog.getByRole('status')).toHaveText('服务移除未确认')
       await expect(remove).toBeDisabled()
       unavailable = false
       await dialog.getByRole('button', { name: '重新核对', exact: true }).click()
     }
-    await expect(dialog.getByRole('status')).toContainText('已确认服务登记移除，本机凭据是否清理仍未确认。')
+    await expect(dialog.getByRole('status')).toHaveText('服务已移除，本机凭据清理未确认')
     await expect(remove).toHaveCount(0)
     await dialog.getByRole('button', { name: '完成', exact: true }).click()
     await expect(dialog).toHaveCount(0)
@@ -99,7 +99,7 @@ test('MCP 删除核对以先到的新版列表为准，迟到的旧列表不会�
     await expect(listRow).toHaveCount(0)
     releaseOldRead()
 
-    await expect(dialog.getByRole('status')).toContainText('已确认服务登记移除')
+    await expect(dialog.getByRole('status')).toHaveText('服务已移除，本机凭据清理未确认')
     await expect(remove).toHaveCount(0)
     await expect(dialog.getByRole('alert')).toHaveCount(0)
   } finally {

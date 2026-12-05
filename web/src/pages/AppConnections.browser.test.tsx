@@ -328,7 +328,8 @@ test('换账号准备工具期间保留原有列表开关，取消后仍启用',
   await expect(listToggle).toBeChecked()
 })
 
-test('取消时服务端确认账号已切换，详情提示完成并保留启用状态', async ({ page, mount }) => {
+test('取消时服务端确认账号已切换，离开详情后仍能看到浮层', async ({ page, mount }) => {
+  await page.clock.install()
   const attemptId = crypto.randomUUID()
   const enabled = { ...disconnected, status: 'enabled', hasAccount: true, enabled: true } as const
   let view: AppConnectionView = { ...enabled, status: 'connecting', attemptId, progress: { phase: 'preparing' } }
@@ -338,22 +339,46 @@ test('取消时服务端确认账号已切换，详情提示完成并保留启�
     view = enabled
     return route.fulfill({ json: { app: view, outcome: 'already_switched' } })
   })
-  await page.route(appsPath + '/gmail/disable', route => {
-    view = { ...enabled, status: 'disabled', enabled: false }
-    return route.fulfill({ json: { app: view } })
-  })
-
   await mount(<ChatPageHarness />)
   const gmail = await openGmail(page)
   await gmail.getByRole('button', { name: '取消', exact: true }).click()
-  const receipt = gmail.getByRole('status').filter({ hasText: '账号切换已完成。' })
+  const receipt = page.getByRole('status').filter({ hasText: '账号切换已完成。' })
   const toggle = gmail.getByRole('switch', { name: '启用 Gmail', exact: true })
   await expect(receipt).toBeVisible()
   await expect(gmail.getByRole('alert')).toHaveCount(0)
   await expect(toggle).toBeChecked()
-  await toggle.click()
-  await expect(toggle).not.toBeChecked()
+  await gmail.getByRole('button', { name: '官方插件', exact: true }).click()
+  await expect(receipt).toBeVisible()
+  await page.clock.runFor(4100)
   await expect(receipt).toHaveCount(0)
+})
+
+test('停用应用回执丢失时只核对目录，服务端确认后更新开关', async ({ page, mount }) => {
+  let view: AppConnectionView = { ...disconnected, status: 'enabled', hasAccount: true, enabled: true }
+  let unreadable = false
+  let writes = 0
+  await page.route(appsPath, route => unreadable ? route.abort() : route.fulfill({ json: { apps: [view] } }))
+  await page.route(appsPath + '/gmail/disable', route => {
+    writes++
+    unreadable = true
+    view = { ...view, status: 'disabled', enabled: false }
+    return route.abort()
+  })
+
+  await mount(<ChatPageHarness />)
+  const gmail = await openGmail(page)
+  const toggle = gmail.getByRole('switch', { name: '启用 Gmail', exact: true })
+  await toggle.click()
+  const recheck = gmail.getByRole('button', { name: '重新核对', exact: true })
+  await expect(recheck).toBeEnabled()
+  await expect(toggle).toBeChecked()
+  await expect(toggle).toBeDisabled()
+  unreadable = false
+  await recheck.click()
+  await expect(toggle).not.toBeChecked()
+  await expect(toggle).toBeEnabled()
+  await expect(recheck).toHaveCount(0)
+  expect(writes).toBe(1)
 })
 
 test('进入插件页时服务端已有授权进度，工具就绪后仍会同步应用开关', async ({ page, mount }) => {

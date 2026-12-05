@@ -7,7 +7,9 @@ import { cancelAppConnection, getAppConnections, startAppConnection, updateAppCo
 import { reserveAuthorizationPopup } from '../components/McpSettings'
 import { Button } from '../components/ui/button'
 import { Switch } from '../components/ui/switch'
-import { InlineFeedback } from '../components/ui/feedback'
+import { InlineFeedback, RegionFeedback, useToast } from '../components/ui/feedback'
+import type { CopyKey } from '../i18n/en'
+import { errorNotice, writeOutcomeUncertain } from '../i18n/messages'
 import { PluginAppRow, PluginIcon } from './PluginAppRow'
 
 type ConfigurationLink = (trigger: HTMLButtonElement) => void
@@ -49,12 +51,13 @@ export function AppConnections({ catalogVisible, selectedAppId, onOpen, onBack, 
       pending = true
       const revision = updated.current
       try {
-        const result = await getAppConnections(controller.signal)
+        const result = await getAppConnections(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]))
         if (controller.signal.aborted || revision !== updated.current) return
+        updated.current++
         setApps(result)
         setReadFailed(false)
       } catch {
-        if (!controller.signal.aborted) setReadFailed(true)
+        if (!controller.signal.aborted && revision === updated.current) setReadFailed(true)
       } finally { pending = false }
     }
     function refreshOnFocus() { if (document.visibilityState === 'visible') void refresh() }
@@ -75,6 +78,18 @@ export function AppConnections({ catalogVisible, selectedAppId, onOpen, onBack, 
     setApps(previous => previous?.map(item => item.id === app.id ? app : item))
   }
 
+  async function verify(id: string) {
+    const revision = updated.current
+    const result = await getAppConnections(AbortSignal.timeout(5000))
+    if (revision !== updated.current) return undefined
+    const app = result.find(item => item.id === id)
+    if (!app) return undefined
+    updated.current++
+    setApps(result)
+    setReadFailed(false)
+    return app
+  }
+
   useLayoutEffect(() => {
     if (!catalogVisible || !returnTo.current) return
     returnTo.current.focus()
@@ -83,15 +98,14 @@ export function AppConnections({ catalogVisible, selectedAppId, onOpen, onBack, 
 
   function retry() { setReload(value => value + 1) }
 
-  const readFailure = readFailed && <div className="plugins-load-error">
-    <InlineFeedback role="alert">{t('apps.readFailed')}</InlineFeedback>
-    <Button variant="outline" size="sm" onClick={retry}>{t('common.retry')}</Button>
-  </div>
+  const selected = apps?.some(app => app.id === selectedAppId)
+  const readFailure = (populated: boolean) => readFailed && <RegionFeedback
+    notice={{ key: 'apps.readFailed' }} populated={populated} onRetry={retry} />
 
   return <>
     <section ref={catalog} className="plugin-group app-connections" aria-labelledby="app-connections-heading" hidden={!catalogVisible}>
       <h2 id="app-connections-heading">{t('apps.title')}</h2>
-      {catalogVisible && readFailure}
+      {catalogVisible && readFailure(Boolean(apps?.length))}
       {apps && <ul className="plugins-grid" role="list" aria-labelledby="app-connections-heading">
         {apps.map(app => <AppConnection key={app.id} app={app} visible={selectedAppId === app.id} detailTarget={detailTarget}
           onOpen={trigger => {
@@ -101,10 +115,16 @@ export function AppConnections({ catalogVisible, selectedAppId, onOpen, onBack, 
           }} onBack={() => {
             returnTo.current = openedFrom.current
             onBack()
-          }} openConfiguration={openConfiguration} update={update} refresh={retry} readFailure={readFailure} />)}
+          }} openConfiguration={openConfiguration} update={update} verify={verify} refresh={retry} readFailure={readFailure(true)} />)}
       </ul>}
     </section>
     <div ref={setDetailTarget} hidden={selectedAppId === undefined} />
+    {selectedAppId !== undefined && !selected && <section className="plugin-detail plugin-profile">
+      <Button variant="ghost" size="sm" className="plugin-back" onClick={onBack}>
+        <ChevronLeftIcon aria-hidden="true" />{t('plugins.catalog')}
+      </Button>
+      {readFailed ? readFailure(false) : apps && <RegionFeedback notice={{ key: 'apps.detailMissing' }} populated={false} onRetry={retry} />}
+    </section>}
   </>
 }
 
@@ -112,6 +132,11 @@ type Attempt = { id: string; popup: Window | null }
 type Waiting = { kind: 'waiting'; attempt: Attempt; url?: string; watchPopup?: boolean }
 type Action = { kind: 'connect'; attempt: Attempt } | Waiting | { kind: 'update' }
 type AppUpdate = 'disable' | 'disconnect' | 'retry-cleanup' | { cancelAttemptId: string }
+type AppCheck = {
+  label: CopyKey
+  matches: (result: AppConnectionView) => boolean
+  authorizationAttempt?: string
+}
 
 function AuthorizationCountdown({ expiresAt }: { expiresAt: number }) {
   const { t } = useTranslation()
@@ -123,7 +148,7 @@ function AuthorizationCountdown({ expiresAt }: { expiresAt: number }) {
   return <span className="settings-help">{t('question.remaining', { seconds: Math.max(0, Math.ceil((expiresAt - now) / 1000)) })}</span>
 }
 
-function AppConnection({ app, visible, detailTarget, onOpen, onBack, openConfiguration, update, refresh, readFailure }: {
+function AppConnection({ app, visible, detailTarget, onOpen, onBack, openConfiguration, update, verify, refresh, readFailure }: {
   app: AppConnectionView
   visible: boolean
   detailTarget: HTMLDivElement | null
@@ -131,13 +156,16 @@ function AppConnection({ app, visible, detailTarget, onOpen, onBack, openConfigu
   onBack(): void
   openConfiguration: ConfigurationLink
   update(app: AppConnectionView): void
+  verify(id: string): Promise<AppConnectionView | undefined>
   refresh(): void
   readFailure: ReactNode
 }) {
   const { t } = useTranslation()
+  const toast = useToast()
   const [action, setAction] = useState<Action>()
-  const [failed, setFailed] = useState(false)
-  const [alreadySwitched, setAlreadySwitched] = useState(false)
+  const [failed, setFailed] = useState<{ label: CopyKey; unchanged?: boolean }>()
+  const [verification, setVerification] = useState<AppCheck>()
+  const [lostAuthorization, setLostAuthorization] = useState<string>()
   const active = useRef<Action>(undefined)
   const backButton = useRef<HTMLButtonElement>(null)
   const rowButton = useRef<HTMLButtonElement>(null)
@@ -145,7 +173,8 @@ function AppConnection({ app, visible, detailTarget, onOpen, onBack, openConfigu
   const attemptId = app.attemptId ?? attempt?.id
   const progress = app.progress
   const connecting = action?.kind === 'connect' || app.status === 'connecting'
-  const busy = !!action && action.kind !== 'waiting'
+  const checking = action?.kind === 'update' && verification !== undefined
+  const busy = !!verification || !!action && action.kind !== 'waiting'
   const showSwitch = !connecting && (app.status === 'enabled' || app.status === 'disabled')
   const checked = app.enabled ?? (app.status === 'enabled')
 
@@ -199,14 +228,38 @@ function AppConnection({ app, visible, detailTarget, onOpen, onBack, openConfigu
     setAction(next)
   }
 
+  async function checkResult(check: AppCheck, waiting?: Waiting) {
+    const current = { kind: 'update' } as const
+    changeAction(current)
+    setVerification(check)
+    try {
+      const next = await verify(app.id)
+      if (active.current !== current || !next) return
+      if ((next.error !== undefined && next.error !== app.error) || check.matches(next)) {
+        setVerification(undefined)
+        if (check.authorizationAttempt && next.attemptId === check.authorizationAttempt) {
+          setLostAuthorization(next.attemptId)
+        }
+      } else if (!check.authorizationAttempt) {
+        setVerification(undefined)
+        setFailed({ label: check.label, unchanged: true })
+      }
+    } catch {
+      // Keep the operation unconfirmed so Retry only reads the current state.
+    } finally {
+      if (active.current === current) changeAction(waiting)
+    }
+  }
+
   async function connect(replaceAccount = false, showDetails?: () => void) {
-    if (active.current) return
+    if (active.current || verification) return
+    const label = replaceAccount ? 'apps.replaceAccount' : 'apps.connect'
     const popup = app.status === 'disabled' && !replaceAccount ? null : reserveAuthorizationPopup()
     const attempt = { id: crypto.randomUUID(), popup }
     const current = { kind: 'connect', attempt } as const
     changeAction(current)
-    setFailed(false)
-    setAlreadySwitched(false)
+    setFailed(undefined)
+    setLostAuthorization(undefined)
     try {
       const result = await startAppConnection(app.id, attempt.id, replaceAccount)
       if (active.current !== current) return
@@ -227,49 +280,66 @@ function AppConnection({ app, visible, detailTarget, onOpen, onBack, openConfigu
       } else { popup?.close() }
       changeAction({ kind: 'waiting', attempt, url, watchPopup })
       if (result.authorization) showDetails?.()
-    } catch {
+    } catch (error) {
       if (active.current !== current) return
       popup?.close()
-      setFailed(true)
-      changeAction()
-      refresh()
       showDetails?.()
+      if (writeOutcomeUncertain(errorNotice('apps.actionFailed', error))) {
+        await checkResult({ label, authorizationAttempt: attempt.id,
+          matches: next => next.attemptId === attempt.id || !replaceAccount && next.status === 'enabled' })
+      } else {
+        setFailed({ label })
+        changeAction()
+        refresh()
+      }
     }
   }
 
   async function operate(operation: AppUpdate, showDetails?: () => void) {
     const previous = active.current
     const cancelAttemptId = typeof operation === 'string' ? undefined : operation.cancelAttemptId
-    if (previous && (!cancelAttemptId || previous.kind === 'update')) return
+    if ((previous && (!cancelAttemptId || previous.kind === 'update')) || (verification && !cancelAttemptId)) return
+    const label = operation === 'disable' ? 'apps.disable' : operation === 'disconnect' ? 'apps.disconnect'
+      : operation === 'retry-cleanup' ? 'apps.retryCleanup' : 'common.cancel'
     if (previous && 'attempt' in previous && previous.attempt.id === cancelAttemptId) previous.attempt.popup?.close()
     const current = { kind: 'update' } as const
     changeAction(current)
-    setFailed(false)
-    setAlreadySwitched(false)
+    setFailed(undefined)
+    setVerification(undefined)
     try {
       const { app: next, outcome }: AppConnectionCancel = typeof operation === 'string'
         ? { app: await updateAppConnection(app.id, operation) }
         : await cancelAppConnection(app.id, operation.cancelAttemptId)
       if (active.current !== current) return
       update(next)
-      setAlreadySwitched(outcome === 'already_switched')
+      if (outcome === 'already_switched') toast(t('apps.accountAlreadySwitched'), { tone: 'success' })
       changeAction()
       if (next.error) showDetails?.()
-    } catch {
+    } catch (error) {
       if (active.current !== current) return
-      setFailed(true)
-      changeAction(previous?.kind === 'waiting' ? { ...previous, watchPopup: false } : undefined)
-      refresh()
+      const waiting = previous?.kind === 'waiting' ? { ...previous, watchPopup: false } : undefined
       showDetails?.()
+      if (writeOutcomeUncertain(errorNotice('apps.actionFailed', error))) {
+        await checkResult({ label, matches: next => operation === 'disable' ? next.status === 'disabled'
+          : operation === 'disconnect' ? next.status === 'disconnect_pending' || !next.hasAccount
+          : operation === 'retry-cleanup' ? !next.cleanupPending || cleaningSession(next)
+          : next.attemptId !== cancelAttemptId }, waiting)
+      } else {
+        setFailed({ label })
+        changeAction(waiting)
+        refresh()
+      }
     }
   }
 
-  const error = failed ? 'connection_failed' : app.error
+  const error = !verification && !failed ? app.error : undefined
   const disconnectPending = app.status === 'disconnect_pending'
   const revoking = revokingAccount(app)
   const accountActions = app.hasAccount && !connecting && !disconnectPending
   const cleaning = cleaningSession(app)
   const waitingForAuthorization = progress?.phase === 'authorizing'
+  const authorizationUnavailable = waitingForAuthorization && lostAuthorization !== undefined && lostAuthorization === app.attemptId
+  const cancelTarget = verification?.authorizationAttempt ?? (connecting ? attemptId : undefined)
   const busyButton = connecting && !waitingForAuthorization
   const connectionLabel = waitingForAuthorization ? t('apps.waitingAuthorization')
     : progress?.phase === 'preparing' ? t('apps.preparingTools') : t('apps.connect')
@@ -308,10 +378,17 @@ function AppConnection({ app, visible, detailTarget, onOpen, onBack, openConfigu
             </Button>}
           </div>
         </header>
-        {readFailure}
-        {(alreadySwitched || error || accountActions || disconnectPending || app.cleanupPending || connecting) && <div className="app-connection-feedback">
-          {alreadySwitched && <InlineFeedback tone="info" role="status">{t('apps.accountAlreadySwitched')}</InlineFeedback>}
+        {!verification && readFailure}
+        {(verification || failed || error || accountActions || disconnectPending || app.cleanupPending || connecting) && <div className="app-connection-feedback">
+          {verification && <>
+            <InlineFeedback tone="warning" role="status">{t('apps.actionUnconfirmed', { action: t(verification.label) })}</InlineFeedback>
+            <Button variant="outline" size="sm" disabled={checking} onClick={() => {
+              void checkResult(verification, action?.kind === 'waiting' ? action : undefined)
+            }}>{t('common.checkAgain')}</Button>
+          </>}
+          {failed && <InlineFeedback role="alert">{t(failed.unchanged ? 'apps.actionUnchanged' : 'apps.actionFailed', { action: t(failed.label) })}</InlineFeedback>}
           {error && <InlineFeedback role="alert">{t(`apps.error.${error}`)}</InlineFeedback>}
+          {authorizationUnavailable && !verification && <InlineFeedback tone="warning" role="status">{t('apps.authorizationUnavailable')}</InlineFeedback>}
           {error === 'configuration_required' && <Button variant="ghost" size="sm"
             onClick={event => openConfiguration(event.currentTarget)}>{t('apps.configure')}</Button>}
           {waitingForAuthorization && <AuthorizationCountdown expiresAt={progress.expiresAt} />}
@@ -319,8 +396,8 @@ function AppConnection({ app, visible, detailTarget, onOpen, onBack, openConfigu
             && <a href={action.url} target="_blank" rel="noopener noreferrer" onClick={() => changeAction({ ...action, watchPopup: false })}>
             {t('apps.openAuthorization')}
           </a>}
-          {attemptId && connecting && <Button variant="ghost" size="sm" disabled={action?.kind === 'update'}
-            onClick={() => void operate({ cancelAttemptId: attemptId })}>{t('common.cancel')}</Button>}
+          {cancelTarget && <Button variant="ghost" size="sm" disabled={action?.kind === 'update'}
+            onClick={() => void operate({ cancelAttemptId: cancelTarget })}>{t('common.cancel')}</Button>}
           {accountActions && <>
             <Button variant="outline" size="sm" disabled={busy} onClick={() => void connect(true)}>{t('apps.replaceAccount')}</Button>
             <Button variant="outline" size="sm" disabled={busy} onClick={() => void operate('disconnect')}>{t('apps.disconnect')}</Button>

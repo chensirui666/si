@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { CheckIcon, CopyIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../ui/button'
+import { useToast } from '../ui/feedback'
 
 export function CopyMarkdownButton({ label, markdown, getElements }: {
   label: string
@@ -9,8 +10,9 @@ export function CopyMarkdownButton({ label, markdown, getElements }: {
   getElements: () => Iterable<Element>
 }) {
   const { t } = useTranslation()
-  const [feedback, setFeedback] = useState<{ markdown: string; copied: boolean }>()
-  const result = feedback?.markdown === markdown ? feedback.copied : undefined
+  const toast = useToast()
+  const [copiedMarkdown, setCopiedMarkdown] = useState<string>()
+  const copied = copiedMarkdown === markdown
 
   async function copy() {
     try {
@@ -27,20 +29,19 @@ export function CopyMarkdownButton({ label, markdown, getElements }: {
           await navigator.clipboard.writeText(markdown)
         }
       } else await navigator.clipboard.writeText(markdown)
-      setFeedback({ markdown, copied: true })
+      setCopiedMarkdown(markdown)
     } catch {
-      setFeedback({ markdown, copied: false })
+      setCopiedMarkdown(undefined)
+      toast(t('markdown.copyContentFailed'), { tone: 'error' })
     }
   }
 
-  const Icon = result === true ? CheckIcon : CopyIcon
-  const title = result === true ? t('markdown.copied') : label
+  const Icon = copied ? CheckIcon : CopyIcon
+  const title = copied ? t('markdown.copied') : label
   return <span className="markdown-copy" data-copy-exclude>
     <Button type="button" variant="ghost" size="icon-sm" aria-label={title} title={title} onClick={() => { void copy() }}>
       <Icon aria-hidden="true" />
     </Button>
-    <span className={result === false ? 'configuration-error markdown-copy-feedback' : 'sr-only'} role="status">
-      {result === true ? t('markdown.copied') : result === false ? t('markdown.copyContentFailed') : ''}
-    </span>
+    <span className="sr-only" role="status">{copied ? t('markdown.copied') : ''}</span>
   </span>
 }

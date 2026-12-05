@@ -1184,7 +1184,7 @@ test('浏览器存储不可用时来回切换仍可继续编辑本页草稿', as
   await expect(page.getByText('浏览器存储不可用，草稿可在本页保留，重新打开后无法恢复。')).toBeVisible()
 })
 
-test('02 首发保存被拒绝时，草稿和顶部提示保留', async ({ mount, page }) => {
+test('02 首发保存被拒绝时，输入区保留草稿和提示', async ({ mount, page }) => {
   await page.clock.install()
   await page.route('**/api/workspaces', route => route.fulfill({ json: { workspaces: [workspace] } }))
   await page.route('**/api/sessions', route => route.fulfill({ json: { sessions: [] } }))
@@ -1200,9 +1200,8 @@ test('02 首发保存被拒绝时，草稿和顶部提示保留', async ({ mount
   const editor = page.getByRole('textbox', { name: '消息', exact: true })
   await editor.fill('读取 README.md')
   await page.getByRole('button', { name: '发送', exact: true }).click()
-  const notice = page.locator('.save-notice')
+  const notice = page.locator('.message-input').getByRole('alert')
   await expect(notice).toHaveText('会话保存失败 · 磁盘空间不足，未保存')
-  expect((await notice.boundingBox())?.y).toBeLessThan(24)
   await expect(editor).toHaveText('读取 README.md')
   await expect(permission).toHaveText('只读')
   await expect(page.getByRole('button', { name: '会话 1', exact: true })).toHaveCount(0)
@@ -1212,8 +1211,8 @@ test('02 首发保存被拒绝时，草稿和顶部提示保留', async ({ mount
   await expect(permission).toHaveText('只读')
 })
 
-test('28 历史读取失败时不能发送，收到完整快照后恢复', async ({ mount, page }) => {
-  await mount(<ChatPageHarness modelConfigured />)
+test('28 历史读取失败时保留已有消息和草稿，收到完整快照后恢复', async ({ mount, page }) => {
+  await mount(<ChatPageHarness messages={['已显示的历史']} modelConfigured />)
   const editor = page.getByRole('textbox', { name: '消息', exact: true })
   const send = page.getByRole('button', { name: '发送', exact: true })
   await expect(page.locator('.chat-page')).toHaveAttribute('data-session-id', 'session-a')
@@ -1224,7 +1223,10 @@ test('28 历史读取失败时不能发送，收到完整快照后恢复', async
       connection: 'ready', snapshot: null, slow: false, error: '无法读取完整会话历史，请重试',
     } }))
   })
-  await expect(page.getByRole('alert')).toContainText('无法读取完整会话历史')
+  const historyError = page.locator('.chat-main > .region-feedback')
+  await expect(historyError.getByRole('alert')).toContainText('无法读取完整会话历史')
+  await expect(page.getByRole('region', { name: '消息列表' })).toContainText('已显示的历史')
+  await expect(editor).toHaveText('继续')
   await expect(send).toBeDisabled()
   await page.evaluate(() => {
     window.dispatchEvent(new CustomEvent('chat-test-state', { detail: {
@@ -1234,6 +1236,7 @@ test('28 历史读取失败时不能发送，收到完整快照后恢复', async
     } }))
   })
   await expect(page.getByRole('region', { name: '消息列表' })).toContainText('完整原文')
+  await expect(historyError).toHaveCount(0)
   await expect(send).toBeEnabled()
 })
 
@@ -1422,11 +1425,15 @@ test('移除上传中的文件后忽略晚到回执，失败附件重试成功�
   await expect(drafts.getByRole('img', { name: 'removed.png' })).toBeVisible()
   await drafts.getByRole('button', { name: '移除 removed.png' }).click()
   releaseUpload()
-  await expect(drafts.getByRole('button', { name: '重试 log.txt' })).toBeVisible()
+  const retry = drafts.getByRole('button', { name: '重试 log.txt' })
+  await expect(retry).toBeVisible()
+  await expect(retry).toHaveAccessibleDescription('上传暂时不可用')
+  await expect(drafts.getByRole('alert')).toHaveText('log.txt上传失败 · 重试')
   await expect(send).toBeDisabled()
   await expect(editor).toHaveText('分析正文')
-  await drafts.getByRole('button', { name: '重试 log.txt' }).click()
+  await retry.click()
   await expect(send).toBeEnabled()
+  await expect(drafts.getByRole('alert')).toHaveCount(0)
   await expect(drafts.getByRole('img', { name: 'removed.png' })).toHaveCount(0)
   await send.click()
   await expect.poll(() => sent?.attachmentIds).toEqual(['current'])
@@ -1435,6 +1442,20 @@ test('移除上传中的文件后忽略晚到回执，失败附件重试成功�
   acceptSend()
   await expect(editor).toBeEmpty()
   await expect(drafts).toHaveCount(0)
+})
+
+test('附件体积被拒绝时，原位显示具体限制', async ({ mount, page }) => {
+  await page.setViewportSize({ width: 390, height: 700 })
+  await page.route('**/api/attachments?*', route => route.fulfill({
+    status: 413, json: { error: '单个附件最多 50 MiB' },
+  }))
+  await mount(<ChatPageHarness modelConfigured />)
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'large.log', mimeType: 'text/plain', buffer: Buffer.from('test content'),
+  })
+  const card = page.getByRole('group', { name: '待发送附件' }).getByRole('alert')
+  await expect(card.getByText('单个附件最多 50 MiB', { exact: true })).toBeVisible()
+  await expect(card.getByText('上传失败', { exact: true })).toHaveCount(0)
 })
 
 test('引用读取失败时保留原草稿，未收到回执时用同一编号和引用重试', async ({ mount, page }) => {

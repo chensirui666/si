@@ -362,7 +362,7 @@ test.describe('模型请求恢复文案', () => {
     const fails = (kind: Failure['kind'], extra: Partial<Failure> = {}): Partial<Assistant> => ({ stopReason: 'error', failure: { kind, ...extra } })
     type Case = {
       status?: RunRecord['status']; retry?: Retry; patch?: Partial<Assistant>; text?: string;
-      pageOffline?: boolean; summary?: string; compacting?: boolean; next?: boolean;
+      pageOffline?: boolean; summary?: string; compacting?: boolean; next?: boolean; reason?: string;
     }
     const waits: [number, Failure['kind'], string, number?][] = [
       [10, 'connection-reset', '模型连接中断'],
@@ -382,8 +382,8 @@ test.describe('模型请求恢复文案', () => {
       [47, 'http-error', '模型请求异常（HTTP 418）', 418],
     ]
     const terminal: [number, Failure['kind'], string, Partial<Failure>?][] = [
-      [24, 'response-error', '模型回复异常，已重试 5 次', { attempts: 5 }],
-      [25, 'rate-limit', '模型服务限制了请求，已重试 5 次。最早可于 2026-11-16 16:00:01 UTC+08:00 重试', { attempts: 5, retryAt: now + 501 }],
+      [24, 'response-error', '模型回复异常', { attempts: 5 }],
+      [25, 'rate-limit', '模型服务限制了请求，最早可于 2026-11-16 16:00:01 UTC+08:00 重试', { attempts: 5, retryAt: now + 501 }],
       [26, 'rate-limit', '模型服务限制了请求，请稍后再试'],
       [27, 'overloaded', '模型服务繁忙，请稍后再试或切换模型'],
       [28, 'capacity', '模型容量暂不可用，请稍后再试或切换模型'],
@@ -405,25 +405,25 @@ test.describe('模型请求恢复文案', () => {
       8: { patch: { stopReason: 'length', content: [toolCall] }, text: '达到长度限制，回答可能不完整' },
       9: { retry: { mode: 'connection', reason: 'connection', phase: 'waiting', retryAt: now + 5000 }, text: '等待连接模型服务 · 5 秒后再试' },
       22: { retry: limited('stream-ended', { phase: 'retrying', attempt: 2, retryAt: undefined, incomplete: true }),
-        patch: { content: [oldText] }, text: '正在重试 · 第 2/5 次 · 上次回复未完成' },
+        patch: { content: [oldText] }, text: '正在重试模型请求（2/5） · 上次回复未完成' },
       23: { retry: { mode: 'connection', reason: 'connection', phase: 'retrying' }, text: '正在重新连接模型服务' },
-      36: { status: 'aborted', patch: { stopReason: 'aborted' }, text: '已停止 · 本轮已取消' },
+      36: { status: 'aborted', patch: { stopReason: 'aborted' }, text: '本轮已停止' },
       37: { status: 'interrupted', summary: '已中断' },
       38: { next: true },
       39: { retry: limited('stream-ended'), pageOffline: true },
-      40: { retry: limited('stream-ended', { attempt: 3 }), text: '模型回复中断 · 1 秒后进行第 3/5 次重试' },
+      40: { retry: limited('stream-ended', { attempt: 3 }), text: '正在重试模型请求（3/5） · 1 秒' },
       41: { patch: { stopReason: 'error', errorCode: 'context_overflow' }, compacting: true },
       42: {},
     }
     for (const [id, kind, label, status] of waits) cases[id] = {
-      retry: limited(kind, { status }), text: label + ' · 1 秒后进行第 1/5 次重试',
+      retry: limited(kind, { status }), text: '正在重试模型请求（1/5） · 1 秒', reason: label,
     }
     for (const [id, kind, label, extra] of terminal) cases[id] = {
-      status: 'failed', patch: fails(kind, extra), text: '回复失败 · ' + label,
+      status: 'failed', patch: fails(kind, extra), text: '本轮运行失败 ' + label,
     }
     const component = await mount(<MessageList messages={[]} />)
     for (let id = 1; id <= 47; id++) await test.step(String(id).padStart(2, '0'), async () => {
-      const { status = 'running', patch, retry, text, pageOffline, summary, compacting, next } = cases[id]
+      const { status = 'running', patch, retry, text, pageOffline, summary, compacting, next, reason } = cases[id]
       const entry = patch ? [{ id: 'a', message: { ...assistant, ...patch } }] : []
       const records = [{ ...run, status, ...(status !== 'running' && { finishedAt: now }) }]
       const props = next
@@ -438,7 +438,14 @@ test.describe('模型请求恢复文案', () => {
       const detail = row.locator('[data-run-detail]')
       if (text) {
         await expect(detail).toHaveText(text)
-        await expect(row.locator('.run-status-line + [data-run-detail]')).toHaveCount(1)
+        await expect(detail).toHaveCount(1)
+        if (reason) {
+          const record = row.locator('.model-retry-record')
+          await expect(record).not.toHaveAttribute('open')
+          await detail.press('Enter')
+          await expect(record.locator('.model-retry-reason')).toContainText(reason)
+          await detail.press('Enter')
+        }
       } else await expect(detail).toHaveCount(0)
       if (summary) await expect(row.locator('.run-status')).toContainText(summary)
       if (next) await expect(component.locator('.message-item-assistant').first()).toHaveAttribute('data-run-status', 'failed')
@@ -455,11 +462,11 @@ test.describe('模型请求恢复文案', () => {
     const component = await mount(<MessageList messages={messages} running={running} />)
     const detail = component.locator('[data-run-detail]')
     await page.clock.fastForward(61_000)
-    await expect(detail).toHaveText('模型服务限制了请求 · 59 秒后进行第 1/5 次重试')
+    await expect(detail).toHaveText('正在重试模型请求（1/5） · 59 秒')
     await page.clock.fastForward(59_000)
-    await expect(detail).toHaveText('模型服务限制了请求 · 0 秒后进行第 1/5 次重试')
+    await expect(detail).toHaveText('正在重试模型请求（1/5） · 0 秒')
     await component.update(<MessageList messages={messages} running={{ ...running, retry: { ...running.retry, phase: 'retrying', retryAt: undefined } }} />)
-    await expect(detail).toHaveText('正在重试 · 第 1/5 次')
+    await expect(detail).toHaveText('正在重试模型请求（1/5）')
   })
 })
 

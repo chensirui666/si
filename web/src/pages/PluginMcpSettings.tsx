@@ -8,9 +8,9 @@ import { Button } from '../components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
-import { InlineFeedback } from '../components/ui/feedback'
+import { InlineFeedback, RegionFeedback } from '../components/ui/feedback'
 import { Switch } from '../components/ui/switch'
-import { errorNotice, NoticeText, type Notice } from '../i18n/messages'
+import { errorNotice, NoticeText, writeOutcomeUncertain, type Notice } from '../i18n/messages'
 import { McpConnectionCard, type McpConnectionAction } from './McpConnectionCard'
 import { PluginAppRow, PluginIcon } from './PluginAppRow'
 import { pluginMcpPanelId } from './PluginSettings'
@@ -25,6 +25,7 @@ type ConnectionCheck = {
   scope: string
   trigger: HTMLElement | null
   authorized?: boolean
+  unconfirmedRequest?: boolean
 } & ({ phase: 'requesting' | 'checking' } | { phase: 'failed'; notice: Notice })
 type AuthorizationIntent = {
   popup: Window | null | undefined
@@ -34,6 +35,7 @@ type AuthorizationIntent = {
 }
 type AuthorizationAttempt = { attemptId: string; url?: string; popup?: Window }
 type DeleteFeedback = { state: 'checking' | 'verified' } | { state: 'rejected' | 'still-present' | 'unconfirmed'; notice: Notice }
+type CardNotice = { key: string; notice: Notice; check?: () => void }
 
 type Entry = {
   target: McpTarget
@@ -61,6 +63,7 @@ export function needsMcpSetup(status: ReturnType<typeof mcpStatus>) {
 type Props = {
   plugins: PluginView[] | null
   servers: McpServerView[] | null
+  readError?: Notice | null
   visible: boolean
   scope?: string
   installIssue?: McpConnectionIssue
@@ -72,21 +75,22 @@ type Props = {
   renderPluginDetail?: (renderRows: (pluginId: string) => ReactNode) => ReactNode
   restorePluginFocus?(): void
   refreshServers(options?: { requireCurrent?: boolean }): Promise<McpServerView[] | undefined>
-  refreshPlugins(): Promise<PluginView[] | undefined>
+  refreshPlugins(options?: { requireCurrent?: boolean }): Promise<PluginView[] | undefined>
   onRemoved(id: string): void
 }
 
 export function PluginMcpSettings({ plugins, servers, visible, scope, installIssue, selected, onSelect, connection, showConnection, onConnection,
-  renderPluginDetail, restorePluginFocus, refreshServers, refreshPlugins, onRemoved }: Props) {
+  renderPluginDetail, restorePluginFocus, refreshServers, refreshPlugins, onRemoved, readError }: Props) {
   const { t, i18n } = useTranslation()
   const [editor, setEditor] = useState<{ original?: McpServerView }>()
   const [removing, setRemoving] = useState<McpServerView>()
   const [deleteFeedback, setDeleteFeedback] = useState<DeleteFeedback>()
-  const [notice, setNotice] = useState<Notice & { pluginId?: string }>()
+  const [notice, setNotice] = useState<Notice>()
+  const [disableIssue, setDisableIssue] = useState<{ id: string; notice: Notice; unconfirmed?: boolean }>()
   const [savedServerId, setSavedServerId] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [attempts, setAttempts] = useState<Record<string, AuthorizationAttempt | undefined>>({})
-  const [connectionNotice, setConnectionNotice] = useState<{ key: string; notice: Notice }>()
+  const [connectionNotice, setConnectionNotice] = useState<CardNotice>()
   const [working, setWorking] = useState<string>()
   const [check, setCheck] = useState<ConnectionCheck>()
   const [checkIssue, setCheckIssue] = useState<McpConnectionIssue>()
@@ -119,9 +123,7 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
   const cardKey = connecting && targetKey(connecting.target)
   const cardAttempt = cardServer?.attemptId
   const cardAuthorization = cardServer && attempts[cardServer.id]
-  const refresh = useCallback(async () => {
-    await Promise.all([refreshPlugins(), refreshServers()])
-  }, [refreshPlugins, refreshServers])
+  const refresh = useCallback(() => Promise.all([refreshPlugins(), refreshServers()]), [refreshPlugins, refreshServers])
 
   const openConnection = useCallback((target: McpConnectionTarget, trigger: HTMLElement | null) => {
     connectionFocus.current = trigger
@@ -150,14 +152,14 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
       if (issue) setCheckIssue({ target: check.target, notice: issue })
       setCheck(undefined)
     }
-    const deadline = window.setTimeout(() => finish({ key: 'plugins.status.unavailable' }), 30_000)
+    const deadline = window.setTimeout(() => finish({ key: 'mcp.statusUnconfirmed' }), 30_000)
     const readStatus = async () => {
       const latest = await refreshServers({ requireCurrent: true })
       if (stopped) return
       const server = latest?.find(item => item.id === check.serverId)
       const status = mcpStatus(server)
       if (latest && (!server || status === 'disabled')) {
-        finish()
+        finish(check.unconfirmedRequest ? { key: server ? 'mcp.stillDisabled' : 'mcp.missing' } : undefined)
       } else if (!server || isConnecting(status) || status === 'not_connected') {
         timer = window.setTimeout(() => { void readStatus() }, 1000)
       } else if (status === 'unavailable') {
@@ -272,9 +274,23 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
     } catch (failure) {
       if (intents.get(key) !== intent) return
       const nextNotice = errorNotice('settings.updateFailed', failure)
-      if (nextNotice.status === 409) {
-        const next = (await refreshServers())?.find(item => item.id === id)
-        if (intents.get(key) !== intent || next?.enabled && (next.status === 'connecting' || next.status === 'connected')) return
+      if (nextNotice.status === 409 || writeOutcomeUncertain(nextNotice)) {
+        async function check() {
+          const next = (await refreshServers({ requireCurrent: true }))?.find(item => item.id === id)
+          if (next?.enabled && (isConnecting(mcpStatus(next)) || next.status === 'connected')) {
+            setConnectionNotice(current => current?.key === intent.key ? undefined : current)
+          } else if (next?.status === 'authorizing' && next.attemptId) {
+            const attemptId = next.attemptId
+            setAttempts(current => ({ ...current, [id]: { attemptId } }))
+            setConnectionNotice({ key: intent.key, notice: { key: 'mcp.authorizationLinkUnconfirmed' } })
+          } else if (next) {
+            setConnectionNotice({ key: intent.key, notice: nextNotice })
+          } else {
+            setConnectionNotice({ key: intent.key, notice: { key: 'mcp.statusUnconfirmed' }, check: () => { void check() } })
+          }
+        }
+        await check()
+        return
       }
       setConnectionNotice({ key: intent.key, notice: nextNotice })
     } finally {
@@ -302,23 +318,6 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
     for (const key of intents.keys()) forget(key)
   }, [forget, intents])
 
-  async function run(operation: () => Promise<void>, pluginId?: string) {
-    if (actionLock.current) return
-    actionLock.current = true
-    setBusy(true)
-    setNotice(undefined)
-    try {
-      await operation()
-      await refresh()
-    } catch (failure) {
-      setNotice({ ...errorNotice('settings.updateFailed', failure), pluginId })
-      await refresh()
-    } finally {
-      actionLock.current = false
-      setBusy(false)
-    }
-  }
-
   async function removeCustomServer(id: string, previousNotice?: Notice) {
     if (actionLock.current) return
     actionLock.current = true
@@ -340,7 +339,7 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
           return
         }
         uncertain = outcome.notice
-        if (uncertain.key !== 'request.network' && uncertain.key !== 'request.invalid' && (uncertain.status ?? 0) < 500) {
+        if (!writeOutcomeUncertain(uncertain)) {
           setDeleteFeedback({ state: 'rejected', notice: uncertain })
           await refreshServers()
           return
@@ -361,14 +360,39 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
     }
   }
 
-  function disableServer(server: McpServerView) {
+  async function disableServer(server: McpServerView, previous?: Notice) {
     if (actionLock.current) return
     const intent = intents.get(server.id)
     if (intent) intent.cancelled = true
     forget(server.id)
     attempts[server.id]?.popup?.close()
     setAttempts(previous => ({ ...previous, [server.id]: undefined }))
-    void run(async () => { await enableMcpServer(server.id, false) }, server.pluginId)
+    actionLock.current = true
+    setBusy(true)
+    try {
+      let uncertain = previous
+      if (!uncertain) {
+        setDisableIssue(undefined)
+        try {
+          await enableMcpServer(server.id, false)
+          await refresh()
+          return
+        } catch (failure) {
+          uncertain = errorNotice('settings.updateFailed', failure)
+          if (!writeOutcomeUncertain(uncertain)) {
+            setDisableIssue({ id: server.id, notice: uncertain })
+            return
+          }
+        }
+      }
+      setDisableIssue({ id: server.id, notice: uncertain, unconfirmed: true })
+      const latest = await refreshServers({ requireCurrent: true })
+      if (latest) setDisableIssue(latest.some(item => item.id === server.id && item.enabled)
+        ? { id: server.id, notice: uncertain } : undefined)
+    } finally {
+      actionLock.current = false
+      setBusy(false)
+    }
   }
 
   async function checkConnection(entry: Entry, trigger: HTMLElement | null) {
@@ -388,8 +412,9 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
       setCheck(current => current === attempt ? { ...attempt, phase: 'checking' } : current)
       void refreshPlugins()
     } catch (failure) {
+      const notice = errorNotice('plugins.status.unavailable', failure)
       setCheck(current => current === attempt
-        ? { ...attempt, phase: 'failed', notice: errorNotice('plugins.status.unavailable', failure) }
+        ? writeOutcomeUncertain(notice) ? { ...attempt, phase: 'checking', unconfirmedRequest: true } : { ...attempt, phase: 'failed', notice }
         : current)
     }
   }
@@ -415,7 +440,9 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
     setEditor({ original })
   }
 
-  async function runConnection(entry: Entry, operation: () => Promise<unknown>) {
+  async function runConnection(entry: Entry, operation: () => Promise<unknown>, {
+    afterRead, cancelledAttempt, readOnly = false,
+  }: { afterRead?: (server: McpServerView | undefined, confirmed: boolean) => void; cancelledAttempt?: string; readOnly?: boolean } = {}) {
     if (connectionLock.current) return
     const key = targetKey(entry.target)
     const pending = { key }
@@ -424,10 +451,32 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
     setConnectionNotice(undefined)
     try {
       await operation()
-      await refresh()
+      if (!readOnly) await refresh()
     }
     catch (failure) {
-      if (connectionLock.current === pending) setConnectionNotice({ key, notice: errorNotice('settings.updateFailed', failure) })
+      if (connectionLock.current !== pending) return
+      const cause = errorNotice('settings.updateFailed', failure)
+      if (!writeOutcomeUncertain(cause)) {
+        setConnectionNotice({ key, notice: cause })
+        return
+      }
+      async function check() {
+        const [currentServers, currentPlugins] = await Promise.all([refreshServers({ requireCurrent: true }),
+          entry.component && refreshPlugins({ requireCurrent: true })])
+        const component = currentPlugins?.find(plugin => plugin.id === entry.plugin?.id)?.mcp.find(item => item.id === entry.component?.id)
+        const id = component?.serverId ?? entry.server?.id
+        const server = currentServers?.find(item => item.id === id)
+        if (!currentServers || entry.component && !currentPlugins) {
+          setConnectionNotice({ key, notice: { key: 'mcp.statusUnconfirmed' }, check: () => { void runConnection(entry, check, { readOnly: true }) } })
+          return
+        }
+        const confirmed = cancelledAttempt ? server?.attemptId !== cancelledAttempt
+          : server?.status === 'connected' || server?.status !== entry.server?.status || server?.hasCredential !== entry.server?.hasCredential
+            || component?.status !== entry.component?.status || component?.serverId !== entry.component?.serverId
+        afterRead?.(server, confirmed)
+        if (!confirmed) setConnectionNotice({ key, notice: cause })
+      }
+      await check()
     }
     finally {
       if (connectionLock.current === pending) {
@@ -450,18 +499,26 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
       }
       setAttempts(previous => ({ ...previous, [id]: undefined }))
     }
+    const key = targetKey(entry.target)
+    if (connectionLock.current?.key === key) {
+      connectionLock.current = undefined
+      setWorking(undefined)
+    }
     onConnection(undefined)
   }
 
   function cancelAuthorization(entry: Entry, attemptId: string) {
-    const id = entry.server?.id
-    if (!id) return
-    void runConnection(entry, async () => {
-      await cancelMcpOAuth(id, attemptId)
+    if (!entry.server) return
+    const { id } = entry.server
+    function finish() {
       forget(id)
       attempts[id]?.popup?.close()
       setAttempts(previous => ({ ...previous, [id]: undefined }))
-    })
+    }
+    void runConnection(entry, async () => {
+      await cancelMcpOAuth(id, attemptId)
+      finish()
+    }, { cancelledAttempt: attemptId, afterRead: (_, confirmed) => { if (confirmed) finish() } })
   }
 
   function submitConnection(entry: Entry, action: McpConnectionAction, token?: string) {
@@ -486,10 +543,17 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
           intent.phase = 'connecting'
           advance(server.id, next.status)
         } catch (error) {
-          forget(server.id)
+          if (!writeOutcomeUncertain(errorNotice('settings.updateFailed', error))) forget(server.id)
           throw error
         }
-      })
+      }, { afterRead: (next, confirmed) => {
+        if (!confirmed || !next || intents.get(server.id) !== intent) {
+          if (intents.get(server.id) === intent) forget(server.id)
+          return
+        }
+        intent.phase = 'connecting'
+        advance(server.id, next.status)
+      } })
     } else {
       void runConnection(entry, async () => {
         if (action === 'token' && token) {
@@ -518,13 +582,15 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
     const active = status === 'connected'
     const key = targetKey(target)
     const loading = isConnecting(status) || working === key || !!check && targetKey(check.target) === key
-    const disabled = busy || !!check || plugin?.enabled === false || server?.pluginEnabled === false || !server && !needsMcpSetup(status)
+    const awaitingCheck = server?.enabled && disableIssue?.id === server.id && disableIssue.unconfirmed
+      || !active && checkIssue?.notice.key === 'mcp.statusUnconfirmed' && targetKey(checkIssue.target) === key
+    const disabled = busy || !!check || awaitingCheck || plugin?.enabled === false || server?.pluginEnabled === false || !server && !needsMcpSetup(status)
     return <span className="relative inline-flex">
       <Switch className="plugin-row-toggle" checked={active} aria-busy={loading || undefined} data-mcp-switch={key}
         aria-label={t('mcp.toggle', { name })} aria-disabled={loading || undefined} disabled={!loading && disabled}
         onCheckedChange={() => {
           if (loading || disabled) return
-          if (active && server) disableServer(server)
+          if (active && server) void disableServer(server)
           else void checkConnection(entry, document.activeElement instanceof HTMLElement ? document.activeElement : null)
         }} />
       {loading && <LoaderCircleIcon aria-hidden="true" className="plugin-install-spinner pointer-events-none absolute left-1 top-1 size-3" />}
@@ -534,18 +600,36 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
   const connectionIssue = (entry: Entry) => {
     const status = mcpStatus(entry.server, entry.component, entry.plugin?.enabled === false)
     const key = targetKey(entry.target)
-    if (status === 'connected' || isConnecting(status) || check && targetKey(check.target) === key) return
-    if (checkIssue && targetKey(checkIssue.target) === key) return noticeText(checkIssue.notice)
+    const server = entry.server
+    if (server && disableIssue?.id === server.id && server.enabled) {
+      return disableIssue.unconfirmed ? <div className="feedback-with-action">
+        <InlineFeedback tone="warning" role="status">{t('settings.writeUnconfirmed')}</InlineFeedback>
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => void disableServer(server, disableIssue.notice)}>{t('mcp.checkAgain')}</Button>
+      </div> : noticeText(disableIssue.notice)
+    }
+    if (status === 'connected' || check && targetKey(check.target) === key) return
+    if (checkIssue && targetKey(checkIssue.target) === key) {
+      if (checkIssue.notice.key === 'mcp.statusUnconfirmed' && server && scope) return <div className="feedback-with-action">
+        <InlineFeedback tone="warning" role="status"><NoticeText notice={checkIssue.notice} /></InlineFeedback>
+        <Button variant="outline" size="sm" onClick={event => {
+          setCheckIssue(undefined)
+          setCheck({ target: entry.target, serverId: server.id, scope, trigger: event.currentTarget, phase: 'checking', unconfirmedRequest: true })
+        }}>{t('mcp.checkAgain')}</Button>
+      </div>
+      if (!isConnecting(status)) return noticeText(checkIssue.notice)
+    }
     if (status === 'unavailable' && installIssue && targetKey(installIssue.target) === key) return noticeText(installIssue.notice)
+    if (status === 'unavailable') return noticeText({ key: 'plugins.status.unavailable', detail: server?.error ?? entry.component?.error })
   }
   const row = (entry: Entry, openLabel?: string) => <PluginAppRow key={targetKey(entry.target)} name={entry.name} description={entry.description}
     icon={<PluginIcon src={entry.plugin?.composerIconUrl} fallbackSrc={entry.plugin?.logoUrl} />} onOpen={() => select(entry.target)}
     openLabel={openLabel} trailing={<ChevronRightIcon aria-hidden="true" />} action={toggle(entry)} feedback={connectionIssue(entry)} />
   const renderRows = (pluginId: string) => <>
+    {readError && !check && !disableIssue?.unconfirmed && <RegionFeedback notice={readError}
+      populated={owned.some(entry => entry.target.pluginId === pluginId)} onRetry={() => { void refreshServers() }} />}
     <ul className="plugin-management-list">
       {owned.filter(entry => entry.target.pluginId === pluginId).map(entry => row(entry, t('plugins.manageMcp', { name: entry.name })))}
     </ul>
-    {notice?.pluginId === pluginId && noticeText(notice)}
   </>
   const server = detail?.server
   const cardComponent = connecting?.component
@@ -589,6 +673,9 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
         {selected && <Button variant="ghost" size="sm" className="mcp-back" onClick={() => select(undefined)}>
           <ChevronLeftIcon aria-hidden="true" />{t('plugins.backMcp')}
         </Button>}
+        {readError && !check && !disableIssue?.unconfirmed && <RegionFeedback notice={readError} populated={selected ? !!detail : owned.length + custom.length > 0}
+          onRetry={() => { void refreshServers() }} />}
+        {selected && !detail && !readError && servers && <RegionFeedback notice={{ key: 'mcp.missing' }} populated={false} onRetry={() => { void refresh() }} />}
         {notice && !removing && noticeText(notice)}
         {detail && <article className="plugin-detail mcp-detail" aria-label={detail.name}>
           <header className="plugins-header">
@@ -603,7 +690,8 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
                   <Button ref={more} variant="ghost" size="icon-sm" aria-label={t('mcp.moreActions')} disabled={busy}><EllipsisIcon aria-hidden="true" /></Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" onCloseAutoFocus={event => { if (editor || removing) event.preventDefault() }}>
-                  {server.enabled && server.status !== 'connected' && <DropdownMenuItem onSelect={() => disableServer(server)}>
+                  {server.enabled && server.status !== 'connected' && <DropdownMenuItem disabled={disableIssue?.id === server.id && disableIssue.unconfirmed}
+                    onSelect={() => { void disableServer(server) }}>
                     {t('plugins.disableMcp')}
                   </DropdownMenuItem>}
                   {!server.pluginId && <>
@@ -638,7 +726,7 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
         </article>}
       </div>
     </div>
-    {editor && <McpSettings original={editor.original} servers={servers} refresh={refreshServers}
+    {editor && <McpSettings original={editor.original} servers={servers} refresh={() => refreshServers({ requireCurrent: true })}
       onClose={() => setEditor(undefined)} onSaved={saved} restoreFocus={() => {
         if (editorFocus.current?.isConnected) editorFocus.current.focus()
         else (more.current ?? add.current)?.focus()
@@ -657,10 +745,13 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
           <DialogDescription>{t('mcp.deleteDescription', { name: removing.name })}</DialogDescription>
           {notice && noticeText(notice)}
           {deleteFeedback?.state === 'checking' && <InlineFeedback tone="info" role="status">{t('mcp.deleteChecking')}</InlineFeedback>}
-          {deleteFeedback?.state === 'unconfirmed' && <>
-            <InlineFeedback tone="warning" role="status">{t('mcp.deleteUnconfirmed')} · <NoticeText notice={deleteFeedback.notice} /></InlineFeedback>
+          {deleteFeedback?.state === 'unconfirmed' && <div className="feedback-with-action">
+            <InlineFeedback tone="warning" role="status">
+              {t('mcp.deleteUnconfirmed')}
+              {deleteFeedback.notice.detail && <> · <span>{deleteFeedback.notice.detail}</span></>}
+            </InlineFeedback>
             <Button variant="outline" onClick={() => { void removeCustomServer(removing.id, deleteFeedback.notice) }}>{t('mcp.checkAgain')}</Button>
-          </>}
+          </div>}
           {(deleteFeedback?.state === 'rejected' || deleteFeedback?.state === 'still-present') && noticeText(deleteFeedback.notice)}
           <div className="provider-actions">
             <Button variant="outline" disabled={busy} onClick={() => setRemoving(undefined)}>{t('common.cancel')}</Button>
@@ -673,7 +764,8 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
     {connecting && <McpConnectionCard key={cardKey} name={cardName ?? connecting.name} pluginName={cardPluginName}
       logoUrl={connecting.plugin?.logoUrl} composerIconUrl={connecting.plugin?.composerIconUrl}
       action={cardAction} phase={cardPhase} error={cardAction === 'login' ? undefined : cardServer?.error ?? cardComponent?.error}
-      notice={connectionNotice?.key === cardKey ? connectionNotice?.notice : undefined}
+      notice={connectionNotice?.key === cardKey && cardPhase !== 'connected' ? connectionNotice?.notice : undefined}
+      onCheck={connectionNotice?.key === cardKey && cardPhase !== 'connected' ? connectionNotice?.check : undefined}
       authorizationUrl={cardAttempt === cardAuthorization?.attemptId ? cardAuthorization?.url : undefined}
       canCancelAuthorization={cardPhase === 'authorizing' && !!cardAttempt}
       onSubmit={token => submitConnection(connecting, cardAction, token)}

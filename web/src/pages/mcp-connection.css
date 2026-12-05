@@ -3,4 +3,3 @@
 .mcp-connection-dialog h2, .mcp-connection-dialog > p { margin: 0; overflow-wrap: anywhere; }
 .mcp-connection-dialog > p { display: flex; align-items: flex-start; gap: 8px; }
 .mcp-connection-dialog > p svg { width: 16px; height: 16px; margin-top: 2px; flex: none; }
-.mcp-connection-notice { padding: 10px 12px; border-radius: 8px; background: var(--muted); overflow-wrap: anywhere; }

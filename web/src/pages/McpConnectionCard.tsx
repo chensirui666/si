@@ -25,6 +25,7 @@ type Props = {
   phase: 'ready' | 'connecting' | 'opening' | 'authorizing' | 'connected' | 'paused'
   error?: string
   notice?: Notice
+  onCheck?: () => void
   authorizationUrl?: string
   canCancelAuthorization: boolean
   onSubmit(token?: string): void
@@ -34,7 +35,7 @@ type Props = {
 }
 
 export function McpConnectionCard({ name, pluginName, logoUrl, composerIconUrl, action, phase, error, notice,
-  authorizationUrl, canCancelAuthorization, onSubmit, onClose, onCancelAuthorization, restoreFocus }: Props) {
+  authorizationUrl, canCancelAuthorization, onCheck, onSubmit, onClose, onCancelAuthorization, restoreFocus }: Props) {
   const { t } = useTranslation()
   const [token, setToken] = useState('')
   const running = phase === 'connecting' || phase === 'opening' || phase === 'authorizing'
@@ -44,6 +45,8 @@ export function McpConnectionCard({ name, pluginName, logoUrl, composerIconUrl, 
   const serviceErrorKey = error && authorizationNotices.get(error)
   const failureNotice = noticeKey ? { key: noticeKey } : notice
   const failure = serviceErrorKey ? t(serviceErrorKey) : error
+  const showFailure = failureNotice || failure && ready
+  const warning = !!onCheck || failureNotice?.key === 'mcp.authorizationLinkUnconfirmed'
   const description = phase === 'connected' ? t('plugins.connectedDescription')
     : phase === 'paused' ? t('plugins.status.disabled')
       : phase === 'opening' ? t('plugins.openingSignIn')
@@ -66,11 +69,14 @@ export function McpConnectionCard({ name, pluginName, logoUrl, composerIconUrl, 
         {running && <LoaderCircleIcon className="plugin-install-spinner" aria-hidden="true" />}
         {phase === 'connecting' ? <span className="sr-only">{description}</span> : description}
       </DialogDescription>
-      {(failureNotice || failure && ready) && <InlineFeedback className="mcp-connection-notice" tone="info" role="alert">
-        {failureNotice ? <NoticeText notice={failureNotice} /> : failure}
-      </InlineFeedback>}
+      {(showFailure || onCheck) && <div className="feedback-with-action">
+        {showFailure && <InlineFeedback tone={warning ? 'warning' : 'error'} role={onCheck ? 'status' : 'alert'}>
+          {failureNotice ? <NoticeText notice={failureNotice} /> : failure}
+        </InlineFeedback>}
+        {onCheck && <Button type="button" variant="secondary" onClick={onCheck}>{t('mcp.checkAgain')}</Button>}
+      </div>}
       {action === 'login' ? <>
-        {ready && <Button type="button" className="h-auto min-h-9 whitespace-normal [overflow-wrap:anywhere]" onClick={() => onSubmit()}>
+        {ready && <Button type="button" className="h-auto min-h-9 whitespace-normal [overflow-wrap:anywhere]" disabled={!!onCheck} onClick={() => onSubmit()}>
           {t('plugins.signIn', { name: account })}<ArrowUpRightIcon aria-hidden="true" />
         </Button>}
         {authorizationUrl && phase === 'authorizing' && <Button asChild variant="secondary">
@@ -81,7 +87,7 @@ export function McpConnectionCard({ name, pluginName, logoUrl, composerIconUrl, 
         {canCancelAuthorization && <Button type="button" variant="ghost" onClick={onCancelAuthorization}>{t('mcp.cancelOAuth')}</Button>}
       </> : <form className="provider-form" onSubmit={event => {
         event.preventDefault()
-        if (ready && (action !== 'token' || token.trim())) onSubmit(action === 'token' ? token.trim() : undefined)
+        if (ready && !onCheck && (action !== 'token' || token.trim())) onSubmit(action === 'token' ? token.trim() : undefined)
       }}>
         {action === 'token' && phase !== 'connected' && phase !== 'paused' && <>
           <label htmlFor="mcp-connection-token">{t('mcp.token')}</label>
@@ -93,7 +99,7 @@ export function McpConnectionCard({ name, pluginName, logoUrl, composerIconUrl, 
             onClick={onClose}>
             {t(phase === 'connected' ? 'common.done' : 'common.cancel')}
           </Button>
-          {ready && <Button type="submit" disabled={action === 'token' && !token.trim()}>
+          {ready && <Button type="submit" disabled={!!onCheck || action === 'token' && !token.trim()}>
             {t(action === 'prepare' ? 'plugins.installDependencies' : 'plugins.connect')}
           </Button>}
         </div>

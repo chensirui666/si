@@ -4,8 +4,9 @@ import { ListIcon, SquareIcon } from 'lucide-react'
 import type { BashJobsView, ConversationSnapshot } from '@agent-learning/server/protocol'
 import { getBashJobs, stopBashJob, stopSubagent } from '../chat/client'
 import { Button } from './ui/button'
+import { RegionFeedback } from './ui/feedback'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
-import { errorNotice, NoticeText, type Notice } from '../i18n/messages'
+import { errorNotice, type Notice } from '../i18n/messages'
 
 type Subagent = NonNullable<ConversationSnapshot['subagents']>[number]
 type TaskPanelProps = {
@@ -135,7 +136,6 @@ function BackgroundTaskList({ sessionId, panelId, subagents = [], stopDisabled, 
 
   const visible = [...jobs, ...stops.map(({ job }) => job).filter(job => !jobs.some(row => row.jobId === job.jobId))]
   return <section id={panelId} className="background-task-panel" aria-label={t('background.title')}>
-    {readError && <p className="background-task-error" role="alert"><NoticeText notice={readError} /></p>}
     {subagents.length > 0 && <>
       <h2 className="background-task-heading">{t('background.subagents')}</h2>
       <TooltipProvider delayDuration={200}>
@@ -145,6 +145,8 @@ function BackgroundTaskList({ sessionId, panelId, subagents = [], stopDisabled, 
         </ul>
       </TooltipProvider>
     </>}
+    {readError && <RegionFeedback notice={readError} populated={visible.length > 0}
+      onRetry={() => setRefresh(value => value + 1)} />}
     {visible.length > 0 && <>
       <h2 className="background-task-heading">{t('background.bash')}</h2>
       <ul className="background-task-list" role="list">

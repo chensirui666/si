@@ -1,18 +1,21 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../ui/button'
+import { useToast } from '../ui/feedback'
 
 export function CodeBlock({ code, language }: { code: string; language?: string | null }) {
   const { t } = useTranslation()
-  const [feedback, setFeedback] = useState<{ code: string; copied: boolean }>()
-  const result = feedback?.code === code ? feedback.copied : undefined
+  const toast = useToast()
+  const [copiedCode, setCopiedCode] = useState<string>()
+  const copied = copiedCode === code
 
   async function copy() {
     try {
       await navigator.clipboard.writeText(code)
-      setFeedback({ code, copied: true })
+      setCopiedCode(code)
     } catch {
-      setFeedback({ code, copied: false })
+      setCopiedCode(undefined)
+      toast(t('markdown.copyFailed'), { tone: 'error' })
     }
   }
 
@@ -20,11 +23,10 @@ export function CodeBlock({ code, language }: { code: string; language?: string 
     <div className="markdown-code-header" data-copy-exclude>
       <span>{language}</span>
       <Button type="button" variant="ghost" size="sm" onClick={() => { void copy() }}>
-        {t(result === true ? 'markdown.copied' : 'markdown.copy')}
+        {t(copied ? 'markdown.copied' : 'markdown.copy')}
       </Button>
-      <span className="sr-only" role="status">{result === true ? t('markdown.copied') : ''}</span>
+      <span className="sr-only" role="status">{copied ? t('markdown.copied') : ''}</span>
     </div>
-    {result === false && <div className="markdown-copy-error configuration-error" role="alert" data-copy-exclude>{t('markdown.copyFailed')}</div>}
     <pre><code>{code}</code></pre>
   </div>
 }

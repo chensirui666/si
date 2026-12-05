@@ -4,6 +4,7 @@ import type { ConversationSnapshot, SessionSummary } from '@agent-learning/serve
 import { ChatPage } from './ChatPage'
 import type { ChatState, Subscribe } from '../chat/state'
 import { draftKey, recentWorkspaceKey, writeFirstSend, readFirstSend } from '../chat/drafts'
+import { RequestError } from '../i18n/messages'
 
 const desktop = { id: 'desktop', name: 'Desktop', path: '/tmp/Desktop', available: true }
 const stardust = { id: 'stardust', name: 'Stardust', path: '/tmp/Stardust', available: true }
@@ -88,6 +89,24 @@ it('首发回执丢失或重试授权过期时仍使用同一编号和原请求'
   expect(localStorage.getItem(draftKey('new-session'))).toBeNull()
 })
 
+
+it('首发保存未确认后保留服务端说明，重试遇到忙碌也保留原请求', async () => {
+  const startSession = vi.fn()
+    .mockRejectedValueOnce(Object.assign(new RequestError({ key: 'save.unconfirmed' }), { status: 500, code: 'save_unconfirmed' }))
+    .mockRejectedValueOnce(Object.assign(new RequestError({ key: 'request.busy', status: 409 }), { status: 409 }))
+  render(<ChatPage getDefaultPermission={getDefaultPermission} subscribe={subscribe} getModels={getModels} getWorkspaces={getWorkspaces}
+    getSessions={async () => []} startSession={startSession} />)
+  await chooseAndType()
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '发送' })) })
+  expect(screen.getByRole('alert')).toHaveTextContent('请重启服务后核对')
+  const retry = screen.getByRole('button', { name: '重试首次发送' })
+  await act(async () => { fireEvent.click(retry) })
+  expect(screen.getByRole('alert')).toHaveTextContent('首条消息未确认接收')
+  expect(screen.getByRole('alert')).toHaveTextContent('正在生成，请等待回答结束')
+  expect(retry).toBeEnabled()
+  expect(startSession.mock.calls[1]).toEqual(startSession.mock.calls[0])
+  expect(localStorage.getItem(draftKey('new-session'))).toBe(firstText)
+})
 
 it('刷新时仍能用同一个编号确认未收到回执的首发', async () => {
   const startSession = vi.fn(async (_input: { clientMessageId: string; workspaceId: string; text: string }) => {

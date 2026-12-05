@@ -128,6 +128,38 @@ test('Skill 使用已声明的图标，图标读取失效时使用所属插件�
   await expect(preview.locator('img')).toHaveAttribute('src', pluginIcon)
 })
 
+test('安装回执丢失后在插件旁核对，只读取结果一次提交', async ({ page, mount }) => {
+  let loseReadback = false
+  let installed = false
+  let installs = 0
+  await page.route(catalogPath, route => loseReadback ? route.abort('connectionreset') : route.fulfill({
+    json: { plugins: [{ ...vercel, installed, enabled: installed }] },
+  }))
+  await page.route(serverPath, route => route.fulfill({ json: { servers: [] } }))
+  await page.route(catalogPath + '/vercel/install', route => {
+    installs++
+    installed = true
+    loseReadback = true
+    return route.abort('connectionreset')
+  })
+  await mount(<ChatPageHarness />)
+  const plugins = await openPlugins(page)
+  await plugins.getByRole('button', { name: 'Vercel', exact: true }).click()
+  const detail = plugins.getByRole('article', { name: 'Vercel', exact: true })
+  const install = detail.getByRole('button', { name: '安装', exact: true })
+  await install.click()
+  await expect(detail.getByText('暂时无法确认插件变更结果', { exact: true })).toBeVisible()
+  await expect(detail.getByText('安装失败', { exact: true })).toHaveCount(0)
+  await expect(install).toBeDisabled()
+  const verify = detail.getByRole('button', { name: '重新核对', exact: true })
+  await expect(verify).toBeEnabled()
+  loseReadback = false
+  await verify.click()
+  await expect(detail.getByRole('switch', { name: '启用 Vercel', exact: true })).toBeChecked()
+  await expect(verify).toHaveCount(0)
+  expect(installs).toBe(1)
+})
+
 async function expectCompactDialog(dialog: Locator) {
   await expect(dialog).toHaveCSS('padding', '24px')
   await expect(dialog).toHaveCSS('border-radius', '24px')
@@ -203,7 +235,11 @@ test('安装、更新、总开关和服务开关各自采用服务端状态', as
   await expect(install.locator('.plugin-install-spinner')).toBeVisible()
   await expect(detail.getByText('正在安装…', { exact: true })).toHaveCount(0)
   view = { ...vercel, installation: { status: 'failed', failure: 'download', error: 'Fixture unavailable.' } }
-  await expect(page.getByRole('status')).toContainText('下载失败')
+  await expect(detail.getByRole('alert')).toContainText('下载失败')
+  await plugins.getByRole('button', { name: '官方插件', exact: true }).click()
+  await expect(catalogRow.getByRole('alert')).toContainText('下载失败')
+  await entry.click()
+  await expect(detail.getByRole('alert')).toContainText('下载失败')
   await expect(install).toBeEnabled()
   await expect(installed).toHaveCount(0)
   await install.click()
@@ -450,6 +486,61 @@ const checkedOAuthResults = [
   { status: 'authorization_required', name: '确认凭据失效后显示登录入口' },
   { status: 'connection_failed', name: '网络失败在服务页面提示' },
 ] as const
+
+test('MCP 启用回执丢失，重读确认仍停用后在开关旁提示', async ({ mount, page }) => {
+  const installed = { ...vercel, installed: true, enabled: true, mcp: [vercelComponent] }
+  const server: McpServerView = {
+    id: vercelComponent.serverId, pluginId: vercel.id, name: vercelComponent.name, url: 'https://mcp.vercel.com',
+    transport: 'http', authMode: 'oauth', enabled: false, hasCredential: true, status: 'disabled', tools: [],
+  }
+  let writes = 0
+  await page.route(catalogPath, route => route.fulfill({ json: { plugins: [installed] } }))
+  await page.route(serverPath, route => route.fulfill({ json: { servers: [server] } }))
+  await page.route(serverPath + '/vercel-service/enabled', route => {
+    writes++
+    return route.abort('connectionreset')
+  })
+
+  await mount(<ChatPageHarness />)
+  const plugins = await openPlugins(page)
+  await plugins.getByRole('button', { name: 'Vercel', exact: true }).click()
+  const row = plugins.getByRole('listitem').filter({ has: page.getByRole('switch', { name: '启用 Vercel MCP', exact: true }) })
+  const toggle = row.getByRole('switch')
+  await toggle.click()
+  await expect(row.getByRole('alert')).toHaveText('这个 MCP 服务仍处于停用状态')
+  await expect(toggle).not.toBeChecked()
+  await expect(toggle).toBeEnabled()
+  expect(writes).toBe(1)
+})
+
+test('MCP 连接卡提交令牌的回执丢失时，仍采用重读确认的连接结果', async ({ mount, page }) => {
+  const installed = { ...vercel, installed: true, enabled: true, mcp: [vercelComponent] }
+  const server: McpServerView = {
+    id: vercelComponent.serverId, pluginId: vercel.id, name: vercelComponent.name, url: 'https://mcp.vercel.com',
+    transport: 'http', authMode: 'token', enabled: true, hasCredential: false, status: 'authorization_required', tools: [],
+  }
+  let writes = 0
+  await page.route(catalogPath, route => route.fulfill({ json: { plugins: [installed] } }))
+  await page.route(serverPath, route => route.fulfill({ json: { servers: [server] } }))
+  await page.route(serverPath + '/vercel-service/token', route => {
+    writes++
+    server.hasCredential = true
+    server.status = 'connected'
+    return route.abort('connectionreset')
+  })
+  await mount(<ChatPageHarness />)
+  const plugins = await openPlugins(page)
+  await plugins.getByRole('button', { name: 'Vercel', exact: true }).click()
+  const toggle = plugins.getByRole('switch', { name: '启用 Vercel MCP', exact: true })
+  await toggle.click()
+  const card = page.getByRole('dialog', { name: /连接 Vercel MCP/ })
+  await card.getByLabel('访问令牌', { exact: true }).fill('fixture-token')
+  await card.getByRole('button', { name: '连接', exact: true }).click()
+  await card.getByRole('button', { name: '完成', exact: true }).click()
+  await expect(toggle).toBeChecked()
+  await expect(card).toHaveCount(0)
+  expect(writes).toBe(1)
+})
 
 for (const result of checkedOAuthResults) {
   test(`从关闭开启 OAuth 服务时先检查连接，${result.name}`, async ({ mount, page }) => {

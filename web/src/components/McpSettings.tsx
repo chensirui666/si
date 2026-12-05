@@ -3,9 +3,10 @@ import { PlusIcon, XIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { McpServerView, SaveMcpServerRequest } from '@agent-learning/server/protocol'
 import { saveMcpServer } from '../chat/client'
-import { errorNotice, NoticeText, type Notice } from '../i18n/messages'
+import { errorNotice, NoticeText, writeOutcomeUncertain, type Notice } from '../i18n/messages'
 import { Button } from './ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
+import { InlineFeedback } from './ui/feedback'
 import { Input } from './ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select'
 
@@ -45,10 +46,11 @@ export function McpSettings({ original, servers, refresh, onClose, onSaved, rest
   const [clientSecret, setClientSecret] = useState('')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<Notice>()
+  const [checkSave, setCheckSave] = useState<() => Promise<void>>()
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy || !name.trim() || !(transport === 'stdio' ? command.trim() : url.trim())) return
+    if (busy || checkSave || !name.trim() || !(transport === 'stdio' ? command.trim() : url.trim())) return
     const input: SaveMcpServerRequest = transport === 'stdio'
       ? { transport, name: name.trim(), command: command.trim(), args: args.map(arg => arg.value) }
       : { transport, name: name.trim(), url: url.trim(), authMode, ...(authMode === 'token'
@@ -65,18 +67,35 @@ export function McpSettings({ original, servers, refresh, onClose, onSaved, rest
       try { saved = await saveMcpServer(input, original?.id) }
       catch (error) {
         const failure = errorNotice('settings.updateFailed', error)
-        if (failure.key !== 'request.network' && failure.key !== 'request.invalid' && !(failure.status && failure.status >= 500)) throw error
+        if (!writeOutcomeUncertain(failure)) throw error
         const matches = (server: McpServerView) => server.name === input.name && (input.transport === 'stdio'
           ? server.transport === 'stdio' && server.command === input.command
             && JSON.stringify(server.args) === JSON.stringify(input.args)
           : server.transport === 'http' && sameAddress(server.url, input.url) && server.authMode === input.authMode
             && (input.authMode === 'token' ? server.hasCredential : (server.clientId ?? '') === clientId.trim()))
-        const current = await refresh()
-        const registered = original
-          ? !token && !clientSecret && !matches(original) && current?.find(server => server.id === original.id && matches(server))
-          : !clientSecret && current?.find(server => !originalIds.has(server.id) && matches(server))
-        if (!registered) throw error
-        saved = registered
+        async function check() {
+          setBusy(true)
+          setCheckSave(() => check)
+          try {
+            const current = await refresh()
+            if (!current) return
+            const registered = original
+              ? current.find(server => server.id === original.id && matches(server))
+              : current.find(server => !originalIds.has(server.id) && matches(server))
+            if (registered) {
+              // A public MCP view cannot confirm a replacement secret.
+              if (clientSecret || original && token) return
+              setCheckSave(undefined)
+              onSaved(registered, undefined)
+            } else {
+              setCheckSave(undefined)
+              setNotice(failure)
+            }
+          } finally { setBusy(false) }
+        }
+        popup?.close()
+        await check()
+        return
       }
       onSaved(saved, popup)
     } catch (error) {
@@ -96,7 +115,7 @@ export function McpSettings({ original, servers, refresh, onClose, onSaved, rest
       <form className="provider-form" onSubmit={save}>
         <div className="settings-field">
           <label htmlFor="mcp-transport">{t('plugins.transport')}</label>
-          <Select value={transport} onValueChange={(value: typeof transport) => setTransport(value)} disabled={busy || Boolean(original)}>
+          <Select value={transport} onValueChange={(value: typeof transport) => setTransport(value)} disabled={busy || !!checkSave || Boolean(original)}>
             <SelectTrigger id="mcp-transport"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="http">{t('plugins.http')}</SelectItem>
@@ -105,20 +124,20 @@ export function McpSettings({ original, servers, refresh, onClose, onSaved, rest
           </Select>
         </div>
         <label htmlFor="mcp-name">{t('mcp.name')}</label>
-        <Input id="mcp-name" required autoComplete="off" value={name} disabled={busy} onChange={event => setName(event.target.value)} />
+        <Input id="mcp-name" required pattern=".*\S.*" autoComplete="off" value={name} disabled={busy || !!checkSave} onChange={event => setName(event.target.value)} />
         {transport === 'stdio' ? <>
           <label htmlFor="mcp-command">{t('plugins.command')}</label>
-          <Input id="mcp-command" required autoComplete="off" spellCheck={false} value={command} disabled={busy}
+          <Input id="mcp-command" required pattern=".*\S.*" autoComplete="off" spellCheck={false} value={command} disabled={busy || !!checkSave}
             onChange={event => setCommand(event.target.value)} />
           <fieldset className="plugin-arguments">
             <legend>{t('plugins.arguments')}</legend>
             {args.map((arg, index) => <div key={arg.id}>
-              <Input aria-label={t('plugins.argument', { index: index + 1 })} autoComplete="off" spellCheck={false} value={arg.value} disabled={busy}
+              <Input aria-label={t('plugins.argument', { index: index + 1 })} autoComplete="off" spellCheck={false} value={arg.value} disabled={busy || !!checkSave}
                 onChange={event => setArgs(args.map(item => item.id === arg.id ? { ...item, value: event.target.value } : item))} />
               <Button type="button" variant="ghost" size="icon-sm" aria-label={t('plugins.removeArgument', { index: index + 1 })}
-                disabled={busy} onClick={() => setArgs(args.filter(item => item.id !== arg.id))}><XIcon aria-hidden="true" /></Button>
+                disabled={busy || !!checkSave} onClick={() => setArgs(args.filter(item => item.id !== arg.id))}><XIcon aria-hidden="true" /></Button>
             </div>)}
-            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => {
+            <Button type="button" variant="outline" size="sm" disabled={busy || !!checkSave} onClick={() => {
               setArgs([...args, { id: nextArgId, value: '' }])
               setNextArgId(nextArgId + 1)
             }}><PlusIcon aria-hidden="true" />{t('plugins.addArgument')}</Button>
@@ -126,11 +145,11 @@ export function McpSettings({ original, servers, refresh, onClose, onSaved, rest
           <p className="settings-help">{t('plugins.localProgramHelp')}</p>
         </> : <>
           <label htmlFor="mcp-url">{t('mcp.url')}</label>
-          <Input id="mcp-url" required type="url" autoComplete="off" spellCheck={false} value={url} disabled={busy}
+          <Input id="mcp-url" required type="url" autoComplete="off" spellCheck={false} value={url} disabled={busy || !!checkSave}
             onChange={event => setUrl(event.target.value)} />
           <div className="settings-field">
             <label htmlFor="mcp-auth">{t('mcp.authMode')}</label>
-            <Select value={authMode} disabled={busy} onValueChange={(value: typeof authMode) => {
+            <Select value={authMode} disabled={busy || !!checkSave} onValueChange={(value: typeof authMode) => {
               setAuthMode(value)
               setToken('')
               setClientSecret('')
@@ -144,24 +163,27 @@ export function McpSettings({ original, servers, refresh, onClose, onSaved, rest
           </div>
           {authMode === 'token' ? <>
             <label htmlFor="mcp-token">{t('mcp.token')}</label>
-            <Input id="mcp-token" type="password" required={!retainedToken} autoComplete="off" spellCheck={false} value={token} disabled={busy}
+            <Input id="mcp-token" type="password" required={!retainedToken} autoComplete="off" spellCheck={false} value={token} disabled={busy || !!checkSave}
               placeholder={retainedToken ? t('mcp.replaceToken') : undefined} onChange={event => setToken(event.target.value)} />
           </> : <>
             {http?.authMode === 'oauth' && <p className="settings-help">{t(http.hasCredential ? 'mcp.oauthSaved' : 'mcp.oauthMissing')}</p>}
             <label htmlFor="mcp-client-id">{t('mcp.clientId')}</label>
-            <Input id="mcp-client-id" autoComplete="off" spellCheck={false} value={clientId} disabled={busy}
+            <Input id="mcp-client-id" autoComplete="off" spellCheck={false} value={clientId} disabled={busy || !!checkSave}
               onChange={event => { setClientId(event.target.value); setClientSecret('') }} />
             {clientId.trim() && <>
               <label htmlFor="mcp-client-secret">{t('mcp.clientSecret')}</label>
-              <Input id="mcp-client-secret" type="password" autoComplete="off" spellCheck={false} value={clientSecret} disabled={busy}
+              <Input id="mcp-client-secret" type="password" autoComplete="off" spellCheck={false} value={clientSecret} disabled={busy || !!checkSave}
                 onChange={event => setClientSecret(event.target.value)} />
             </>}
           </>}
         </>}
-        {notice && <p className="configuration-error" role="alert"><NoticeText notice={notice} /></p>}
+        {checkSave ? <div className="feedback-with-action">
+          <InlineFeedback tone="warning" role="status">{t('settings.writeUnconfirmed')}</InlineFeedback>
+          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => { void checkSave() }}>{t('mcp.checkAgain')}</Button>
+        </div> : notice && <InlineFeedback role="alert"><NoticeText notice={notice} /></InlineFeedback>}
         <div className="provider-actions">
           <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>{t('common.cancel')}</Button>
-          <Button type="submit" disabled={busy}>{t(busy ? 'common.saving' : 'common.save')}</Button>
+          <Button type="submit" disabled={busy || !!checkSave}>{t(busy ? 'common.saving' : 'common.save')}</Button>
         </div>
       </form>
     </DialogContent>

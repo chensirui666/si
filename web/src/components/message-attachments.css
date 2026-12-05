@@ -1,0 +1,84 @@
+.attachment-list > .draft-attachment {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 28px;
+  gap: 8px;
+  width: min(100%, 240px);
+  min-height: 64px;
+  padding: 5px 8px 5px 10px;
+  border-radius: var(--feedback-radius, 10px);
+  background: var(--surface);
+}
+.attachment-list > .draft-attachment[data-status="failed"] {
+  border-color: var(--feedback-danger-edge, var(--error));
+  background: var(--background);
+}
+.attachment-draft-preview {
+  display: grid;
+  grid-column: span 2;
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  border-radius: 4px;
+  text-decoration: none;
+}
+.attachment-draft-preview:hover .attachment-draft-name { text-decoration: underline; text-underline-offset: 2px; }
+.attachment-draft-icon-link { display: block; border-radius: 6px; }
+.attachment-draft-preview:focus-visible,
+.attachment-draft-icon-link:focus-visible,
+.attachment-retry:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.attachment-draft-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--interaction);
+  color: var(--secondary-text);
+}
+.attachment-draft-icon > svg { width: 16px; height: 16px; }
+.attachment-draft-icon > img { width: 100%; height: 100%; object-fit: cover; }
+.draft-attachment[data-status="failed"] .attachment-draft-icon {
+  background: var(--feedback-danger-wash, var(--surface));
+  color: var(--error);
+}
+.attachment-draft-copy { min-width: 0; }
+.attachment-draft-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+  font: var(--type-support);
+  font-weight: 500;
+}
+.attachment-draft-meta {
+  display: block;
+  color: var(--secondary-text);
+  font: var(--type-detail);
+}
+.attachment-retry {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
+.attachment-retry .attachment-draft-meta {
+  color: var(--error);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.attachment-retry-action { white-space: nowrap; }
+.attachment-retry:hover .attachment-retry-action { text-decoration: underline; text-underline-offset: 2px; }
+.draft-attachment > .attachment-draft-remove {
+  align-self: start;
+  width: 28px;
+  height: 28px;
+  color: var(--secondary-text);
+}
+.draft-attachment > .attachment-draft-remove svg { width: 14px; height: 14px; }

@@ -106,8 +106,17 @@ test('计划 25/27/28/30：从新草稿规划，重启恢复，继续讨论并�
     expect(current?.assistantMessageId).not.toBe(original?.assistantMessageId)
 
     const route = `/api/sessions/${sessionId}/plan/review`
+    const approve = card.getByRole('button', { name: '确认执行', exact: true })
+    const beforeCheck = observed.snapshots.length
+    await page.route('**' + route, request => request.abort('failed'), { times: 1 })
+    await approve.click()
+    await expect(card.getByRole('status')).toHaveText('计划仍待确认，可以重试刚才的操作')
+    expect(observed.snapshots.length).toBeGreaterThan(beforeCheck)
+    expect(provider.exchanges).toHaveLength(2)
+    await expect(card.getByRole('button', { name: '去聊天里说', exact: true })).toBeDisabled()
+
     const approved = page.waitForResponse(response => new URL(response.url()).pathname === route)
-    await card.getByRole('button', { name: '确认执行', exact: true }).click()
+    await approve.click()
     expect((await approved).status()).toBe(202)
     const clientMessageId = `plan:${current!.assistantMessageId}`
     const execution = () => observed.updates.find(({ sessionId: id, update: { change } }) =>

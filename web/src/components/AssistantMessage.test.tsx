@@ -21,7 +21,7 @@ describe('回复内容', () => {
     fireEvent.click(screen.getByText('search'))
     expect(screen.getByText('无效 JSON: {')).toBeVisible()
   })
-  it.each([['length', '达到长度限制，回答可能不完整'], ['aborted', '已停止 · 本轮已取消'], ['error', '网络中断']] as const)('明确展示 %s 终止原因并保留部分正文', (stopReason, text) => {
+  it.each([['length', '达到长度限制，回答可能不完整'], ['aborted', '本轮已停止'], ['error', '网络中断']] as const)('明确展示 %s 终止原因并保留部分正文', (stopReason, text) => {
     render(<AssistantMessage messages={[{ id: 'answer', message: { ...message, stopReason, errorMessage: stopReason === 'error' ? '网络中断' : undefined } }]} />)
     expect(screen.getByText(text)).toBeVisible()
     expect(screen.getByText('答案')).toBeVisible()
@@ -100,4 +100,26 @@ it.each([
   expect(screen.getByText(status)).toBeVisible()
   fireEvent.click(screen.getByText('读取'))
   expect(screen.getByText(text)).toBeVisible()
+})
+
+it('灰色重试行可展开，最终失败和已重试记录留在原有正文之后', () => {
+  const running = { kind: 'task' as const, runId: 'u', assistantMessageId: 'answer', phase: 'model' as const, activeTools: [] }
+  const messages = [{ id: 'answer', message: { ...message, content: [{ type: 'text' as const, text: '仍保留的正文' }] } }]
+  const view = render(<AssistantMessage messages={messages} running={{ ...running, retry: {
+    mode: 'limited', phase: 'retrying', reason: 'timeout', attempt: 2, maxAttempts: 5,
+  } }} />)
+  const disclosure = screen.getByText('正在重试模型请求（2/5）').closest('summary')!
+  const open = disclosure.parentElement!
+  expect(open).not.toHaveAttribute('open')
+  fireEvent.click(disclosure)
+  expect(open).toHaveAttribute('open')
+  expect(screen.getByText('模型请求超时')).toBeVisible()
+  view.rerender(<AssistantMessage messages={[{ ...messages[0]!, message: {
+    ...messages[0]!.message, stopReason: 'error', failure: { kind: 'timeout', attempts: 5 },
+  } }]} />)
+  const failure = screen.getByText('本轮运行失败').closest('.task-failure')!
+  const body = screen.getByText('仍保留的正文')
+  expect(body.compareDocumentPosition(failure) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(failure).toHaveTextContent('模型请求超时')
+  expect(screen.getByText('已重试模型请求（5 次）')).toBeVisible()
 })

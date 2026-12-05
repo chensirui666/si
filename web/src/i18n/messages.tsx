@@ -35,6 +35,11 @@ export function errorNotice(key: CopyKey, error: unknown): Notice {
   return error instanceof RequestError ? error.notice : { key, detail: error instanceof Error ? error.message : undefined }
 }
 
+export function writeOutcomeUncertain(notice: Notice): boolean {
+  return notice.key === 'request.network' || notice.key === 'request.invalid'
+    || notice.status === 408 || (notice.status ?? 0) >= 500
+}
+
 export function NoticeText({ notice }: { notice: Notice }) {
   const { t } = useTranslation()
   const summary = noticeSummary(t, notice)

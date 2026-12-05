@@ -460,12 +460,12 @@ test('重连等待期间浏览器报告离线时仍试连本机', async ({ page,
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000))
     const attemptsBeforeClose = socketAttempts
     const snapshotsBeforeClose = observed.snapshots.length
-    const reconnecting = page.getByText('正在重新连接…', { exact: true })
+    const disconnected = page.getByRole('complementary').getByRole('button', { name: '重新连接', exact: true })
     await socket!.close({ code: 1011 })
     await upstream!.close()
-    await expect(reconnecting).toBeVisible()
+    await expect(disconnected).toContainText('连接已断开')
     await reportOffline(page, true)
-    await expect(reconnecting).toBeVisible()
+    await expect(disconnected).toBeVisible()
     expect(socketAttempts).toBe(attemptsBeforeClose)
 
     await page.clock.runFor(500)
@@ -480,7 +480,7 @@ test('重连等待期间浏览器报告离线时仍试连本机', async ({ page,
   }
 })
 
-test('发送回执丢失后恢复原消息并保留本地草稿', async ({ page, context }) => {
+test('发送回执丢失后恢复原消息，运行中可手动重连并保留正文和草稿', async ({ page, context }) => {
   const temporary = await mkdtemp(join(tmpdir(), 'agent-learning-lost-receipt-e2e-'))
   const provider = await startModelServer()
   let backend: Awaited<ReturnType<typeof startBackend>> | undefined
@@ -560,9 +560,39 @@ test('发送回执丢失后恢复原消息并保留本地草稿', async ({ page,
     await expect(messages.getByText(submitted, { exact: true })).toHaveCount(1)
     await expect(page.getByRole('button', { name: '重试发送', exact: true })).toHaveCount(0)
     await expect(editor).toHaveText('断线时写的新草稿')
-    provider.exchanges[0]!.delta({ content: '原任务恢复' })
+    provider.exchanges[0]!.delta({ content: '断线前的正文' })
+    await expect(messages.getByText('断线前的正文', { exact: true })).toBeVisible()
+    holdSnapshot = true
+    deliverSnapshot = undefined
+    const attemptsBeforeManualRetry = socketAttempts
+    const beforeManualSnapshot = observed.snapshots.length
+    await socket!.close({ code: 1011 })
+    await upstream!.close()
+    const footer = page.locator('.chat-sidebar-footer')
+    const reconnect = footer.getByRole('button', { name: '重新连接', exact: true })
+    await expect(reconnect).toContainText('连接已断开')
+    await expect(reconnect.getByText('重连', { exact: true })).toBeVisible()
+    await expect(messages.getByText('断线前的正文', { exact: true })).toBeVisible()
+    await page.setViewportSize({ width: 390, height: 700 })
+    const narrowReconnect = page.getByRole('button', { name: '重新连接', exact: true })
+    await expect(narrowReconnect).toBeInViewport({ ratio: 1 })
+    await narrowReconnect.click()
+    await expect.poll(() => Boolean(deliverSnapshot)).toBe(true)
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await expect(footer.getByRole('status')).toHaveText('正在重新连接…')
+    await expect(footer.getByText('已恢复连接', { exact: true })).toHaveCount(0)
+    holdSnapshot = false
+    deliverSnapshot!()
+    await ready(page, observed, beforeManualSnapshot, false)
+    expect(socketAttempts).toBe(attemptsBeforeManualRetry + 1)
+    expect(observed.snapshots.at(-1)?.snapshot.running?.runId).toBe(recovered?.snapshot.running?.runId)
+    await expect(footer.getByRole('status')).toHaveText('已恢复连接')
+    await page.clock.runFor(1800)
+    await expect(footer.getByRole('status')).toHaveCount(0)
+    await expect(editor).toHaveText('断线时写的新草稿')
+    provider.exchanges[0]!.delta({ content: '，原任务恢复' })
     provider.exchanges[0]!.finish()
-    await expect(messages.getByText('原任务恢复', { exact: true })).toBeVisible()
+    await expect(messages.getByText('断线前的正文，原任务恢复', { exact: true })).toBeVisible()
     await expect(send).toBeEnabled()
     expect(observed.submissions).toEqual(['POST'])
     expect(provider.exchanges).toHaveLength(1)

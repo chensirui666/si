@@ -204,12 +204,13 @@ test('Esc 关闭后清空并重新输入相同命令前缀会再次提供候选'
 })
 
 test('技能 08–14：目录按工作区加载，分组、来源、Tab、鼠标、输入法和失败反馈', async ({ mount, page }) => {
+  let directoryUnavailable = true
   let releaseA!: () => void
   const slow = new Promise<void>(resolve => { releaseA = resolve })
   await page.route('**/api/workspaces/*/skills', async route => {
     const id = new URL(route.request().url()).pathname.split('/')[3]
     if (id === 'a') await slow
-    if (id === 'broken') { await route.fulfill({ status: 500, json: { error: '目录暂不可用' } }); return }
+    if (id === 'broken' && directoryUnavailable) { await route.fulfill({ status: 500, json: { error: '目录暂不可用' } }); return }
     await route.fulfill({ json: { complete: true, skills: [
       { name: `review-${id}`, description: '检查修改', source: 'project-si', disableModelInvocation: false },
       { name: 'manual', description: '人工使用', source: 'bundled', disableModelInvocation: true },
@@ -256,6 +257,15 @@ test('技能 08–14：目录按工作区加载，分组、来源、Tab、鼠标
   await component.update(<div style={{ paddingTop: 240 }}><MessageInputHarness skillWorkspaceId="broken" /></div>)
   await textbox.fill('/')
   await expect(component.getByText(/目录暂不可用/)).toBeVisible()
+  directoryUnavailable = false
+  await textbox.press('Shift+Tab')
+  const reload = component.getByRole('button', { name: '重新加载', exact: true })
+  await expect(reload).toBeFocused()
+  await reload.press('Enter')
+  await expect(component.getByRole('option', { name: /review-broken/ })).toBeVisible()
+  await expect(component.getByText(/目录暂不可用/)).toHaveCount(0)
+  await expect(textbox).toHaveText('/')
+  await expect(textbox).toBeFocused()
   await component.getByRole('option', { name: /compact/ }).click()
   await expect(textbox).toHaveText('')
   await expect(component.getByLabel('已提交原文')).toHaveText('["/skill:review-b inspect","/compact"]')

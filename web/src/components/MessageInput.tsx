@@ -33,8 +33,9 @@ import { mergeRegister } from '@lexical/utils'
 
 import type { SessionSummary, WorkspaceSkills } from '@agent-learning/server/protocol'
 import { getWorkspaceSkills } from '../chat/client'
-import { errorNotice, NoticeText, skillSourceKey, type Notice } from '../i18n/messages'
+import { errorNotice, skillSourceKey, type Notice } from '../i18n/messages'
 import { Button } from '@/components/ui/button'
+import { RegionFeedback } from './ui/feedback'
 import { ComposerAddMenu } from './ComposerAddMenu'
 import { $styleSkillPrefix, skillPrefix } from './skill-prefix'
 import './message-input.css'
@@ -52,6 +53,7 @@ type MessageInputProps = {
   contextMeter?: ReactNode
   permissionControl?: ReactNode
   footerControl?: ReactNode
+  controlFeedback?: ReactNode
   commandsEnabled?: boolean
   goalCommandEnabled?: boolean
   skillWorkspaceId?: string
@@ -120,7 +122,7 @@ export function MessageInput(props: MessageInputProps) {
   )
 }
 
-function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, action = 'send', abortDisabled = false, onAbort, onStop, contextMeter, permissionControl, footerControl, commandsEnabled = true, goalCommandEnabled = false, skillWorkspaceId, skillRevision = 0, draft, onDraftChange, editorRef, quote, onRemoveQuote,
+function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, action = 'send', abortDisabled = false, onAbort, onStop, contextMeter, permissionControl, footerControl, controlFeedback, commandsEnabled = true, goalCommandEnabled = false, skillWorkspaceId, skillRevision = 0, draft, onDraftChange, editorRef, quote, onRemoveQuote,
   attachments, onAddFiles, hasAttachments = false, attachmentsPending = false, referenceDraft,
   referenceSessions, onSelectReference, onPlan, planActive = false, onExitPlan }: MessageInputProps) {
   const { t } = useTranslation()
@@ -140,6 +142,8 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
   const menu = useRef<string | null>(null)
   const [highlight, setHighlight] = useState(0)
   const [catalog, setCatalog] = useState<{ workspaceId: string; revision: number; view?: WorkspaceSkills; error?: Notice } | null>(null)
+  const [catalogReload, setCatalogReload] = useState(0)
+  const catalogFeedback = useRef<HTMLDivElement>(null)
   const loadedCatalog = useRef<{ workspaceId: string; revision: number }>(undefined)
   const menuOpen = query !== null
   const referenceMenu = Boolean(query?.startsWith('@'))
@@ -203,10 +207,12 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
     }, error => {
       if (controller.signal.aborted) return
       loadedCatalog.current = undefined
-      setCatalog({ workspaceId: skillWorkspaceId, revision: skillRevision, error: errorNotice('chat.skillsUnavailable', error) })
+      setCatalog(previous => ({ workspaceId: skillWorkspaceId, revision: skillRevision,
+        view: previous?.workspaceId === skillWorkspaceId ? previous.view : undefined,
+        error: errorNotice('chat.skillsUnavailable', error) }))
     })
     return () => controller.abort()
-  }, [needsCatalog, skillMenu, skillWorkspaceId, skillRevision])
+  }, [needsCatalog, skillMenu, skillWorkspaceId, skillRevision, catalogReload])
   const availableSkills = currentCatalog?.view?.skills
   const styledCatalog = useRef(false)
   useEffect(() => {
@@ -336,7 +342,8 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
       composingUntilRef.current = Date.now() + 10
     }
 
-    const blur = () => {
+    const blur = (event: FocusEvent) => {
+      if (event.relatedTarget instanceof Node && catalogFeedback.current?.contains(event.relatedTarget)) return
       firstEscape.current = undefined
       dismissedText.current = editor.getEditorState().read($readDraft)
       closeMenu()
@@ -398,6 +405,13 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
       }, COMMAND_PRIORITY_CRITICAL),
       editor.registerCommand(KEY_TAB_COMMAND, event => {
         if (composingRef.current || editor.isComposing() || event.isComposing || event.keyCode === 229 || Date.now() < composingUntilRef.current) return true
+        const retry = event.shiftKey && catalogFeedback.current?.querySelector('button')
+        if (retry) {
+          event.preventDefault()
+          $addUpdateTag(SKIP_DOM_SELECTION_TAG)
+          retry.focus()
+          return true
+        }
         if (!event.shiftKey && menu.current && active) {
           event.preventDefault()
           pickOption(active)
@@ -456,7 +470,8 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
         {referenceOptions.map(session => renderOption(`@${session.id}`, <span className="session-reference-name">Session · {session.name}</span>))}
         {!referenceOptions.length && <div className="command-menu-label">{t('chat.referenceEmpty')}</div>}
       </div>}
-      {slashMenu && <div className="command-menu" role="listbox" aria-label={t('chat.slashMenu')} id="compact-menu">
+      {slashMenu && <div className="command-menu">
+        <div role="listbox" aria-label={t('chat.slashMenu')} id="compact-menu">
         {(showCompact || showPlan || showGoal || showStop) && <div role="group" aria-label={t('chat.commands')}>
           <div className="command-menu-label">{t('chat.commands')}</div>
           {showCompact && renderOption('/compact', <><span>/compact</span><span>{t('chat.compactCommand')}</span></>)}
@@ -474,11 +489,23 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
             <span>{t(skillSourceKey[skill.source])}</span>
           </>))}
           {!currentCatalog && <div className="command-menu-label" role="status">{t('chat.skillsLoading')}</div>}
-          {currentCatalog?.error && <div className="command-menu-label" role="status">
-            <NoticeText notice={currentCatalog.error} /> · {t('chat.skillsRetry')}
-          </div>}
-          {currentCatalog?.view && !currentCatalog.view.complete && <div className="command-menu-label" role="status">{t('chat.skillsIncomplete')}</div>}
-          {currentCatalog?.view?.complete && !skillOptions.length && <div className="command-menu-label">{t('chat.skillsEmpty')}</div>}
+          {!currentCatalog?.error && currentCatalog?.view && !currentCatalog.view.complete && <div className="command-menu-label" role="status">{t('chat.skillsIncomplete')}</div>}
+          {!currentCatalog?.error && currentCatalog?.view?.complete && !skillOptions.length && <div className="command-menu-label">{t('chat.skillsEmpty')}</div>}
+        </div>}
+        </div>
+        {skillMenu && currentCatalog?.error && <div ref={catalogFeedback} onBlur={event => {
+          if (event.relatedTarget !== editor.getRootElement() && !event.currentTarget.contains(event.relatedTarget)) closeMenu()
+        }} onKeyDown={event => {
+          if (event.key === 'Escape') {
+            editor.getRootElement()?.focus({ preventScroll: true })
+            closeMenu()
+          }
+        }}>
+          <RegionFeedback notice={currentCatalog.error} populated={skillOptions.length > 0}
+            onRetry={() => {
+              editor.getRootElement()?.focus({ preventScroll: true })
+              setCatalogReload(revision => revision + 1)
+            }} />
         </div>}
       </div>}
       <PlainTextPlugin
@@ -501,6 +528,7 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
         ErrorBoundary={LexicalErrorBoundary}
       />
       <HistoryPlugin />
+      {controlFeedback && <div className="chat-control-feedback">{controlFeedback}</div>}
       <div className="composer-actions">
         {(onAddFiles || onPlan || permissionControl || planActive) && <div className="composer-tools">
           {(onAddFiles || onPlan) && <ComposerAddMenu onAddFiles={onAddFiles} onPlan={onPlan && !planActive ? preparePlan : undefined} />}

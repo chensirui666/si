@@ -1,7 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { CircleAlertIcon, CircleCheckIcon, InfoIcon, TriangleAlertIcon } from 'lucide-react'
+import { CircleAlertIcon, CircleCheckIcon, InfoIcon, RotateCwIcon, TriangleAlertIcon } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
+import { noticeSummary, type Notice } from '../../i18n/messages'
+import { Button } from './button'
 import './feedback.css'
 
 type Tone = 'error' | 'warning' | 'success' | 'info'
@@ -20,13 +23,42 @@ export function InlineFeedback({ as: Tag = 'div', tone = 'error', children, clas
   </Tag>
 }
 
+export function RegionFeedback({ notice, populated, onRetry, retryLabel, className }: {
+  notice: Notice
+  populated: boolean
+  onRetry: () => void
+  retryLabel?: string
+  className?: string
+}) {
+  const { t } = useTranslation()
+  const readFailed = notice.key === 'request.failed' && !!notice.label
+  const unavailable = readFailed && notice.status === 503
+  const summary = noticeSummary(t, readFailed
+    ? { ...notice, key: unavailable ? 'request.readUnavailable' : 'request.readFailed' } : notice)
+  const detail = notice.detail?.trim()
+  return <div className={cn('region-feedback', className)} data-populated={populated}>
+    <div className="region-feedback-message" role="alert">
+      <span className="region-feedback-icon"><TriangleAlertIcon aria-hidden="true" /></span>
+      <span className="region-feedback-copy">
+        <strong>{summary}</strong>
+        {!unavailable && detail && detail !== summary && <> <span>{detail}</span></>}
+      </span>
+    </div>
+    <Button type="button" variant="outline" size="sm" className="region-feedback-action"
+      aria-description={unavailable ? detail : undefined} title={unavailable ? detail : undefined} onClick={onRetry}>
+      <RotateCwIcon aria-hidden="true" />
+      {retryLabel ?? t('common.reload')}
+    </Button>
+  </div>
+}
+
 type Toast = { sequence: number; tone: Tone; message: string }
 type ShowToast = (message: string, options?: { tone?: Tone }) => void
 const ToastContext = createContext<ShowToast>(() => {})
 
 export function useToast() { return useContext(ToastContext) }
 
-export function ToastProvider({ children, visible = true }: { children: ReactNode; visible?: boolean }) {
+export function ToastProvider({ children }: { children: ReactNode }) {
   const [queue, setQueue] = useState<Toast[]>([])
   const sequence = useRef(0)
   const show = useCallback<ShowToast>((message, { tone = 'info' } = {}) => {
@@ -43,7 +75,7 @@ export function ToastProvider({ children, visible = true }: { children: ReactNod
 
   return <ToastContext.Provider value={show}>
     {children}
-    {visible && toast && createPortal(<div key={toast.sequence} className="feedback-toast" role="status">
+    {toast && createPortal(<div key={toast.sequence} className="feedback-toast" role="status">
       <InlineFeedback tone={toast.tone}>{toast.message}</InlineFeedback>
     </div>, document.body)}
   </ToastContext.Provider>
