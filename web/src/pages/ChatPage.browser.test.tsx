@@ -1237,6 +1237,54 @@ test('28 历史读取失败时不能发送，收到完整快照后恢复', async
   await expect(send).toBeEnabled()
 })
 
+test('模型提供方配置异常只阻塞对应会话，恢复后保留草稿', async ({ mount, page }) => {
+  const kimi = { id: 'kimi-k3', name: 'Kimi K3', provider: 'moonshotai-cn', api: 'openai-completions', contextWindow: 400_000, maxTokens: 100_000 }
+  const deepSeek = { id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'openai-completions', contextWindow: 100_000, maxTokens: 8_000 }
+  let healthy = false
+  await page.route('**/api/models', route => {
+    const status = healthy ? { state: 'configured' } : { state: 'error', message: 'Kimi 密钥加载失败。' }
+    return route.fulfill({ json: {
+      models: healthy ? [deepSeek, kimi] : [deepSeek],
+      providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'configured' } }, { id: kimi.provider, name: 'Moonshot AI', status }],
+      defaultSelection: { provider: 'deepseek', modelId: deepSeek.id },
+    } })
+  })
+  await page.setViewportSize({ width: 390, height: 700 })
+  await page.evaluate(key => localStorage.setItem(key, 'session-a'), recentSessionKey)
+  await mount(<ChatPageHarness modelConfigured useModelApi sessions={[sessionA, sessionB]} modelSelections={{
+    'session-a': { provider: kimi.provider, modelId: kimi.id },
+    'session-b': { provider: 'deepseek', modelId: deepSeek.id },
+  }} />)
+
+  const feedback = page.locator('.composer-stack')
+  const text = '当前模型的提供方暂时不可用 · Kimi 密钥加载失败。'
+  const editor = page.getByRole('textbox', { name: '消息', exact: true })
+  const send = page.getByRole('button', { name: '发送', exact: true })
+  await editor.fill('授权恢复后的原草稿')
+  await expect(feedback.getByRole('alert')).toHaveText(text)
+  await expect(send).toBeDisabled()
+  await expect(feedback.getByRole('button', { name: '前往模型设置' })).toBeInViewport({ ratio: 1 })
+  await feedback.getByRole('button', { name: '前往模型设置' }).click()
+  await expect(page.getByRole('dialog').getByRole('button', { name: '模型', exact: true })).toHaveAttribute('aria-current', 'true')
+  await page.keyboard.press('Escape')
+  await expect(feedback.getByRole('alert')).toHaveText(text)
+
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.getByRole('button', { name: sessionB.name, exact: true }).click()
+  await expect(feedback.getByText(text)).toHaveCount(0)
+  await expect(editor).toBeEmpty()
+  await page.getByRole('button', { name: sessionA.name, exact: true }).click()
+  await expect(editor).toHaveText('授权恢复后的原草稿')
+  await expect(feedback.getByRole('alert')).toHaveText(text)
+  await editor.focus()
+  healthy = true
+  await page.evaluate(() => window.dispatchEvent(new Event('chat-test-models')))
+  await expect(feedback.getByText(text)).toHaveCount(0)
+  await expect(editor).toBeFocused()
+  await expect(editor).toHaveText('授权恢复后的原草稿')
+  await expect(send).toBeEnabled()
+})
+
 test('超限压缩由页面状态显示，本轮详情在压缩和恢复时隐藏', async ({ mount, page }) => {
   await mount(<ChatPageHarness messages={['任务']} />)
   const messages = page.getByRole('region', { name: '消息列表' })

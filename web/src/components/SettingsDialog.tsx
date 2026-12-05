@@ -26,6 +26,7 @@ type Props = {
   onOpenChange: (open: boolean) => void
   openComposio?: boolean
   onCloseAutoFocus: (event: Event) => void
+  initialTarget?: { section: 'models'; providerId?: string }
   discovery: ModelDiscovery | null
   onChange: (discovery: ModelDiscovery) => void
   showQuestionWait?: boolean
@@ -60,11 +61,12 @@ export function SettingsButton(props: ComponentProps<typeof Button>) {
   </Button>
 }
 
-export function SettingsDialog({ open, onOpenChange, openComposio = false, onCloseAutoFocus, discovery, onChange, permissionSettings, showQuestionWait, webSettings, webSettingsError, onWebSettingsChange }: Props) {
+export function SettingsDialog({ open, onOpenChange, openComposio = false, onCloseAutoFocus, initialTarget, discovery, onChange, permissionSettings, showQuestionWait, webSettings, webSettingsError, onWebSettingsChange }: Props) {
   const { t } = useTranslation()
   const { language, status: languageStatus, detail: languageDetail } = useLanguage()
   const languageBusy = languageStatus === 'loading' || languageStatus === 'saving'
   const [languageMenuOpen, setLanguageMenuOpen] = useState(false)
+  const [previousOpen, setPreviousOpen] = useState(false)
   const [selectedSection, setSection] = useState<Section>()
   const section = selectedSection ?? (openComposio ? 'web' : 'general')
   const composioKeyInput = useRef<HTMLInputElement>(null)
@@ -87,6 +89,15 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
   const webProvider = webSettings?.providers.find(provider => provider.id === editor?.providerId)
   const busy = form.status !== 'idle'
 
+  if (open !== previousOpen) {
+    setPreviousOpen(open)
+    if (open && initialTarget) {
+      const provider = discovery?.providers.find(item => item.id === initialTarget.providerId)
+      setSection(initialTarget.section)
+      setEditor(provider ? { kind: provider.status.state === 'configured' ? 'edit' : 'add', providerId: provider.id } : null)
+    }
+  }
+
   function changeEditor(next: Editor | null) {
     generation.current++
     pending.current = false
@@ -105,6 +116,7 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
     if (!next && deleteTarget) return
     onOpenChange(next)
     navigate()
+    editorButton.current = null
   }
 
   async function runUpdate(update: () => Promise<void>, message: CopyKey, done?: () => void) {
@@ -139,7 +151,8 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
       setForm({ apiKey: '', status: 'idle' })
       if (section === 'web') return
       if (document.activeElement === document.body || formRef.current?.contains(document.activeElement)) {
-        const target = editor?.kind === 'add' && addable.length === 1 ? modelTab.current : editorButton.current
+        const trigger = editorButton.current
+        const target = trigger?.isConnected && (editor?.kind !== 'add' || addable.length > 1) ? trigger : modelTab.current
         target?.focus()
       }
       setEditor(null)
@@ -187,7 +200,8 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
       {section === 'models' && form.errorMessage && <p className="configuration-error" role="alert"><NoticeText notice={form.errorMessage} /></p>}
       <div className="provider-actions">
         <Button type="button" variant="outline" disabled={busy} onClick={() => {
-          editorButton.current?.focus()
+          const trigger = editorButton.current?.isConnected ? editorButton.current : modelTab.current
+          trigger?.focus()
           changeEditor(null)
         }}>{t('common.cancel')}</Button>
         <Button type="submit" disabled={busy || !form.apiKey.trim()}>{t(form.status === 'saving' ? 'common.saving' : 'common.save')}</Button>
@@ -225,9 +239,11 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
 
   return <Dialog open={open} onOpenChange={changeOpen}>
     <DialogContent className="settings-dialog" onCloseAutoFocus={onCloseAutoFocus} onOpenAutoFocus={event => {
-      if (!openComposio || !composioKeyInput.current) return
+      const target = initialTarget ? formRef.current?.querySelector('input') ?? modelTab.current
+        : openComposio ? composioKeyInput.current : null
+      if (!target) return
       event.preventDefault()
-      composioKeyInput.current.focus()
+      target.focus()
     }} onEscapeKeyDown={event => {
       if (!deleteTarget) return
       event.preventDefault()

@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
-import { useId, useRef, useState } from 'react'
+import { useId, useRef, useState, type Ref } from 'react'
 import { ChevronDownIcon } from 'lucide-react'
 import type { ModelDiscovery, ModelInfo, ModelSelection } from '@agent-learning/model'
 import { Button } from './ui/button'
@@ -9,13 +9,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 
 export const effortLabel = (t: TFunction, effort: string) => t(`model.effort.${effort}`, { defaultValue: effort })
 
-export function ModelPicker({ discovery, selection, model, disabled, placeholder, onSelect }: {
+export function ModelPicker({ discovery, selection, model, disabled, placeholder, onSelect, triggerRef }: {
   discovery: ModelDiscovery | null
   selection?: ModelSelection
   model?: ModelInfo
   disabled: boolean
   placeholder: string
   onSelect(selection: ModelSelection): void
+  triggerRef?: Ref<HTMLButtonElement>
 }) {
   const { t } = useTranslation()
   const id = useId()
@@ -31,7 +32,7 @@ export function ModelPicker({ discovery, selection, model, disabled, placeholder
   })
 
   return <div className="composer-model-controls">
-    <Button type="button" variant="ghost" role="combobox" aria-label={t('model.label')} aria-haspopup="dialog"
+    <Button ref={triggerRef} type="button" variant="ghost" role="combobox" aria-label={t('model.label')} aria-haspopup="dialog"
       aria-controls={id} aria-expanded={open}
       className="composer-model" popoverTarget={id} disabled={disabled} onClick={() => setQuery('')}>
       <span>{model?.name ?? placeholder}</span><ChevronDownIcon aria-hidden="true" />

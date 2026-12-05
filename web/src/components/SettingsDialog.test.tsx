@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ComponentProps } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ModelDiscovery } from '@agent-learning/model'
@@ -10,13 +10,22 @@ vi.mock('../chat/client', () => ({
 }))
 const missing: ModelDiscovery = { models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'missing' } }] }
 const configured: ModelDiscovery = { models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 65_536 }], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'configured' } }], defaultSelection: { provider: 'deepseek', modelId: 'deepseek-flash' } }
-function Harness({ initial = missing }: { initial?: ModelDiscovery }) {
+type SettingsTarget = ComponentProps<typeof SettingsDialog>['initialTarget']
+
+function Harness({ initial = missing, recoveryTarget }: { initial?: ModelDiscovery; recoveryTarget?: SettingsTarget }) {
   const [discovery, setDiscovery] = useState(initial)
   const [open, setOpen] = useState(false)
+  const [initialTarget, setInitialTarget] = useState<SettingsTarget>()
   const trigger = useRef<HTMLButtonElement>(null)
+  function showSettings(button: HTMLButtonElement, target?: SettingsTarget) {
+    trigger.current = button
+    setInitialTarget(target)
+    setOpen(true)
+  }
   return <>
-    <SettingsButton ref={trigger} onClick={() => setOpen(true)} />
-    <SettingsDialog discovery={discovery} onChange={setDiscovery} open={open} onOpenChange={setOpen} onCloseAutoFocus={event => {
+    <SettingsButton onClick={event => showSettings(event.currentTarget)} />
+    {recoveryTarget && <button onClick={event => showSettings(event.currentTarget, recoveryTarget)}>前往模型设置</button>}
+    <SettingsDialog initialTarget={initialTarget} discovery={discovery} onChange={setDiscovery} open={open} onOpenChange={setOpen} onCloseAutoFocus={event => {
       event.preventDefault()
       trigger.current?.focus()
     }} />
@@ -36,6 +45,39 @@ async function openEditor(configured = false) {
 }
 beforeEach(() => vi.resetAllMocks())
 describe('SettingsDialog', () => {
+  const unreadable: ModelDiscovery = {
+    models: [], providers: [{ ...missing.providers[0], status: { state: 'error', message: '凭据读取失败' } }],
+  }
+  it.each([{ status: '未配置', initial: missing }, { status: '读取失败', initial: unreadable }])(
+    '从恢复入口预选状态为$status的提供方，聚焦密钥并在关闭后返回入口', async ({ initial }) => {
+      render(<Harness initial={initial} recoveryTarget={{ section: 'models', providerId: 'deepseek' }} />)
+      const recovery = screen.getByRole('button', { name: '前往模型设置' })
+      fireEvent.click(recovery)
+      const dialog = within(await screen.findByRole('dialog', { name: '设置' }))
+      expect(dialog.getByRole('combobox', { name: '提供方' })).toHaveTextContent('DeepSeek')
+      expect(dialog.getByLabelText('API Key')).toHaveFocus()
+      fireEvent.click(dialog.getByRole('button', { name: '关闭设置' }))
+      await waitFor(() => expect(recovery).toHaveFocus())
+
+      fireEvent.click(screen.getByRole('button', { name: '设置', exact: true }))
+      expect(screen.getByRole('button', { name: '通用设置' })).toHaveAttribute('aria-current', 'true')
+      expect(screen.queryByLabelText('API Key')).not.toBeInTheDocument()
+    },
+  )
+  it('从恢复入口展开已配置的目标卡片，取消编辑后聚焦模型分类', () => {
+    render(<Harness initial={configured} recoveryTarget={{ section: 'models', providerId: 'deepseek' }} />)
+    fireEvent.click(screen.getByRole('button', { name: '前往模型设置' }))
+    const card = within(screen.getByRole('article', { name: 'DeepSeek' }))
+    expect(card.getByLabelText('API Key')).toHaveFocus()
+    fireEvent.click(card.getByRole('button', { name: '取消' }))
+    expect(screen.getByRole('button', { name: '模型' })).toHaveFocus()
+  })
+  it('目标提供方不在目录中时打开模型设置并聚焦模型分类', () => {
+    render(<Harness recoveryTarget={{ section: 'models', providerId: 'removed-provider' }} />)
+    fireEvent.click(screen.getByRole('button', { name: '前往模型设置' }))
+    expect(screen.getByRole('button', { name: '模型' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: '添加提供方' })).toBeEnabled()
+  })
   it('在所选提供方卡片内编辑，取消后仍可查看其他提供方', async () => {
     render(<Harness initial={{ ...configured, providers: [...configured.providers, {
       id: 'moonshotai-cn', name: 'Moonshot AI CN', status: { state: 'configured' },
