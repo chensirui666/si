@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { errorNotice, NoticeText, noticeSummary, type Notice } from '../i18n/messages'
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { AlarmClockIcon, CalendarClockIcon, ChevronDownIcon, FolderOpenIcon, FolderPlusIcon, HouseIcon, PlugIcon, PlusIcon, XIcon } from 'lucide-react'
 import type { ModelDiscovery, ModelSelection } from '@agent-learning/model'
 import type { AbortRequest, AbortResult, ExtensionNotice, PermissionMode, PluginView, ScheduleView, SessionSummary, StartSessionResult, StartSessionRequest, SubmitMessageResult, SubmitMessageRequest, WorkspaceView } from '@agent-learning/server/protocol'
@@ -28,6 +28,7 @@ import { Button } from '../components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select'
 import { Sidebar, SidebarDismiss, SidebarProvider, SidebarTrigger, useSidebar } from '../components/ui/sidebar'
 import { initialState, mergeSubmissions, settleSubmission, type Subscribe, type Subscription } from '../chat/state'
+import { useChatScroll } from '../chat/scroll'
 import type { LocalSubmission } from '../types'
 import { newSessionDraft, readDraftPermission, readExtensionDraft, writeExtensionDraft, writeDraftPermission, readFirstSend, recentSessionKey, recentWorkspaceKey, useDrafts, writeFirstSend, readPlanDraft, writePlanDraft, readSourceSends, writeSourceSends, type StoredSourceSend } from '../chat/drafts'
 
@@ -125,34 +126,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
   const [scheduleCreateTrigger, setScheduleCreateTrigger] = useState<HTMLButtonElement>()
   const scheduleCreateFocus = useRef<HTMLButtonElement>(null)
   const { sessionId } = state
-  const chatScroll = useRef<HTMLElement>(null)
-  const [showToBottom, setShowToBottom] = useState(false)
-  const updateToBottom = useCallback(() => {
-    const scroll = chatScroll.current
-    setShowToBottom(Boolean(scroll && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop > 2))
-  }, [])
-  useLayoutEffect(() => {
-    if (chatScroll.current) chatScroll.current.scrollTop = 0
-    setShowToBottom(false)
-  }, [sessionId])
-  useEffect(() => {
-    const scroll = chatScroll.current
-    if (!scroll || sessionId === null) return
-    updateToBottom()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(updateToBottom)
-    observer.observe(scroll)
-    for (const child of scroll.children) observer.observe(child)
-    return () => observer.disconnect()
-  }, [sessionId, updateToBottom])
-
-  function scrollToBottom() {
-    const scroll = chatScroll.current
-    if (!scroll) return
-    scroll.querySelector<HTMLElement>('.message-list')?.focus({ preventScroll: true })
-    scroll.scrollTop = scroll.scrollHeight
-    updateToBottom()
-  }
+  const { scrollRef, showToBottom, updatePosition, scrollToBottom, followFirstSend } = useChatScroll(sessionId, state.snapshot !== null)
   const stateRef = useRef(state)
   const [allSubmissions, setSubmissions] = useState<LocalSubmission[]>([])
   const submissionsRef = useRef(allSubmissions)
@@ -458,10 +432,12 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
     void refreshPermission()
     clearSentDraft(newSessionDraft, pending.input.text, pending.revision)
     if (homeSessionId.current === null) {
-      if (activeSection.current === 'home') openSession(session.id)
-      else homeSessionId.current = session.id
+      if (activeSection.current === 'home') {
+        followFirstSend(session.id)
+        openSession(session.id)
+      } else homeSessionId.current = session.id
     }
-  }, [clearSentDraft, consumeSources, openSession, refreshPermission, scheduleCreateTrigger, setDefaultPermissionView])
+  }, [clearSentDraft, consumeSources, followFirstSend, openSession, refreshPermission, scheduleCreateTrigger, setDefaultPermissionView])
 
   function attemptFirstSend(pending: FirstSend) {
     if (pending.sending || stateRef.current.connection !== 'ready') return
@@ -1279,7 +1255,7 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
       {sessionId && exportFailure === sessionId && <p className="configuration-error session-export-error" role="alert">{t('chat.exportFailed')}</p>}
       <div className="chat-main-frame">
       {section === 'home' && isNew && <NewChatParticles />}
-      <main ref={chatScroll} className="chat-main" onScroll={updateToBottom}>
+      <main ref={scrollRef} className="chat-main" onScroll={updatePosition}>
         {!isNew && <MessageList key={sessionId} messages={messages} showRetry={state.connection === 'ready'} activeContent={state.snapshot?.activeContent} running={state.snapshot?.running} runs={state.snapshot?.runs} saveFailures={state.snapshot?.saveFailures}
           delegationOutputs={state.snapshot?.delegationOutputs} nestedToolCalls={state.snapshot?.nestedToolCalls} steering={interaction?.steering} questions={questionBatches}
           onOpenQuestion={batch => {
