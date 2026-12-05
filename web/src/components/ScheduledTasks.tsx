@@ -336,6 +336,19 @@ export function ScheduleCreateDialog({ workspaces, preferredWorkspaceId, picking
   </Dialog>
 }
 
+type ScheduleEdit = Extract<SchedulePatch, { action: 'update' }>
+type ScheduleAction = ScheduleEdit | { action: 'delete' }
+
+function matchesEdit(saved: ScheduleView, { prompt, schedule, sessionMode }: ScheduleEdit) {
+  const timing = saved.schedule
+  if (prompt !== undefined && prompt !== saved.prompt) return false
+  if (sessionMode !== undefined && sessionMode !== saved.sessionMode) return false
+  if (!schedule) return true
+  if (schedule.kind !== timing.kind || schedule.time !== timing.time) return false
+  return schedule.kind !== 'weekly' || (timing.kind === 'weekly' &&
+    schedule.weekdays.length === timing.weekdays.length && schedule.weekdays.every(day => timing.weekdays.includes(day)))
+}
+
 export function ScheduleActionDialog({ request, workspace, onChanged, onDeleted, onClose, restoreFocus }: {
   request: ScheduleDialogRequest
   workspace?: WorkspaceView['workspaces'][number]
@@ -346,56 +359,100 @@ export function ScheduleActionDialog({ request, workspace, onChanged, onDeleted,
 }) {
   const { t } = useTranslation()
   const { kind, schedule } = request
-  const [pending, setPending] = useState(false)
+  const managing = useRef(false)
+  const [pending, setPending] = useState<'saving' | 'checking'>()
   const [error, setError] = useState<Notice>()
+  const [unconfirmed, setUnconfirmed] = useState<{ action: ScheduleAction; notice: Notice }>()
+  const [verifiedDeleted, setVerifiedDeleted] = useState(false)
   const timezone = schedule.timezone === 'Asia/Shanghai' ? t('schedule.beijingTime') : schedule.timezone
 
-  async function manage(action: SchedulePatch | { action: 'delete' }) {
-    if (pending) return
-    setPending(true)
+  async function manage(action: ScheduleAction, originalNotice?: Notice) {
+    if (managing.current) return
+    managing.current = true
+    setPending(originalNotice ? 'checking' : 'saving')
     setError(undefined)
-    let saved: ScheduleView | undefined
     try {
+      let uncertain = originalNotice
+      if (!uncertain) {
+        let saved: ScheduleView | undefined
+        try {
+          if (action.action === 'delete') await deleteSchedule(schedule.id)
+          else saved = await updateSchedule(schedule.id, action)
+        } catch (failure) {
+          const notice = errorNotice('schedule.saveFailed', failure)
+          if (notice.key !== 'request.network' && notice.key !== 'request.invalid' && (notice.status ?? 0) < 500) {
+            setError(notice)
+            return
+          }
+          uncertain = notice
+        }
+        if (!uncertain) {
+          if (action.action === 'delete') onDeleted(schedule.id)
+          onChanged(saved)
+          onClose()
+          return
+        }
+      }
+      setPending('checking')
+      setUnconfirmed({ action, notice: uncertain })
+      // A read requested before the write cannot verify its outcome.
+      const current = await getSchedules(AbortSignal.timeout(5000)).catch(() => undefined)
+      if (!current) return
+      const saved = current.find(item => item.id === schedule.id)
       if (action.action === 'delete') {
-        await deleteSchedule(schedule.id)
+        if (saved) return
         onDeleted(schedule.id)
-      } else saved = await updateSchedule(schedule.id, action)
-      onClose()
-    } catch (failure) {
-      setError(errorNotice('schedule.saveFailed', failure))
-    } finally {
-      // A lost response may follow a successful write.
+        setVerifiedDeleted(true)
+      } else {
+        if (!saved || !matchesEdit(saved, action)) return
+        onClose()
+      }
+      setUnconfirmed(undefined)
       onChanged(saved)
-      setPending(false)
+    } finally {
+      managing.current = false
+      setPending(undefined)
     }
   }
 
   return <Dialog open onOpenChange={open => { if (!open && !pending) onClose() }}>
     <DialogContent className="form-dialog schedule-action-dialog" closeLabel={t('common.close')}
       onCloseAutoFocus={event => { event.preventDefault(); restoreFocus() }}
-      {...(kind === 'edit' ? { 'aria-describedby': undefined } : {})}>
+      {...(kind === 'edit' || verifiedDeleted ? { 'aria-describedby': undefined } : {})}>
       <DialogTitle>{t(kind === 'edit' ? 'schedule.editTitle' : 'schedule.deleteTitle')}</DialogTitle>
-      {error && <p className="schedule-error" role="alert"><NoticeText notice={error} /></p>}
+      {pending === 'checking' ? <p role="status">{t('schedule.checkingChange')}</p>
+        : unconfirmed ? <div className="schedule-notice">
+          <p role="status">{t('schedule.unconfirmedChange')} <NoticeText notice={unconfirmed.notice} /></p>
+          <Button type="button" variant="outline" size="sm" onClick={() => { void manage(unconfirmed.action, unconfirmed.notice) }}>
+            {t('schedule.checkAgain')}
+          </Button>
+        </div> : error && <p className="schedule-error" role="alert"><NoticeText notice={error} /></p>}
       {kind === 'edit' ? <ScheduleEditor base={schedule} project={workspace?.name ?? schedule.workspaceId} timezone={timezone}
-        pending={pending} onCancel={onClose} onSave={patch => { void manage(patch) }} />
+        pending={!!pending} unconfirmed={!!unconfirmed} onCancel={onClose} onSave={patch => { void manage(patch) }} />
+        : verifiedDeleted ? <>
+          <p role="status">{t('schedule.deleted')}</p>
+          <div className="schedule-actions"><Button type="button" size="sm" onClick={onClose}>{t('common.close')}</Button></div>
+        </>
         : <>
           <DialogDescription>{t('schedule.deleteDescription')}</DialogDescription>
           <div className="schedule-actions">
-            <Button type="button" variant="secondary" size="sm" disabled={pending} onClick={onClose}>{t('schedule.cancel')}</Button>
-            <Button type="button" variant="destructive" size="sm" disabled={pending} onClick={() => { void manage({ action: 'delete' }) }}>{t('schedule.delete')}</Button>
+            <Button type="button" variant="secondary" size="sm" disabled={!!pending} onClick={onClose}>{t('schedule.cancel')}</Button>
+            <Button type="button" variant="destructive" size="sm" disabled={!!pending || !!unconfirmed}
+              onClick={() => { void manage({ action: 'delete' }) }}>{t('schedule.delete')}</Button>
           </div>
         </>}
     </DialogContent>
   </Dialog>
 }
 
-function ScheduleEditor({ base, project, timezone, pending, onCancel, onSave }: {
+function ScheduleEditor({ base, project, timezone, pending, unconfirmed, onCancel, onSave }: {
   base: ScheduleView
   project: string
   timezone: string
   pending: boolean
+  unconfirmed: boolean
   onCancel(): void
-  onSave(patch: SchedulePatch): void
+  onSave(patch: ScheduleEdit): void
 }) {
   const { t } = useTranslation()
   const id = useId()
@@ -416,20 +473,21 @@ function ScheduleEditor({ base, project, timezone, pending, onCancel, onSave }: 
     ...(mode !== base.sessionMode ? { sessionMode: mode } : {}),
   }
   const canSave = prompt.trim() && time && (kind !== 'weekly' || days.length > 0) && Object.keys(patch).length > 1
+  const locked = pending || unconfirmed
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!canSave) return
+    if (!canSave || locked) return
     onSave(patch)
   }
 
   return <form className="schedule-editor" onSubmit={submit}>
     <div className="schedule-prompt-field">
       <label htmlFor={`${id}-prompt`}>{t('schedule.prompt')}</label>
-      <Textarea id={`${id}-prompt`} value={prompt} required rows={4} disabled={pending} onChange={event => setPrompt(event.target.value)} />
+      <Textarea id={`${id}-prompt`} value={prompt} required rows={4} disabled={locked} onChange={event => setPrompt(event.target.value)} />
     </div>
     <div className="schedule-fields">
-      <ScheduleTiming timing={timing} onChange={setTiming} timezone={timezone} pending={pending} />
+      <ScheduleTiming timing={timing} onChange={setTiming} timezone={timezone} pending={locked} />
       <div className="schedule-field">
         <label htmlFor={`${id}-project`}>{t('schedule.project')}</label>
         <Input id={`${id}-project`} value={project} readOnly />
@@ -443,12 +501,12 @@ function ScheduleEditor({ base, project, timezone, pending, onCancel, onSave }: 
       </CollapsibleTrigger>
       <CollapsibleContent className="schedule-field">
         <label htmlFor={`${id}-new-session`}>{t('schedule.everyRunNew')}</label>
-        <Switch id={`${id}-new-session`} type="button" checked={mode === 'new'} disabled={pending}
+        <Switch id={`${id}-new-session`} type="button" checked={mode === 'new'} disabled={locked}
           onCheckedChange={checked => setMode(checked ? 'new' : 'reuse')} />
       </CollapsibleContent>
     </Collapsible>
     <div className="schedule-actions">
-      <Button type="submit" size="sm" disabled={pending || !canSave}>
+      <Button type="submit" size="sm" disabled={locked || !canSave}>
         {t('schedule.save')}
       </Button>
       <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={onCancel}>{t('schedule.cancel')}</Button>
