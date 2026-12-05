@@ -5,7 +5,9 @@ import type { ModelDiscovery } from '@agent-learning/model'
 import { deleteApiKey, saveApiKey } from '../chat/client'
 import { SettingsButton, SettingsDialog } from './SettingsDialog'
 
-vi.mock('../chat/client', () => ({ saveApiKey: vi.fn(), deleteApiKey: vi.fn() }))
+vi.mock('../chat/client', () => ({
+  saveApiKey: vi.fn(), deleteApiKey: vi.fn(), getComposioSettings: async () => ({ configured: false }),
+}))
 const missing: ModelDiscovery = { models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'missing' } }] }
 const configured: ModelDiscovery = { models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 65_536 }], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'configured' } }], defaultSelection: { provider: 'deepseek', modelId: 'deepseek-flash' } }
 function Harness({ initial = missing }: { initial?: ModelDiscovery }) {
@@ -64,7 +66,7 @@ describe('SettingsDialog', () => {
     fireEvent.click(card('DeepSeek').getByRole('button', { name: '编辑' }))
     fireEvent.change(card('DeepSeek').getByLabelText('API Key'), { target: { value: 'submitted-key' } })
     fireEvent.click(card('DeepSeek').getByRole('button', { name: '保存' }))
-    fireEvent.click(screen.getByRole('button', { name: '网页工具' }))
+    fireEvent.click(screen.getByRole('button', { name: '配置' }))
     fireEvent.click(screen.getByRole('button', { name: '模型' }))
     fireEvent.click(card('Moonshot AI CN').getByRole('button', { name: '编辑' }))
     fireEvent.change(card('Moonshot AI CN').getByLabelText('API Key'), { target: { value: 'current-key' } })

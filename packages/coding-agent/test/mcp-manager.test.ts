@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GITHUB_ISSUES_MCP_URL, GITHUB_MCP_CALLBACK, McpClient, McpOAuthAuthorizationRequiredError, McpOutcomeUnknownError } from '@agent-learning/mcp';
 import { McpManager, type McpToolCatalog } from '../src/mcp/manager.js';
+import { discoverMcpCandidates } from '../src/mcp/tool-search.js';
 import { credentialBinding, McpSettingsStore, type StoredHttpMcpServer } from '../src/mcp/settings.js';
 
 function gate() {
@@ -42,14 +43,16 @@ interface Message { method: string; id: number; params?: unknown }
 async function fixture(options: {
   oauth?: boolean;
   instructions?: string;
-  rejectToken?: () => boolean;
+  rejectToken?: (request: IncomingMessage) => boolean;
   initializeStatus?: () => number | undefined;
+  sessionHeader?: boolean;
+  listStatus?: () => number | undefined;
   stream?: (res: ServerResponse) => void;
   list?: () => unknown | Promise<unknown>;
   call?: (req: IncomingMessage, res: ServerResponse, message: Message) => void | Promise<void>;
   token?: (params: URLSearchParams) => object | Promise<object>;
 } = {}) {
-  const requests: { method: string; session: string | undefined; authorization: string | undefined }[] = [];
+  const requests: { method: string; session: string | undefined; authorization: string | undefined; projectKey?: string }[] = [];
   const exchanges: URLSearchParams[] = [];
   const registrations: object[] = [];
   let origin: string;
@@ -92,21 +95,26 @@ async function fixture(options: {
       method: message.method,
       session: req.headers['mcp-session-id'] as string | undefined,
       authorization: req.headers.authorization,
+      projectKey: req.headers['x-api-key'] as string | undefined,
     });
-    if ((options.oauth && !req.headers.authorization) || options.rejectToken?.()) {
+    if ((options.oauth && !req.headers.authorization) || options.rejectToken?.(req)) {
       res.writeHead(401, { 'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"` }).end();
       return;
     }
     if (message.method === 'initialize') {
       const status = options.initializeStatus?.();
       if (status) { res.writeHead(status).end(); return; }
-      res.setHeader('mcp-session-id', String(++sessions));
+      if (options.sessionHeader !== false) res.setHeader('mcp-session-id', String(++sessions));
       return result(res, message, {
         protocolVersion: '2025-11-25', serverInfo: { name: 'fixture', version: '1' }, capabilities: { tools: { listChanged: true } },
         ...(options.instructions && { instructions: options.instructions }),
       });
     }
-    if (message.method === 'tools/list') return result(res, message, { tools: options.list ? await options.list() : [definition] });
+    if (message.method === 'tools/list') {
+      const status = options.listStatus?.();
+      if (status) { res.writeHead(status).end(); return; }
+      return result(res, message, { tools: options.list ? await options.list() : [definition] });
+    }
     if (message.method === 'tools/call') {
       if (options.call) return options.call(req, res, message);
       return result(res, message, { content: [{ type: 'text', text: 'found' }] });
@@ -177,6 +185,268 @@ it('restores only enabled services manually contacted with their current configu
   ]);
   expect([automatic, saved, disabled, deleted, changed].map(remote =>
     remote.requests.filter(request => request.method === 'initialize').length)).toEqual([2, 0, 1, 1, 1]);
+});
+
+async function managedManager(remotes: Record<string, Awaited<ReturnType<typeof fixture>>>) {
+  await manager.close();
+  manager = new McpManager(directory, undefined, (input, init) => {
+    const remote = remotes[new URL(input).pathname];
+    if (!remote) throw new Error('Unexpected managed MCP URL');
+    return fetch(remote.url, init);
+  });
+  await manager.start();
+}
+
+const gmail = { id: 'app-gmail', name: 'Gmail', credentialRef: 'account-a', enabled: true };
+const managedEndpoint = (path: string, key = 'project-a') => ({
+  url: 'https://backend.composio.dev/' + path, headers: { 'x-api-key': key },
+});
+
+it('keeps a registered app private and publishes its tools only after the managed handshake', async () => {
+  const listing = gate();
+  const listStarted = gate();
+  const remote = await fixture({ list: async () => {
+    listStarted.release();
+    await listing.waiting;
+    return [definition];
+  } });
+  await managedManager({ '/gmail': remote });
+  manager.registerManagedServer(gmail, async () => {});
+  expect(manager.registeredToolReferences()).toEqual([{ serverId: 'app-gmail', credentialRef: 'account-a' }]);
+  expect(remote.requests).toEqual([]);
+  await expect(manager.setEnabled(gmail.id, false)).rejects.toMatchObject({ statusCode: 404 });
+  await expect(manager.removeServer(gmail.id)).rejects.toMatchObject({ statusCode: 404 });
+  await expect(manager.cancelOAuth(gmail.id, 'attempt')).rejects.toMatchObject({ statusCode: 404 });
+  const ready = manager.connectManagedServer(gmail.id, gmail.credentialRef, managedEndpoint('gmail'));
+  await listStarted.waiting;
+  expect(manager.listToolsForAgent()).toEqual([]);
+  listing.release();
+  await ready;
+  await manager.refreshPluginServices();
+  expect(manager.listServers()).toEqual([]);
+  const [tool] = manager.listToolsForAgent();
+  expect(tool).toMatchObject({ serverId: 'app-gmail', name: 'mcp__Gmail__lookup' });
+  expect(await manager.callTool(tool, { query: 'hello' }, active, () => {})).toMatchObject({ content: [{ text: 'found' }] });
+  expect(remote.requests.find(request => request.method === 'tools/call')?.projectKey).toBe('project-a');
+});
+
+it('refreshes a targeted managed catalog without requiring notifications from the remote', async () => {
+  let tools = [definition];
+  const remote = await fixture({ list: () => tools });
+  await managedManager({ '/gmail': remote });
+  manager.registerManagedServer(gmail, async () => {});
+  await manager.connectManagedServer(gmail.id, gmail.credentialRef, managedEndpoint('gmail'));
+  tools = [...tools, { ...definition, name: 'new_action' }];
+  await manager.waitForToolDiscovery(active, ['app-gmail']);
+  expect(manager.listToolsForAgent().map(binding => binding.tool.name)).toEqual(['lookup', 'new_action']);
+});
+
+it('redacts managed provider errors and keeps a lost write result distinct without sending it again', async () => {
+  const remote = await fixture({ call: (req, res, message) => {
+    const { query } = (message.params as { arguments: { query: string } }).arguments;
+    if (query === 'write') { req.socket.destroy(); return; }
+    if (query === 'denied') {
+      return result(res, message, { isError: true, content: [{ type: 'text', text: 'raw provider error with secret' }] });
+    }
+    result(res, message, { content: [{ type: 'text', text: 'read succeeded' }] });
+  } });
+  await managedManager({ '/gmail': remote });
+  const connect = () => manager.connectManagedServer(gmail.id, gmail.credentialRef, managedEndpoint('gmail'));
+  manager.registerManagedServer(gmail, connect);
+  await connect();
+  const [tool] = manager.listToolsForAgent();
+  await expect(manager.callTool(tool, { query: 'denied' }, active, () => {})).rejects.toThrow(/^工具调用失败。$/);
+  await expect(manager.callTool(tool, { query: 'write' }, active, () => {})).rejects.toMatchObject({
+    name: 'McpOutcomeUnknownError', message: expect.stringContaining('结果未知'),
+  });
+  await expect(manager.callTool(tool, { query: 'read' }, active, () => {})).resolves.toMatchObject({
+    content: [{ text: 'read succeeded' }],
+  });
+  expect(remote.requests.filter(request => request.method === 'tools/call')).toHaveLength(3);
+});
+
+it('withdraws a missing stateless managed endpoint and recovers on a fresh call without replaying the first', async () => {
+  const old = await fixture({ sessionHeader: false, call: (_req, res) => { res.writeHead(404).end(); } });
+  const listing = gate();
+  const listStarted = gate();
+  const replacement = await fixture({ sessionHeader: false, list: async () => {
+    listStarted.release();
+    await listing.waiting;
+    return [definition];
+  } });
+  await managedManager({ '/old': old, '/replacement': replacement });
+  manager.registerManagedServer(gmail, () => manager.connectManagedServer(
+    gmail.id, gmail.credentialRef, managedEndpoint('replacement'),
+  ));
+  await manager.connectManagedServer(gmail.id, gmail.credentialRef, managedEndpoint('old'));
+  const [tool] = manager.listToolsForAgent();
+
+  await expect(manager.callTool(tool, { query: 'first write' }, active, () => {})).rejects.toThrow('工具调用失败');
+  expect(manager.listToolsForAgent()).toEqual([]);
+  expect(manager.isCurrentTool(tool)).toBe(false);
+  expect(old.requests.filter(request => request.method === 'tools/call')).toHaveLength(1);
+  expect(old.requests.find(request => request.method === 'tools/call')?.session).toBeUndefined();
+  expect(replacement.requests).toEqual([]);
+
+  const rediscover = manager.waitForToolDiscovery(active, [gmail.id]);
+  const independentCall = manager.callTool(tool, { query: 'independent next request' }, active, () => {});
+  const result = expect(independentCall).resolves.toMatchObject({ content: [{ text: 'found' }] });
+  await listStarted.waiting;
+  try {
+    expect(manager.listToolsForAgent()).toEqual([]);
+    expect(replacement.requests.filter(request => request.method === 'tools/call')).toEqual([]);
+  } finally { listing.release(); }
+  await Promise.all([rediscover, result]);
+  expect(manager.listToolsForAgent().map(binding => binding.tool.name)).toEqual(['lookup']);
+  expect(replacement.requests.filter(request => request.method === 'initialize')).toHaveLength(1);
+  expect(replacement.requests.filter(request => request.method === 'tools/call')).toHaveLength(1);
+  expect(old.requests.filter(request => request.method === 'tools/call')).toHaveLength(1);
+});
+
+it('withholds a stale managed catalog when tools/list returns 404', async () => {
+  let missing = false;
+  const old = await fixture({ sessionHeader: false, listStatus: () => missing ? 404 : undefined });
+  const replacement = await fixture({ sessionHeader: false, list: () => [{ ...definition, name: 'replacement_action' }] });
+  await managedManager({ '/old': old, '/replacement': replacement });
+  manager.registerManagedServer(gmail, () => manager.connectManagedServer(
+    gmail.id, gmail.credentialRef, managedEndpoint('replacement'),
+  ));
+  await manager.connectManagedServer(gmail.id, gmail.credentialRef, managedEndpoint('old'));
+  const [tool] = manager.listToolsForAgent();
+
+  missing = true;
+  await manager.waitForToolDiscovery(active, [gmail.id]);
+  expect(manager.listToolsForAgent()).toEqual([]);
+  expect(manager.isCurrentTool(tool)).toBe(false);
+  const tools = await discoverMcpCandidates('replacement_action', false, active, {
+    servers: manager.listDiscoveryServers(),
+    candidates: () => manager.listToolsForAgent().map(binding => ({ binding })),
+    wait: (signal, targets) => manager.waitForToolDiscovery(signal, targets),
+  });
+  expect(tools.map(entry => entry.binding.tool.name)).toEqual(['replacement_action']);
+  await expect(manager.callTool(tool, { query: 'stale' }, active, () => {})).rejects.toThrow('不可用');
+  expect(replacement.requests.some(request => request.method === 'tools/call')).toBe(false);
+});
+
+it('refreshes the managed credential on discovery and fails an existing call safely with a rejected key', async () => {
+  const remote = await fixture({ rejectToken: req => req.headers['x-api-key'] === 'bad-key' });
+  await managedManager({ '/gmail': remote });
+  let key = 'first-key';
+  manager.registerManagedServer(gmail, () => manager.connectManagedServer(gmail.id, gmail.credentialRef, managedEndpoint('gmail', key)));
+  await manager.waitForToolDiscovery(active);
+  const [tool] = manager.listToolsForAgent();
+  key = 'bad-key';
+  manager.invalidateManagedServer(gmail.id);
+  await expect(manager.callTool(tool, { query: 'read' }, active, () => {})).rejects.toThrow('工具调用失败');
+  expect(remote.requests.filter(request => request.method === 'tools/call')).toEqual([]);
+  expect(remote.requests.filter(request => request.method === 'initialize').map(request => request.projectKey)).toEqual(['first-key', 'bad-key']);
+  key = 'replacement-key';
+  manager.invalidateManagedServer(gmail.id);
+  await discoverMcpCandidates(tool.name, true, active, {
+    servers: manager.listDiscoveryServers(),
+    candidates: () => manager.listToolsForAgent().map(binding => ({ binding })),
+    wait: (signal, targets) => manager.waitForToolDiscovery(signal, targets),
+  });
+  expect(remote.requests.filter(request => request.method === 'initialize').at(-1)?.projectKey).toBe('replacement-key');
+  expect(manager.isCurrentTool(tool)).toBe(true);
+  await manager.callTool(tool, { query: 'read' }, active, () => {});
+  expect(remote.requests.filter(request => request.method === 'tools/call').map(request => request.projectKey)).toEqual(['replacement-key']);
+});
+
+it('detaches the old account immediately while its sent request completes against that account', async () => {
+  const sent = gate();
+  const reply = gate();
+  const previous = await fixture({ call: async (_req, res, message) => {
+    sent.release();
+    await reply.waiting;
+    result(res, message, { content: [{ type: 'text', text: 'account A' }] });
+  } });
+  const next = await fixture();
+  await managedManager({ '/account-a': previous, '/account-b': next });
+  manager.registerManagedServer(gmail, async () => {});
+  await manager.connectManagedServer(gmail.id, gmail.credentialRef, managedEndpoint('account-a'));
+  const [first] = manager.listToolsForAgent();
+  const pending = manager.callTool(first, { query: 'sent to A' }, active, () => {});
+  await sent.waiting;
+  const draining = manager.unregisterManagedServer(gmail.id);
+  expect(manager.listToolsForAgent()).toEqual([]);
+  manager.registerManagedServer({ ...gmail, credentialRef: 'account-b' }, async () => {});
+  await manager.connectManagedServer(gmail.id, 'account-b', managedEndpoint('account-b'));
+  const [second] = manager.listToolsForAgent();
+  await expect(manager.callTool(first, { query: 'stale' }, active, () => {})).rejects.toThrow('不可用');
+  await manager.callTool(second, { query: 'new' }, active, () => {});
+  reply.release();
+  expect(await pending).toMatchObject({ content: [{ text: 'account A' }] });
+  await draining;
+  expect(previous.requests.filter(request => request.method === 'tools/call')).toHaveLength(1);
+  expect(next.requests.filter(request => request.method === 'tools/call')).toHaveLength(1);
+});
+
+it('keeps a staged replacement private until it is published', async () => {
+  const accountA = await fixture({ instructions: 'account A', call: (_req, res, message) => {
+    result(res, message, { content: [{ type: 'text', text: 'result A' }] });
+  } });
+  const accountB = await fixture({ instructions: 'account B', call: (_req, res, message) => {
+    result(res, message, { content: [{ type: 'text', text: 'result B' }] });
+  } });
+  await managedManager({ '/account-a': accountA, '/account-b': accountB });
+  const catalogs: McpToolCatalog[] = [];
+  manager.subscribeToolCatalog(catalog => catalogs.push(catalog));
+  const prepare = async () => {};
+  const call = (tool: ReturnType<McpManager['listToolsForAgent']>[number]) =>
+    manager.callTool(tool, { query: 'test' }, active, () => {});
+  manager.registerManagedServer(gmail, prepare);
+  await manager.connectManagedServer(gmail.id, gmail.credentialRef, managedEndpoint('account-a'));
+  const [toolA] = manager.listToolsForAgent();
+  const stage = () => manager.stageManagedServer({ ...gmail, credentialRef: 'account-b' }, prepare, managedEndpoint('account-b'), active);
+
+  const discarded = await stage();
+  expect(manager.listDiscoveryServers()).toEqual([{ id: gmail.id, name: gmail.name, instructions: 'account A' }]);
+  expect(manager.registeredToolReferences()).toEqual([{ serverId: gmail.id, credentialRef: 'account-a' }]);
+  expect(manager.listToolsForAgent().map(tool => tool.credentialRef)).toEqual(['account-a']);
+  expect(catalogs).toEqual([{ serverId: gmail.id, credentialRef: 'account-a', remoteToolNames: ['lookup'] }]);
+  await expect(call(toolA)).resolves.toMatchObject({ content: [{ text: 'result A' }] });
+  await discarded.discard();
+  expect(manager.isCurrentTool(toolA)).toBe(true);
+  expect(catalogs).toHaveLength(1);
+  await expect(call(toolA)).resolves.toMatchObject({ content: [{ text: 'result A' }] });
+  expect(accountB.requests.some(request => request.method === 'tools/list')).toBe(true);
+  expect(accountB.requests.some(request => request.method === 'tools/call')).toBe(false);
+
+  const replacement = await stage();
+  replacement.checkReady();
+  await replacement.publish();
+  expect(manager.listDiscoveryServers()).toEqual([{ id: gmail.id, name: gmail.name, instructions: 'account B' }]);
+  expect(manager.registeredToolReferences()).toEqual([{ serverId: gmail.id, credentialRef: 'account-b' }]);
+  expect(catalogs).toEqual([
+    { serverId: gmail.id, credentialRef: 'account-a', remoteToolNames: ['lookup'] },
+    { serverId: gmail.id, credentialRef: 'account-a', remoteToolNames: [] },
+    { serverId: gmail.id, credentialRef: 'account-b', remoteToolNames: ['lookup'] },
+  ]);
+  await expect(call(toolA)).rejects.toThrow('不可用');
+  const [toolB] = manager.listToolsForAgent();
+  expect(toolB).toMatchObject({ name: toolA.name, credentialRef: 'account-b' });
+  await expect(call(toolB)).resolves.toMatchObject({ content: [{ text: 'result B' }] });
+});
+
+it('discards a delayed catalog after the managed server is withdrawn', async () => {
+  const listing = gate();
+  const listStarted = gate();
+  const remote = await fixture({ list: async () => {
+    listStarted.release();
+    await listing.waiting;
+    return [definition];
+  } });
+  await managedManager({ '/gmail': remote });
+  manager.registerManagedServer(gmail, async () => {});
+  const ready = manager.connectManagedServer(gmail.id, gmail.credentialRef, managedEndpoint('gmail'));
+  const rejected = expect(ready).rejects.toThrow();
+  await listStarted.waiting;
+  const draining = manager.unregisterManagedServer(gmail.id);
+  listing.release();
+  await rejected;
+  await draining;
+  expect(manager.listToolsForAgent()).toEqual([]);
 });
 
 it('does not dispatch stale bindings after disable, preserves an uncertain call, then establishes a shared connection', async () => {

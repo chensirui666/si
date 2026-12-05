@@ -75,7 +75,7 @@ for (const mode of ['node', 'vite'] as const) {
       await second.getByRole('option', { name: 'English' }).click()
       await expect(second.getByRole('combobox', { name: 'Language' })).toBeEnabled()
       await expect(second).toHaveTitle('Chat · Agent Learning')
-      await second.getByRole('button', { name: 'Web Tools' }).click()
+      await second.getByRole('button', { name: 'Configuration', exact: true }).click()
       await expect(second.getByRole('combobox', { name: 'Web search' })).toBeInViewport({ ratio: 1 })
       await second.getByRole('button', { name: 'Models', exact: true }).click()
       await expect(second.getByRole('button', { name: 'Add provider' })).toBeInViewport({ ratio: 1 })

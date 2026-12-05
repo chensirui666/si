@@ -11,6 +11,8 @@ const DEFAULT_TIMEOUT_MS = 30_000
 export interface McpClientOptions {
   url: string
   token?: string
+  headers?: Readonly<Record<string, string>>
+  beforeRequest?: () => void
   oauth?: McpSignInOptions
   onChallenge?: (challenge: OAuthChallenge) => void
   timeoutMs?: number
@@ -40,7 +42,7 @@ export class McpOutcomeUnknownError extends Error {
 }
 
 export class McpRequestFailedError extends Error {
-  constructor(message = 'The remote MCP tool request failed') {
+  constructor(message = 'The remote MCP tool request failed', readonly status?: number) {
     super(message)
     this.name = 'McpRequestFailedError'
   }
@@ -78,7 +80,7 @@ export class McpClient {
     this.authProvider = authProvider
     this.transport = new HttpTransport({
       url,
-      headers: token ? { authorization: `Bearer ${token}` } : undefined,
+      headers: token ? { ...options.headers, authorization: `Bearer ${token}` } : options.headers,
       reconnect: { maxRetries: 2, initialDelayMs: 250, maxDelayMs: 1_000 },
       authProvider: authProvider && {
         token: authProvider.token,
@@ -87,7 +89,7 @@ export class McpClient {
           if (this.calls.getStore()?.sent) throw new McpRequestFailedError('The MCP server rejected this request before credentials were refreshed')
         },
       },
-      fetch: (input, init) => this.fetch(options.fetch ?? globalThis.fetch, url, input, init),
+      fetch: (input, init) => this.fetch(options.fetch ?? globalThis.fetch, url, input, init, options.beforeRequest),
     })
     this.transport.onError(() => this.disconnect())
   }
@@ -138,7 +140,7 @@ export class McpClient {
           error instanceof McpOAuthAuthorizationRequiredError || error instanceof McpRequestFailedError) throw error
         if (error instanceof McpSessionExpiredError && attempt.sessionExpired) throw error
         if (isExplicitFailure(error, attempt.status)) {
-          throw new McpRequestFailedError()
+          throw new McpRequestFailedError(undefined, attempt.status)
         }
         if (!signal.aborted && (attempt.networkFailed || attempt.resumeSessionExpired || error instanceof TypeError)) this.disconnect()
         throw new McpOutcomeUnknownError()
@@ -148,7 +150,7 @@ export class McpClient {
     })
   }
 
-  private async fetch(network: McpFetch, url: URL, input: string | URL, init?: RequestInit): Promise<Response> {
+  private async fetch(network: McpFetch, url: URL, input: string | URL, init?: RequestInit, beforeRequest?: () => void): Promise<Response> {
     const target = new URL(input)
     const method = init?.method
     const isRpc = method === 'POST' && new Headers(init?.headers).get('content-type') === 'application/json'
@@ -165,7 +167,6 @@ export class McpClient {
       if (this.closing || attempt.signal.aborted || signal?.aborted) throw new McpAbortError()
       attempt.beforeSend?.()
       if (this.closing || attempt.signal.aborted) throw new McpAbortError()
-      attempt.sent = true
       signal = signal ? AbortSignal.any([signal, attempt.signal]) : attempt.signal
     } else if (message?.method === 'notifications/initialized') {
       const timeout = AbortSignal.timeout(this.timeoutMs)
@@ -173,6 +174,8 @@ export class McpClient {
     } else if (resumed) {
       signal = signal ? AbortSignal.any([signal, resumed.signal]) : resumed.signal
     }
+    beforeRequest?.()
+    if (attempt) attempt.sent = true
     try {
       const response = await network(target, { ...init, signal, redirect: 'error' })
       if (attempt || resumed) {

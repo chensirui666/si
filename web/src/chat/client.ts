@@ -2,6 +2,7 @@ import type { ModelDiscovery } from '@agent-learning/model'
 import { isPermissionMode } from '@agent-learning/server/protocol'
 import type { BashJobsView, StopBashJobResult, WorkspaceSkills, PermissionMode, PermissionSettings, SessionPermission, SaveModelSelectionRequest, AbortRequest, AbortResult, ClientFrame, InterfaceLanguage, McpOAuthStartView, McpServerView, ManagedSkillView, PluginView, SaveMcpServerRequest, SessionList, SessionSummary, StartSessionResult, StartSessionRequest, SubmitMessageAccepted, SubmitMessageRequest, SubmitMessageResult, WebSettingsView, WorkspacePick, WorkspaceView } from '@agent-learning/server/protocol'
 import type { QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult } from '@agent-learning/server/protocol'
+import type { AppConnectionCancel, AppConnectionStart, AppConnectionView, ComposioSettingsView } from '@agent-learning/server/protocol'
 import type { GoalControlInput, GoalView } from '@agent-learning/server/protocol'
 import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, ProjectMemoryView, SchedulePatch, ScheduleView, UserMemoryView } from '@agent-learning/server/protocol'
 import { RequestError } from '../i18n/messages'
@@ -443,6 +444,67 @@ export const saveWebApiKey = (providerId: string, apiKey: string) =>
   requestView(`/api/web/providers/${encodeURIComponent(providerId)}`, 'request.web', webSettings, putJson({ apiKey }), apiKey)
 export const deleteWebApiKey = (providerId: string) =>
   requestView(`/api/web/providers/${encodeURIComponent(providerId)}`, 'request.web', webSettings, { method: 'DELETE' })
+
+const composioSettingsPath = '/api/settings/composio'
+const composioSettings = (value: unknown): value is ComposioSettingsView =>
+  record(value) && typeof value.configured === 'boolean'
+
+export const getComposioSettings = (signal?: AbortSignal) =>
+  requestView(composioSettingsPath, 'apps.composio', composioSettings, { signal })
+
+export const saveComposioApiKey = (apiKey: string) =>
+  requestView(composioSettingsPath, 'apps.composio', composioSettings, putJson({ apiKey }), apiKey)
+
+const appsPath = '/api/app-connections'
+const appPath = (id: string) => `${appsPath}/${encodeURIComponent(id)}`
+const appStatuses = ['disconnected', 'connecting', 'enabled', 'disabled', 'disconnect_pending'] satisfies AppConnectionView['status'][]
+const appErrors = ['connection_failed', 'authorization_expired', 'cleanup_failed', 'revoke_failed', 'configuration_required'] satisfies NonNullable<AppConnectionView['error']>[]
+
+function appConnection(value: unknown): value is AppConnectionView {
+  if (!record(value)) return false
+  const { progress } = value
+  return typeof value.id === 'string' && typeof value.name === 'string'
+    && typeof value.hasAccount === 'boolean' && typeof value.cleanupPending === 'boolean'
+    && (value.enabled === undefined || typeof value.enabled === 'boolean')
+    && appStatuses.some(status => status === value.status)
+    && (value.error === undefined || appErrors.some(error => error === value.error))
+    && (value.attemptId === undefined || typeof value.attemptId === 'string')
+    && (progress === undefined || record(progress) && (progress.phase === 'starting' || progress.phase === 'preparing'
+      || progress.phase === 'authorizing' && Number.isSafeInteger(progress.expiresAt)))
+}
+
+function appConnectionStart(value: unknown): value is AppConnectionStart {
+  if (!record(value) || !appConnection(value.app)) return false
+  const authorization = value.authorization
+  if (authorization === undefined) return true
+  if (!record(authorization) || typeof authorization.attemptId !== 'string' || typeof authorization.url !== 'string') return false
+  try {
+    const url = new URL(authorization.url)
+    const local = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+    return (url.protocol === 'https:' || local) && !url.username && !url.password
+  } catch { return false }
+}
+
+const postJson = (value: unknown): RequestInit => ({ ...putJson(value), method: 'POST' })
+
+export const getAppConnections = async (signal?: AbortSignal) => (await requestView(appsPath, 'apps.title',
+  (value): value is { apps: AppConnectionView[] } => record(value) && Array.isArray(value.apps) && value.apps.every(appConnection),
+  { signal })).apps
+
+export const startAppConnection = (id: string, attemptId: string, replaceAccount: boolean) =>
+  requestView(`${appPath(id)}/connect`, 'apps.title', appConnectionStart,
+    postJson({ attemptId, ...(replaceAccount && { replaceAccount: true }) }))
+
+export const cancelAppConnection = (id: string, attemptId: string) =>
+  requestView(`${appPath(id)}/cancel`, 'apps.title',
+    (value): value is AppConnectionCancel => record(value) && appConnection(value.app)
+      && (value.outcome === undefined || value.outcome === 'already_switched'),
+    postJson({ attemptId }))
+
+export const updateAppConnection = async (id: string, action: 'authorization-closed' | 'disable' | 'disconnect' | 'retry-cleanup', attemptId?: string) =>
+  (await requestView(`${appPath(id)}/${action}`, 'apps.title',
+    (value): value is { app: AppConnectionView } => record(value) && appConnection(value.app),
+    postJson(attemptId ? { attemptId } : {}))).app
 
 const mcpPath = '/api/mcp/servers'
 const mcpServerPath = (id: string) => `${mcpPath}/${encodeURIComponent(id)}`

@@ -7,6 +7,9 @@ import {
   McpAbortError,
   McpClient,
   McpConnectionClosedError,
+  McpOutcomeUnknownError,
+  McpHttpError,
+  McpRequestFailedError,
   McpSessionExpiredError,
   GITHUB_ISSUES_MCP_URL,
   GITHUB_MCP_CALLBACK,
@@ -16,6 +19,7 @@ import {
   validateMcpArguments,
   type CallToolResult,
   type McpClientMetadataDocuments,
+  type McpFetch,
   type McpOAuthState,
   type McpSignInOptions,
   type McpSignInRedirect,
@@ -55,6 +59,7 @@ export interface McpToolBinding {
   serverId: string;
   credentialRef: string;
   revision: number;
+  refreshPending?: true;
   tool: Tool;
 }
 
@@ -73,10 +78,23 @@ export interface McpToolCatalog {
 interface Connection {
   client: McpClient;
   calls: number;
+  draining?: { pending: Promise<void>; resolve: () => void };
   closed?: boolean;
   closing?: Promise<void>;
   refreshPending?: boolean;
-  refreshing?: boolean;
+  refreshing?: Promise<void>;
+}
+
+interface ManagedConnection {
+  url: string;
+  headers: Record<string, string>;
+}
+
+interface ManagedRuntime {
+  prepare: () => Promise<void>;
+  endpoint?: ManagedConnection;
+  preparing?: Promise<void>;
+  catalogUnavailable?: boolean;
 }
 
 interface OAuthAttempt {
@@ -91,6 +109,7 @@ interface OAuthAttempt {
 
 interface Runtime {
   config: StoredMcpServer;
+  managed?: ManagedRuntime;
   pluginEnabled?: boolean;
   revision: number;
   status: McpStatus;
@@ -108,6 +127,10 @@ interface Runtime {
 }
 
 const unavailable = () => Object.assign(new Error('MCP 工具当前不可用，请检查服务连接与权限。'), { code: 'mcp_unavailable' });
+const managedToolFailed = () => new Error('工具调用失败。');
+function missingManagedEndpoint(error: unknown): boolean {
+  return (error instanceof McpHttpError || error instanceof McpRequestFailedError) && error.status === 404;
+}
 const authorizationFailed = 'MCP authorization failed or expired. Start authorization again.';
 const oauthResultLimit = 8;
 const oauthResultLifetime = 600_000;
@@ -116,12 +139,20 @@ const rejectedToken = 'The MCP service rejected its access token.';
 const catalogRefreshFailed = 'Unable to refresh the MCP tool list.';
 const catalogStorageFailed = 'Unable to update saved MCP tool selections.';
 
+function managedEndpoint(connection: ManagedConnection): ManagedConnection {
+  const url = new URL(connection.url);
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw unavailable();
+  return { url: url.href, headers: { ...connection.headers } };
+}
+
 export class McpManager {
   private readonly settings: McpSettingsStore;
   private readonly localCatalog: LocalMcpCatalog;
   private readonly local: LocalMcpRuntime;
   private readonly bindingOwners = new WeakMap<McpToolBinding, object>();
   private readonly runtimes = new Map<string, Runtime>();
+  private readonly stagedManaged = new Set<Runtime>();
+  private readonly managedCleanup = new Set<Promise<void>>();
   private readonly toolNameOwners = new Map<string, string>();
   private readonly bindingLifetimes = new WeakMap<McpToolBinding, symbol>();
   private readonly listeners = new Set<() => void>();
@@ -133,6 +164,7 @@ export class McpManager {
   constructor(
     private readonly directory: string,
     private readonly clientMetadataDocuments?: McpClientMetadataDocuments,
+    private readonly managedFetch?: McpFetch,
   ) {
     this.settings = new McpSettingsStore(directory);
     this.localCatalog = new LocalMcpCatalog(directory);
@@ -156,9 +188,12 @@ export class McpManager {
       this.closed = true;
       this.listeners.clear();
       this.catalogListeners.clear();
-      return [...this.runtimes.values()].map(runtime => this.retire(runtime));
+      return [
+        ...[...this.runtimes.values()].map(runtime => this.retire(runtime)),
+        ...[...this.stagedManaged].map(runtime => this.discardManaged(runtime)),
+      ];
     });
-    await Promise.allSettled([...cleanup, this.local.close()]);
+    await Promise.allSettled([...cleanup, ...this.managedCleanup, this.local.close()]);
   }
 
   subscribe(listener: () => void): () => void {
@@ -173,12 +208,180 @@ export class McpManager {
 
   listServers(): McpServerView[] {
     if (this.loadError) throw this.loadError;
-    return [...this.runtimes.values()].map(runtime => this.view(runtime));
+    return [...this.runtimes.values()].filter(runtime => !runtime.managed).map(runtime => this.view(runtime));
   }
 
   registeredToolReferences(): Pick<McpToolIdentity, 'serverId' | 'credentialRef'>[] | undefined {
     if (this.loadError) return;
     return [...this.runtimes.values()].map(({ config }) => ({ serverId: config.id, credentialRef: config.credentialRef }));
+  }
+
+  registerManagedServer(
+    config: Pick<StoredHttpMcpServer, 'id' | 'name' | 'credentialRef' | 'enabled'>,
+    prepare: () => Promise<void>,
+  ): void {
+    if (this.closed) throw unavailable();
+    const runtime = this.runtimes.get(config.id);
+    if (runtime) {
+      if (!runtime.managed || config.credentialRef !== runtime.config.credentialRef) throw unavailable();
+      const wasEnabled = runtime.config.enabled;
+      runtime.config = { ...runtime.config, ...config };
+      runtime.managed.prepare = prepare;
+      if (wasEnabled && !config.enabled) {
+        runtime.tools.clear();
+        this.invalidateManagedServer(config.id);
+      }
+    } else {
+      this.register({ ...config, transport: 'http', url: '', authMode: 'token' }).managed = { prepare };
+    }
+  }
+
+  async connectManagedServer(id: string, credentialRef: string, connection: ManagedConnection, signal?: AbortSignal): Promise<void> {
+    const runtime = this.runtimes.get(id);
+    const managed = runtime?.managed;
+    if (this.closed || !runtime || !runtime.config.enabled || !managed || credentialRef !== runtime.config.credentialRef) {
+      throw unavailable();
+    }
+    signal?.throwIfAborted();
+    const endpoint = managedEndpoint(connection);
+    if (!isDeepStrictEqual(endpoint, managed.endpoint)) {
+      if (managed.endpoint || runtime.connecting) void this.detachManaged(runtime, managed);
+      managed.endpoint = endpoint;
+    }
+    const connectionAttempt = managed.endpoint;
+    const cancel = () => {
+      if (connectionAttempt === managed.endpoint && this.runtimes.get(id) === runtime) this.invalidateManagedServer(id);
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      signal?.throwIfAborted();
+      if (runtime.status !== 'connected') this.connect(runtime, 'enable');
+      if (runtime.connecting) {
+        const pending = runtime.connecting.pending;
+        await (signal ? abortable(pending, signal) : pending);
+      }
+      if (this.runtimes.get(id) !== runtime || managed.endpoint !== connectionAttempt ||
+          runtime.status !== 'connected' || !runtime.tools.size) throw unavailable();
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
+  }
+
+  async stageManagedServer(
+    config: Pick<StoredHttpMcpServer, 'id' | 'name' | 'credentialRef'>,
+    prepare: () => Promise<void>,
+    connection: ManagedConnection,
+    signal: AbortSignal,
+  ): Promise<{ checkReady(): void; publish(): Promise<void>; discard(): Promise<void> }> {
+    const previous = this.runtimes.get(config.id);
+    if (this.closed || previous && !previous.managed) throw unavailable();
+    signal.throwIfAborted();
+    const runtime = this.makeRuntime({ ...config, enabled: true, transport: 'http', url: '', authMode: 'token' });
+    runtime.managed = { prepare, endpoint: managedEndpoint(connection) };
+    this.stagedManaged.add(runtime);
+    const discard = () => this.discardManaged(runtime);
+    const cancel = () => { void discard(); };
+    const checkReady = () => {
+      signal.throwIfAborted();
+      if (this.closed || this.runtimes.get(config.id) !== previous || !this.stagedManaged.has(runtime) ||
+          !runtime.client || runtime.client.closed || !runtime.tools.size) throw unavailable();
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      this.connect(runtime, 'enable');
+      if (runtime.connecting) await abortable(runtime.connecting.pending, signal);
+      checkReady();
+      return { checkReady, publish: () => this.publishManagedReplacement(runtime), discard };
+    } catch (error) {
+      await discard();
+      throw error;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+
+  private discardManaged(runtime: Runtime): Promise<void> {
+    if (!this.stagedManaged.delete(runtime)) return runtime.cleanup ?? Promise.resolve();
+    return runtime.cleanup = this.drainManaged(runtime, runtime.managed!);
+  }
+
+  private publishManagedReplacement(runtime: Runtime): Promise<void> {
+    if (!this.stagedManaged.delete(runtime)) return Promise.resolve();
+    const { id } = runtime.config;
+    const old = this.runtimes.get(id);
+    this.runtimes.set(id, runtime);
+    let drained = Promise.resolve();
+    if (old?.managed) {
+      old.tools.clear();
+      if (old.config.credentialRef !== runtime.config.credentialRef) this.clearCatalog(old.config);
+      drained = this.drainManaged(old, old.managed);
+    }
+    try { this.publishCatalog(runtime.config, [...runtime.tools.values()].map(entry => entry.tool)); }
+    catch { runtime.error = catalogStorageFailed; }
+    const connection = runtime.client;
+    if (connection?.closed) this.recover(runtime, connection);
+    else {
+      this.changed();
+      if (connection?.refreshPending) this.requestToolRefresh(runtime, connection);
+    }
+    return drained;
+  }
+
+  invalidateManagedServer(id: string): void {
+    const runtime = this.runtimes.get(id);
+    if (!runtime?.managed) return;
+    runtime.managed.preparing = undefined;
+    void this.detachManaged(runtime, runtime.managed);
+    this.changed();
+  }
+
+  unregisterManagedServer(id: string): Promise<void> {
+    const runtime = this.runtimes.get(id);
+    if (!runtime?.managed) return Promise.resolve();
+    this.runtimes.delete(id);
+    runtime.tools.clear();
+    this.clearCatalog(runtime.config);
+    const cleanup = this.drainManaged(runtime, runtime.managed);
+    this.changed();
+    return cleanup;
+  }
+
+  private drainManaged(runtime: Runtime, managed: ManagedRuntime): Promise<void> {
+    const cleanup = this.detachManaged(runtime, managed);
+    this.managedCleanup.add(cleanup);
+    void cleanup.then(() => this.managedCleanup.delete(cleanup));
+    return cleanup;
+  }
+
+  private detachManaged(runtime: Runtime, managed: ManagedRuntime): Promise<void> {
+    managed.endpoint = undefined;
+    const connecting = runtime.connecting;
+    runtime.connecting = undefined;
+    connecting?.controller.abort();
+    runtime.client = undefined;
+    runtime.instructions = undefined;
+    runtime.status = runtime.config.enabled ? 'disconnected' : 'disabled';
+    return Promise.allSettled([connecting?.pending, ...[...runtime.connections].map(connection => {
+      if (!connection.calls) return this.closeConnection(runtime, connection);
+      if (!connection.draining) {
+        let resolve!: () => void;
+        const pending = new Promise<void>(done => { resolve = done; });
+        connection.draining = { pending, resolve };
+      }
+      return connection.draining.pending.then(() => this.closeConnection(runtime, connection));
+    })]).then(() => {});
+  }
+
+  private prepareManaged(runtime: Runtime, managed: ManagedRuntime): Promise<void> {
+    if (managed.preparing) return managed.preparing;
+    const preparing = Promise.resolve().then(() => {
+      if (!this.current(runtime, runtime.revision) || managed.preparing !== preparing) throw unavailable();
+      return managed.prepare();
+    }).finally(() => {
+      if (managed.preparing === preparing) managed.preparing = undefined;
+    });
+    managed.preparing = preparing;
+    return preparing;
   }
 
   listDiscoveryServers(): { id: string; name: string; instructions?: string }[] {
@@ -195,6 +398,15 @@ export class McpManager {
       const { config } = runtime;
       if (!this.active(runtime) || config.transport === 'stdio' ||
         (selected && !selected.has(config.id) && !selected.has(config.name.toLowerCase()))) continue;
+      if (runtime.managed) {
+        if (runtime.connecting) pending.push(runtime.connecting.pending);
+        else if (runtime.status !== 'connected') pending.push(this.prepareManaged(runtime, runtime.managed));
+        else if (selected && runtime.client) {
+          const refreshing = this.requestToolRefresh(runtime, runtime.client);
+          if (refreshing) pending.push(refreshing);
+        }
+        continue;
+      }
       if (runtime.status === 'disconnected') this.connect(runtime, 'recover');
       if (runtime.connecting) pending.push(runtime.connecting.pending);
     }
@@ -228,7 +440,7 @@ export class McpManager {
     const ids = new Set(servers.map(server => server.id));
     const enabledPlugins = new Map(plugins.map(plugin => [plugin.id, plugin.enabled]));
     for (const [id, runtime] of this.runtimes) {
-      if (ids.has(id)) continue;
+      if (ids.has(id) || runtime.managed) continue;
       this.runtimes.delete(id);
       this.retire(runtime);
       if (runtime.config.transport === 'stdio') this.removeLocalCatalog(id, runtime.config.credentialRef);
@@ -240,6 +452,7 @@ export class McpManager {
       if (this.closed) return;
       const pluginEnabled = config.pluginId ? enabledPlugins.get(config.pluginId) : undefined;
       let runtime = this.runtimes.get(config.id);
+      if (runtime?.managed) continue;
       if (runtime) {
         const previous = runtime.config;
         if (isDeepStrictEqual(previous, config) && runtime.pluginEnabled === pluginEnabled) continue;
@@ -424,6 +637,7 @@ export class McpManager {
     const { error, cleanup } = await this.mutate(async () => {
       this.checkOpen();
       const existing = this.runtimes.get(id);
+      if (existing?.managed) throw new McpSettingsError('MCP service not found.', 404);
       if (existing?.config.pluginId && existing.pluginEnabled !== undefined) {
         throw new McpSettingsError('Remove the plugin to remove its services.', 409);
       }
@@ -459,13 +673,15 @@ export class McpManager {
     const bindings: McpToolBinding[] = [];
     for (const runtime of this.runtimes.values()) {
       const config = runtime.config;
-      if (!this.active(runtime) || runtime.status !== 'connected' ||
+      const refreshPending = Boolean(runtime.managed && runtime.status !== 'connected');
+      if (!this.active(runtime) || runtime.managed?.catalogUnavailable || (runtime.status !== 'connected' && !refreshPending) ||
         owner && config.transport === 'stdio' && !this.local.canUse(owner)) continue;
       const tools = owner && config.transport === 'stdio' ? this.local.tools(owner, config) ?? runtime.tools : runtime.tools;
       for (const { tool, lifetime } of tools.values()) {
         const name = this.toolName(config, tool.name);
         const binding = {
           name, tool, serverId: config.id, credentialRef: config.credentialRef, revision: runtime.revision,
+          ...(refreshPending && { refreshPending: true as const }),
         };
         this.bindingLifetimes.set(binding, lifetime);
         if (owner && config.transport === 'stdio') this.bindingOwners.set(binding, owner);
@@ -476,6 +692,10 @@ export class McpManager {
   }
 
   isCurrentTool(binding: McpToolBinding): boolean {
+    return !this.runtimes.get(binding.serverId)?.managed?.catalogUnavailable && this.matchesToolBinding(binding);
+  }
+
+  private matchesToolBinding(binding: McpToolBinding): boolean {
     const runtime = this.runtimes.get(binding.serverId);
     const lifetime = this.bindingLifetimes.get(binding);
     if (!runtime || lifetime === undefined || !this.current(runtime, binding.revision)
@@ -510,37 +730,68 @@ export class McpManager {
   ): Promise<CallToolResult> {
     const runtime = this.runtimes.get(binding.serverId);
     if (!runtime) throw unavailable();
-    const check = () => {
+    const managed = runtime.managed;
+    const check = (recovering = false) => {
       if (signal.aborted) throw interrupted();
       checkPermission();
-      if (!this.isCurrentTool(binding)) throw unavailable();
+      if (!(recovering ? this.matchesToolBinding(binding) : this.isCurrentTool(binding))) throw unavailable();
     };
-    check();
+    // A separate call may wait for recovery. Its old schema stays hidden until the replacement verifies it.
+    check(managed?.catalogUnavailable);
     if (runtime.config.transport === 'stdio') {
       const owner = this.bindingOwners.get(binding);
       if (!owner) throw unavailable();
       return this.local.call(owner, runtime.config, binding.tool.name, parameters, signal, check, runtime.tools);
     }
+    if (managed && runtime.status !== 'connected') {
+      try {
+        const pending = runtime.connecting?.pending ?? this.prepareManaged(runtime, managed);
+        await abortable(pending, signal);
+      } catch {
+        check(true);
+        throw managedToolFailed();
+      }
+      check();
+      if (!runtime.client) throw managedToolFailed();
+    }
     for (let attempt = 0; ; attempt++) {
-      if (runtime.status === 'disconnected') this.connect(runtime, 'recover');
+      if (!managed && runtime.status === 'disconnected') this.connect(runtime, 'recover');
       if (runtime.connecting) await abortable(runtime.connecting.pending, signal);
       check();
       const connection = runtime.client;
       if (!connection || runtime.status !== 'connected') throw unavailable();
       connection.calls++;
+      let beforeDispatchFailed = false;
       try {
-        return await connection.client.callTool(binding.tool.name, parameters, {
+        const result = await connection.client.callTool(binding.tool.name, parameters, {
           signal,
           beforeSend: () => {
-            check();
-            const latest = runtime.tools.get(binding.tool.name)?.tool;
-            if (runtime.client !== connection || !latest) throw unavailable();
-            if (!validateMcpArguments(latest.inputSchema, parameters)) {
-              throw new Error('MCP 工具参数不符合当前工具定义。');
+            try {
+              check();
+              const latest = runtime.tools.get(binding.tool.name)?.tool;
+              if (runtime.client !== connection || !latest) throw unavailable();
+              if (!validateMcpArguments(latest.inputSchema, parameters)) {
+                throw new Error('MCP 工具参数不符合当前工具定义。');
+              }
+            } catch (error) {
+              beforeDispatchFailed = true;
+              throw error;
             }
           },
         });
+        if (managed && result.isError) throw managedToolFailed();
+        return result;
       } catch (error) {
+        if (managed) {
+          if (error instanceof McpOutcomeUnknownError) {
+            throw new McpOutcomeUnknownError('工具调用结果未知。请先核对上游是否已执行。');
+          }
+          if (error instanceof McpAbortError && signal.aborted) throw interrupted();
+          if (missingManagedEndpoint(error)) this.recover(runtime, connection, true);
+          else if (authorizationRequired(error)) this.recover(runtime, connection);
+          if (beforeDispatchFailed) throw error;
+          throw managedToolFailed();
+        }
         if (authorizationRequired(error)) {
           await this.mutate(async () => {
             if (!this.current(runtime, binding.revision) || runtime.client !== connection) return;
@@ -560,6 +811,7 @@ export class McpManager {
       } finally {
         connection.calls--;
         if (connection.calls === 0 && runtime.client !== connection) {
+          connection.draining?.resolve();
           void this.closeConnection(runtime, connection).catch(() => {});
         }
       }
@@ -591,6 +843,7 @@ export class McpManager {
   async cancelOAuth(id: string, attemptId: string): Promise<void> {
     await this.mutate(async () => {
       const runtime = this.runtimes.get(id);
+      if (runtime?.managed) throw new McpSettingsError('MCP service not found.', 404);
       if (runtime?.oauth?.id !== attemptId) return;
       this.finishOAuthAttempt(runtime, 'cancelled');
       this.setStatus(runtime, 'authorization_required');
@@ -738,8 +991,14 @@ export class McpManager {
     await this.settings.credentials.updateOAuth(credentialBinding(config), { ...durableOAuthState(state), redirectUrl });
   }
 
-  private recover(runtime: Runtime, connection: Connection): void {
+  private recover(runtime: Runtime, connection: Connection, catalogUnavailable = false): void {
     if (runtime.client !== connection) return;
+    if (runtime.managed) {
+      if (this.runtimes.get(runtime.config.id) !== runtime) return;
+      if (catalogUnavailable) runtime.managed.catalogUnavailable = true;
+      this.invalidateManagedServer(runtime.config.id);
+      return;
+    }
     runtime.client = undefined;
     if (connection.closed || connection.calls === 0) {
       void this.closeConnection(runtime, connection).catch(() => {});
@@ -757,12 +1016,15 @@ export class McpManager {
       if (runtime.connecting?.pending === pending) runtime.connecting = undefined;
     });
     runtime.connecting = { controller, pending };
-    this.changed();
+    if (!this.stagedManaged.has(runtime)) this.changed();
   }
 
   private async open(runtime: Runtime, revision: number, signal: AbortSignal): Promise<void> {
     const config = runtime.config;
     if (config.transport === 'stdio') return;
+    const managed = runtime.managed;
+    const endpoint = managed?.endpoint;
+    if (managed && !endpoint) return;
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(connectTimeout)]);
     for (let attempt = 0; ; attempt++) {
       let connection: Connection | undefined;
@@ -770,19 +1032,25 @@ export class McpManager {
       try {
         await abortable(runtime.cleanup ?? Promise.resolve(), deadline);
         failure = 'The MCP credential is missing or invalid. Edit the service to update it.';
-        const credential = await abortable(this.settings.credentials.load(credentialBinding(config)), deadline);
+        const credential = endpoint ? undefined : await abortable(this.settings.credentials.load(credentialBinding(config)), deadline);
         deadline.throwIfAborted();
-        if (config.authMode === 'token' && !credential.accessToken) {
+        if (!endpoint && config.authMode === 'token' && !credential?.accessToken) {
           this.setStatus(runtime, 'authorization_required', 'Enter an access token to connect this MCP service.');
           return;
         }
         failure = 'Unable to complete the MCP handshake. Check the service URL and connection.';
-        runtime.hasCredential = Boolean(credential.accessToken || credential.state?.tokens?.access_token);
+        runtime.hasCredential = Boolean(endpoint || credential?.accessToken || credential?.state?.tokens?.access_token);
         const oauth = config.authMode === 'oauth'
-          ? this.oauthOptions(config, credential.clientSecret, credential.state?.redirectUrl)
+          ? this.oauthOptions(config, credential?.clientSecret, credential?.state?.redirectUrl)
           : undefined;
         const client = new McpClient({
-          url: config.url, token: credential.accessToken, oauth,
+          url: endpoint?.url ?? config.url, token: credential?.accessToken, oauth,
+          ...(endpoint && {
+            headers: endpoint.headers, fetch: this.managedFetch,
+            beforeRequest: () => {
+              if (!this.current(runtime, revision) || managed?.endpoint !== endpoint) throw new McpAbortError();
+            },
+          }),
           onChallenge: challenge => {
             if (this.current(runtime, revision) && (!deadline.aborted && runtime.connecting?.controller.signal === signal
                 || runtime.client?.client === client)) {
@@ -796,12 +1064,13 @@ export class McpManager {
         client.onToolsChanged(() => this.requestToolRefresh(runtime, opened));
         client.onClose(() => {
           opened.closed = true;
-          if (this.current(runtime, revision)) this.recover(runtime, opened);
+          if (this.runtimes.get(config.id) === runtime && this.current(runtime, revision)) this.recover(runtime, opened);
         });
         await abortable(client.connect(), deadline);
         failure = 'The MCP service connected, but its tools could not be discovered.';
         const tools = await abortable(client.listTools(), deadline);
         deadline.throwIfAborted();
+        if (managed && !tools.length) throw new Error('The managed MCP service returned no tools.');
         if (opened.closed) throw new McpConnectionClosedError();
         failure = catalogStorageFailed;
         this.installCatalog(runtime, tools);
@@ -809,7 +1078,7 @@ export class McpManager {
         runtime.client = opened;
         runtime.instructions = client.instructions;
         runtime.status = 'connected';
-        this.changed();
+        if (!this.stagedManaged.has(runtime)) this.changed();
         if (opened.refreshPending) this.requestToolRefresh(runtime, opened);
         return;
       } catch (error) {
@@ -824,8 +1093,10 @@ export class McpManager {
           if (!deadline.aborted) continue;
         }
         await this.mutate(async () => {
-          if (!this.current(runtime, revision)) return;
-          if (authorizationRequired(error)) {
+          if (signal.aborted || !this.current(runtime, revision)) return;
+          if (managed) {
+            this.setStatus(runtime, 'connection_failed', failure);
+          } else if (authorizationRequired(error)) {
             if (config.authMode === 'oauth') await this.readCredential(runtime);
             runtime.tools.clear();
             this.setStatus(runtime, 'authorization_required', config.authMode === 'token' ? rejectedToken : undefined);
@@ -840,11 +1111,11 @@ export class McpManager {
     }
   }
 
-  private requestToolRefresh(runtime: Runtime, connection: Connection): void {
+  private requestToolRefresh(runtime: Runtime, connection: Connection): Promise<void> | undefined {
     connection.refreshPending = true;
-    if (runtime.client !== connection || connection.refreshing) return;
-    connection.refreshing = true;
-    void this.refreshTools(runtime, connection);
+    if (runtime.client !== connection || this.stagedManaged.has(runtime)) return;
+    connection.refreshing ??= this.refreshTools(runtime, connection);
+    return connection.refreshing;
   }
 
   private async refreshTools(runtime: Runtime, connection: Connection): Promise<void> {
@@ -856,22 +1127,27 @@ export class McpManager {
           if (runtime.client !== connection) return;
           this.installCatalog(runtime, tools);
           if (runtime.error === catalogRefreshFailed) runtime.error = undefined;
-        } catch {
+        } catch (error) {
           if (runtime.client !== connection) return;
+          if (runtime.managed && missingManagedEndpoint(error)) {
+            this.recover(runtime, connection, true);
+            return;
+          }
           runtime.error = catalogRefreshFailed;
         }
         this.changed();
       }
     } finally {
-      connection.refreshing = false;
+      connection.refreshing = undefined;
     }
   }
 
   private installCatalog(runtime: Runtime, tools: Tool[]): void {
-    this.publishCatalog(runtime.config, tools);
+    if (!this.stagedManaged.has(runtime)) this.publishCatalog(runtime.config, tools);
     runtime.tools = new Map(tools.map(tool => [
       tool.name, { tool, lifetime: runtime.tools.get(tool.name)?.lifetime ?? Symbol() },
     ]));
+    if (runtime.managed) runtime.managed.catalogUnavailable = false;
   }
 
   private publishCatalog(config: StoredMcpServer, tools: Tool[]): void {
@@ -929,16 +1205,20 @@ export class McpManager {
   }
 
   private register(config: StoredMcpServer): Runtime {
-    const runtime: Runtime = {
-      config, revision: 0, hasCredential: config.transport !== 'stdio' && config.authMode === 'token', tools: new Map(), connections: new Set(),
-      status: config.enabled ? 'not_connected' : 'disabled',
-    };
+    const runtime = this.makeRuntime(config);
     this.runtimes.set(config.id, runtime);
     return runtime;
   }
 
+  private makeRuntime(config: StoredMcpServer): Runtime {
+    return {
+      config, revision: 0, hasCredential: config.transport !== 'stdio' && config.authMode === 'token', tools: new Map(), connections: new Set(),
+      status: config.enabled ? 'not_connected' : 'disabled',
+    };
+  }
+
   private current(runtime: Runtime, revision: number): boolean {
-    return !this.closed && this.runtimes.get(runtime.config.id) === runtime && this.active(runtime)
+    return !this.closed && (this.runtimes.get(runtime.config.id) === runtime || this.stagedManaged.has(runtime)) && this.active(runtime)
       && runtime.revision === revision;
   }
 
@@ -949,7 +1229,7 @@ export class McpManager {
   private setStatus(runtime: Runtime, status: McpStatus, error?: string): void {
     runtime.status = status;
     runtime.error = error;
-    this.changed();
+    if (!this.stagedManaged.has(runtime)) this.changed();
   }
 
   private checkPluginEnabled(runtime: Runtime): void {
@@ -964,7 +1244,7 @@ export class McpManager {
   private runtime(id: string): Runtime {
     this.checkOpen();
     const runtime = this.runtimes.get(id);
-    if (!runtime) throw new McpSettingsError('MCP service not found.', 404);
+    if (!runtime || runtime.managed) throw new McpSettingsError('MCP service not found.', 404);
     return runtime;
   }
 

@@ -397,6 +397,7 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .schedule-field .select-trigger { min-height: 36px; border: 0; background: transparent; color: var(--secondary-text); }
 .schedule-field .select-trigger:not(:disabled) { cursor: pointer; }
 .schedule-field .select-trigger:is(:not(:disabled):hover, [data-state="open"]) { background: var(--interaction); }
+.composio-settings { margin-top: 24px; }
 .web-settings-group + .web-settings-group { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--border); }
 .web-settings-group > h4 { margin: 0 0 8px; font: 600 14px/24px var(--ui-font); }
 .web-settings-group > .settings-help { margin-bottom: 12px; }

@@ -13,7 +13,7 @@ export type {
 export { isPermissionMode } from '@agent-learning/coding-agent/permissions'
 export type { WorkspaceView } from '../workspaces.js'
 export type { WebSettingsView } from '../web-settings.js'
-export type { McpOAuthResult, McpOAuthStartView, McpServerView, ManagedSkillView, PluginView } from '@agent-learning/coding-agent'
+export type { AppConnectionView, AppConnectionStart, AppConnectionCancel, ComposioSettingsView, McpOAuthResult, McpOAuthStartView, McpServerView, ManagedSkillView, PluginView } from '@agent-learning/coding-agent'
 
 export type SaveMcpServerRequest = { name: string } & ({
   transport?: 'http'

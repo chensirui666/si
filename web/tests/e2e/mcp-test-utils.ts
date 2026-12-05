@@ -29,7 +29,7 @@ export function declaredToolNames(request: McpModelRequest) {
 }
 
 export async function mcpTestServer({ browserPackageFixture, ...options }: Pick<WebServerOptions,
-  'modelOptions' | 'mcpClientMetadataBaseUrl' | 'sessionIdleMs' | 'plugins'> & { browserPackageFixture?: boolean } = {}) {
+  'modelOptions' | 'mcpClientMetadataBaseUrl' | 'sessionIdleMs' | 'plugins' | 'appConnections'> & { browserPackageFixture?: boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'si-mcp-e2e-'))
   const cwd = join(root, 'workspace')
   try {
@@ -49,7 +49,10 @@ export async function mcpTestServer({ browserPackageFixture, ...options }: Pick<
       webSettingsPath: join(root, 'settings.json'), ...options, plugins,
     })
     const entry = await server.start()
-    return { ...entry, cwd, home: join(root, 'home'), async close() {
+    return { ...entry, cwd, home: join(root, 'home'), async restart() {
+      await server.close()
+      return server.start()
+    }, async close() {
       try { await server.close() }
       finally { await rm(root, { recursive: true, force: true }) }
     } }

@@ -47,11 +47,14 @@ export async function discoverMcpCandidates(query: string, exact: boolean, signa
   wait(signal: AbortSignal, targets?: readonly string[]): Promise<void>
 }): Promise<McpToolSearchCandidate[]> {
   const current = input.candidates()
-  if (!query.trim() || exact && current.some(candidate => candidate.binding.name === query)) return current
+  const ready = current.filter(candidate => !candidate.binding.refreshPending)
+  if (!query.trim() || exact && ready.some(candidate => candidate.binding.name === query)) return ready
+  const pendingMatch = exact && current.find(candidate => candidate.binding.name === query && candidate.binding.refreshPending)
   const queryTerms = tokenize(query)
   const words = ` ${queryTerms.join(' ')} `
   const normalized = normalizeName(query)
   const targets = input.servers.filter(server => {
+    if (pendingMatch && pendingMatch.binding.serverId === server.id) return true
     const namespace = `mcp__${server.name.toLowerCase().replace(/[^a-z0-9_]/g, '_')}__`
     // Tool declarations use a hash suffix when the name exceeds the provider's 64-character limit.
     if (normalized.startsWith(namespace.slice(0, 55))) return true
@@ -60,10 +63,10 @@ export async function discoverMcpCandidates(query: string, exact: boolean, signa
     return normalized === normalizeName(server.id) || (key && words.includes(` ${key} `))
   }).map(server => server.id)
   if (targets.length) await input.wait(signal, targets)
-  else if (exact || rankCandidates(query, current, 1)[0]?.covered === new Set(queryTerms).size) return current
+  else if (exact || rankCandidates(query, ready, 1)[0]?.covered === new Set(queryTerms).size) return ready
   else await input.wait(signal)
   signal.throwIfAborted()
-  return input.candidates()
+  return input.candidates().filter(candidate => !candidate.binding.refreshPending)
 }
 
 const wordSegmenter = new Intl.Segmenter(undefined, { granularity: 'word' })

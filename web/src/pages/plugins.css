@@ -62,7 +62,7 @@
 .plugin-row-feedback { flex: 0 0 100%; min-width: 0; padding: 0 10px 6px; }
 
 .plugin-icon { display: grid; place-items: center; flex: none; width: 38px; height: 38px; background: #fff; border: 1px solid #e7e7eb; color: #393940; border-radius: 10px; }
-.plugin-icon img { object-fit: contain; }
+.plugin-icon img { width: 24px; height: 24px; object-fit: contain; }
 .plugin-icon svg { width: 18px; height: 18px; }
 .plugins-nav-button .plugin-icon { width: 22px; height: 22px; border-radius: 6px; }
 .plugins-nav-button .plugin-icon img, .plugins-nav-button .plugin-icon svg { width: 13px; height: 13px; }
@@ -125,3 +125,10 @@
 .mcp-detail { width: 100%; margin-inline: 0; }
 .mcp-detail h2 { margin: 0; font: var(--type-page-title); }
 .mcp-detail > .settings-help { margin-top: 12px; }
+
+/* The official ElevenLabs symbol includes its own clear space. */
+.plugin-icon img[src="/app-icons/elevenlabs.svg"] { width: 100%; height: 100%; }
+
+.app-connections { container: plugins-catalog / inline-size; margin-block-start: 22px; }
+.app-connection-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.app-connection-feedback > a { color: var(--primary); font: var(--type-support); text-decoration: underline; }

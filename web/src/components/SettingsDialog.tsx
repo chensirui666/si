@@ -9,6 +9,7 @@ import type { CopyKey } from '../i18n/en'
 import { errorNotice, NoticeText, type Notice } from '../i18n/messages'
 import { Button } from './ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
+import { ComposioSettings } from './ComposioSettings'
 import { MemorySettings } from './MemorySettings'
 import { PermissionPicker } from './PermissionPicker'
 import { Input } from './ui/input'
@@ -23,6 +24,7 @@ type ProviderFormState = {
 type Props = {
   open: boolean
   onOpenChange: (open: boolean) => void
+  openComposio?: boolean
   onCloseAutoFocus: (event: Event) => void
   discovery: ModelDiscovery | null
   onChange: (discovery: ModelDiscovery) => void
@@ -58,12 +60,14 @@ export function SettingsButton(props: ComponentProps<typeof Button>) {
   </Button>
 }
 
-export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery, onChange, permissionSettings, showQuestionWait, webSettings, webSettingsError, onWebSettingsChange }: Props) {
+export function SettingsDialog({ open, onOpenChange, openComposio = false, onCloseAutoFocus, discovery, onChange, permissionSettings, showQuestionWait, webSettings, webSettingsError, onWebSettingsChange }: Props) {
   const { t } = useTranslation()
   const { language, status: languageStatus, detail: languageDetail } = useLanguage()
   const languageBusy = languageStatus === 'loading' || languageStatus === 'saving'
   const [languageMenuOpen, setLanguageMenuOpen] = useState(false)
-  const [section, setSection] = useState<Section>('general')
+  const [selectedSection, setSection] = useState<Section>()
+  const section = selectedSection ?? (openComposio ? 'web' : 'general')
+  const composioKeyInput = useRef<HTMLInputElement>(null)
   const [editor, setEditor] = useState<Editor | null>(null)
   const [form, setForm] = useState<ProviderFormState>({ apiKey: '', status: 'idle' })
   const [notice, setNotice] = useState<CopyKey>()
@@ -91,7 +95,7 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
     setNotice(undefined)
   }
 
-  function navigate(next: Section) {
+  function navigate(next?: Section) {
     setSection(next)
     setLanguageMenuOpen(false)
     changeEditor(null)
@@ -100,7 +104,7 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
   function changeOpen(next: boolean) {
     if (!next && deleteTarget) return
     onOpenChange(next)
-    navigate('general')
+    navigate()
   }
 
   async function runUpdate(update: () => Promise<void>, message: CopyKey, done?: () => void) {
@@ -220,7 +224,11 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
   }
 
   return <Dialog open={open} onOpenChange={changeOpen}>
-    <DialogContent className="settings-dialog" onCloseAutoFocus={onCloseAutoFocus} onEscapeKeyDown={event => {
+    <DialogContent className="settings-dialog" onCloseAutoFocus={onCloseAutoFocus} onOpenAutoFocus={event => {
+      if (!openComposio || !composioKeyInput.current) return
+      event.preventDefault()
+      composioKeyInput.current.focus()
+    }} onEscapeKeyDown={event => {
       if (!deleteTarget) return
       event.preventDefault()
       if (!deleting) setDeleteTarget(null)
@@ -300,6 +308,7 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, discovery
             </section>
             {form.errorMessage && <p className="configuration-error" role="alert"><NoticeText notice={form.errorMessage} /></p>}
           </>}
+          <ComposioSettings initiallyExpanded={openComposio && !selectedSection} inputRef={composioKeyInput} />
         </> : <>
           <p className="settings-help">{t('settings.modelHelp')}</p>
           {providerError?.state === 'error' && <p className="configuration-error" role="alert"><NoticeText notice={{ key: 'settings.error', detail: providerError.message }} /></p>}

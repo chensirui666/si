@@ -49,7 +49,8 @@ test('Feature 14 插件目录显示全部应用和包内图标，浏览详情不
       ['数据与支付', ['Supabase', 'Stripe']],
     ] as const
     const groupLabels = groups.map(([label]) => label)
-    const lists = plugins.getByRole('list')
+    const catalog = plugins.locator('.plugins-catalog')
+    const lists = catalog.getByRole('list')
     const rows = lists.locator('.plugin-row')
     const rowCount = groups.reduce((count, [, names]) => count + names.length, 0)
     const expectSingleLineDescriptions = async () => {
@@ -67,7 +68,7 @@ test('Feature 14 插件目录显示全部应用和包内图标，浏览详情不
         expect(line).toEqual({ oneLine: true, whiteSpace: 'nowrap', overflow: 'ellipsis' })
       }
     }
-    await expect.poll(async () => (await plugins.getByRole('heading', { level: 2 }).allTextContents()).sort()).toEqual([...groupLabels].sort())
+    await expect.poll(async () => (await catalog.getByRole('heading', { level: 2 }).allTextContents()).sort()).toEqual([...groupLabels].sort())
     await expect(lists).toHaveCount(groups.length)
     await expect(plugins.getByText('可安装', { exact: true })).toHaveCount(0)
     for (const [label, names] of groups) {
@@ -117,7 +118,7 @@ test('Feature 14 插件目录显示全部应用和包内图标，浏览详情不
     await expect(section).toHaveText('插件')
     await sidebar.getByRole('button', { name: '官方插件', exact: true }).click()
     await expect(sidebar).toHaveCount(0)
-    await expect.poll(async () => (await plugins.getByRole('heading', { level: 2 }).allTextContents()).sort()).toEqual([...groupLabels].sort())
+    await expect.poll(async () => (await catalog.getByRole('heading', { level: 2 }).allTextContents()).sort()).toEqual([...groupLabels].sort())
     expect(await plugins.evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(390)
     await expectSingleLineDescriptions()
 
@@ -129,7 +130,7 @@ test('Feature 14 插件目录显示全部应用和包内图标，浏览详情不
     await expect(section).toHaveText('首页')
     await openPluginCatalog(page)
     await expect(sidebar).toHaveCount(0)
-    await expect.poll(async () => (await plugins.getByRole('heading', { level: 2 }).allTextContents()).sort()).toEqual([...groupLabels].sort())
+    await expect.poll(async () => (await catalog.getByRole('heading', { level: 2 }).allTextContents()).sort()).toEqual([...groupLabels].sort())
     expect(writes).toEqual([])
   } finally { finishIcons(); await backend.close() }
 })

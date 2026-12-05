@@ -188,9 +188,10 @@ describe('Streamable HTTP', () => {
     for (const session of ['test-session', '', 'invalid session']) {
       const { client, calls } = await connected(() => new Response(null, { status: 404 }), session)
       try {
-        await expect(client.callTool('lookup', {})).rejects.toBeInstanceOf(
-          session === 'test-session' ? McpSessionExpiredError : McpRequestFailedError,
-        )
+        await expect(client.callTool('lookup', {})).rejects.toMatchObject({
+          name: session === 'test-session' ? 'McpSessionExpiredError' : 'McpRequestFailedError',
+          status: 404,
+        })
         expect(calls).toHaveLength(1)
       } finally {
         await client.close()

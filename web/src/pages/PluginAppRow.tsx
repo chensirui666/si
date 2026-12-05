@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type MouseEventHandler, type ReactNode, type Ref } from 'react'
 import { PlugIcon } from 'lucide-react'
 import { Button } from '../components/ui/button'
 
@@ -59,12 +59,13 @@ type Props = {
   trailing?: ReactNode
   action?: ReactNode
   feedback?: ReactNode
-  onOpen?: () => void
+  onOpen?: MouseEventHandler<HTMLButtonElement>
+  buttonRef?: Ref<HTMLButtonElement>
   openLabel?: string
   current?: boolean
 }
 
-export function PluginAppRow({ name, description, icon, trailing, action, feedback, onOpen, openLabel, current }: Props) {
+export function PluginAppRow({ name, description, icon, trailing, action, feedback, onOpen, buttonRef, openLabel, current }: Props) {
   const descriptionId = useId()
   const contents = <>
     <span className="plugin-row-icon" aria-hidden="true">{icon ?? <PlugIcon />}</span>
@@ -76,7 +77,7 @@ export function PluginAppRow({ name, description, icon, trailing, action, feedba
   </>
 
   return <li className="plugin-row" data-current={current || undefined}>
-    {onOpen ? <Button type="button" variant="ghost" className="plugin-row-main plugin-row-button"
+    {onOpen ? <Button ref={buttonRef} type="button" variant="ghost" className="plugin-row-main plugin-row-button"
       aria-label={openLabel ?? name} aria-describedby={description ? descriptionId : undefined}
       aria-current={current || undefined} onClick={onOpen}>{contents}</Button>
       : <div className="plugin-row-main" aria-current={current || undefined}>{contents}</div>}

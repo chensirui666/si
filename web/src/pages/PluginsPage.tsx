@@ -10,6 +10,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { InlineFeedback, ToastProvider, useToast } from '../components/ui/feedback'
 import { SidebarDismiss } from '../components/ui/sidebar'
 import { Switch } from '../components/ui/switch'
+import { AppConnections } from './AppConnections'
 import { PluginAppRow, PluginIcon } from './PluginAppRow'
 import { mcpStatus, needsMcpSetup, PluginMcpSettings, type McpConnectionIssue, type McpConnectionTarget, type McpTarget } from './PluginMcpSettings'
 import { PluginSettings, type PluginTab } from './PluginSettings'
@@ -18,6 +19,7 @@ import './plugins.css'
 
 export type PluginSelection = { kind: 'catalog' }
   | { kind: 'official'; id: string; fromSettings?: boolean }
+  | { kind: 'app'; id: string }
   | { kind: 'settings'; tab: PluginTab; service?: McpTarget }
 
 type PluginCatalog = {
@@ -144,6 +146,7 @@ type Props = PluginCatalog & {
   onPluginChange(view: PluginView): void
   onSkillChanged(): void
   onRemoved(id: string): void
+  openComposioSettings(trigger: HTMLButtonElement): void
 }
 
 export function PluginsPage(props: Props) {
@@ -153,7 +156,7 @@ export function PluginsPage(props: Props) {
 }
 
 function PluginsPageContent({ plugins, servers, selection, onSelect, refreshServers, refreshPlugins, onPluginChange, onSkillChanged, onRemoved,
-  error, hidden, skillRevision }: Props) {
+  error, hidden, skillRevision, openComposioSettings }: Props) {
   const { t, i18n } = useTranslation()
   const showToast = useToast()
   const [removing, setRemoving] = useState<PluginView>()
@@ -348,6 +351,10 @@ function PluginsPageContent({ plugins, servers, selection, onSelect, refreshServ
         {!plugins && !error && <p className="settings-help" role="status">{t('plugins.loading')}</p>}
         {plugins && <OfficialPluginCatalog plugins={plugins} busy={busy} onOpen={id => select({ kind: 'official', id })} onToggle={setEnabled} />}
       </>}
+      <AppConnections catalogVisible={!hidden && selection.kind === 'catalog'}
+        selectedAppId={!hidden && selection.kind === 'app' ? selection.id : undefined}
+        onOpen={id => select({ kind: 'app', id })} onBack={() => select({ kind: 'catalog' })}
+        openConfiguration={openComposioSettings} />
       {selection.kind === 'settings' && !mcpSettings?.service && <PluginSettings plugins={plugins}
         tab={selection.tab} skillRevision={skillRevision} busy={busy}
         onTab={tab => select({ kind: 'settings', tab })} onBack={() => select({ kind: 'catalog' })}

@@ -9,7 +9,7 @@ import { WebSocketServer, WebSocket } from 'ws'
 import {
   AgentSession, SessionSubmitError, Sessions, SessionStore, SessionReadError, SessionWriteError, ToolRuntime, createTools, createWebTools, discoverSkills, isPermissionMode, loadExtensions,
   AttachmentInputError, SessionAttachments, ATTACHMENT_TTL_MS, MAX_ATTACHMENT_UPLOAD_BYTES,
-  McpManager, McpSettingsError, MemoryStore, MemoryStoreError, PluginManager, type PluginManagerOptions,
+  McpManager, McpSettingsError, AppConnections, type AppConnectionOptions, MemoryStore, MemoryStoreError, PluginManager, type PluginManagerOptions,
   type AttachmentScope, type ConversationMessage, type ExtensionEntry, type PermissionMode, type QuestionWaitSettings, type SessionPersistence, type SessionSubscriptionEvent, type WebProvider,
 } from '@agent-learning/coding-agent'
 import { Credentials, loadOrCreateBrowserSecret } from '@agent-learning/credentials'
@@ -23,6 +23,7 @@ import { createTavilyProvider } from '../web-providers.js'
 import { BrowserAuth, trustedRequest } from './browser-auth.js'
 import { finishMcpOAuth, handleMcpSettings, isMcpOAuthCallback, isMcpSettingsPath, mcpClientMetadataDocuments } from './mcp.js'
 import { handlePluginSettings, isPluginSettingsPath } from './plugins.js'
+import { handleAppConnections, isAppConnectionPath } from './app-connections.js'
 import { MemorySettings } from './memory.js'
 import { classifyScheduleHandoffError } from './schedule-handoff.js'
 import { formatSessionExport, isSessionExportFormat } from './session-export.js'
@@ -105,6 +106,7 @@ export type WebServerOptions = {
   globalContextDirectory?: string
   mcpConfigDirectory?: string
   mcpClientMetadataBaseUrl?: string
+  appConnections?: AppConnectionOptions & { fetch?: ConstructorParameters<typeof McpManager>[2] }
   plugins?: Pick<PluginManagerOptions, 'fetch' | 'findChrome'> & { applicationRoot?: string; refreshOnStart?: boolean }
   skillHome?: string
   extensionsDirectory?: string
@@ -232,6 +234,7 @@ export class WebServer {
   private selection?: AbortController
   private stopWatching?: () => void
   private mcp?: McpManager
+  private appConnections?: AppConnections
   private plugins?: PluginManager
   private stopWatchingMcp?: () => void
 
@@ -343,11 +346,19 @@ export class WebServer {
       const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
       const { mcpConfigDirectory, modelAuthPath } = this.options
       const configDirectory = mcpConfigDirectory ?? (modelAuthPath ? dirname(resolve(modelAuthPath)) : join(homedir(), '.agent-learning'))
-      const mcp = this.mcp = new McpManager(configDirectory, mcpClientMetadataDocuments(this.options.mcpClientMetadataBaseUrl))
+      const mcp = this.mcp = new McpManager(configDirectory, mcpClientMetadataDocuments(this.options.mcpClientMetadataBaseUrl), this.options.appConnections?.fetch)
       const stopChanges = mcp.subscribe(() => this.notify('mcp_settings_changed'))
       const stopCatalog = mcp.subscribeToolCatalog(catalog => this.store?.reconcileMcpToolLoads(catalog))
       this.stopWatchingMcp = () => { stopCatalog(); stopChanges() }
       await mcp.start()
+      const appConnections = new AppConnections(configDirectory, mcp, this.options.appConnections)
+      try {
+        await appConnections.start()
+        this.appConnections = appConnections
+      } catch {
+        await appConnections.close()
+        console.error('无法读取本机应用连接配置。')
+      }
       if (this.server !== server) throw new Error('服务启动已取消')
       this.plugins = new PluginManager(configDirectory, mcp, {
         applicationRoot: this.options.plugins?.applicationRoot ?? siRoot,
@@ -358,7 +369,7 @@ export class WebServer {
       if (this.server !== server) throw new Error('服务启动已取消')
       if (this.options.plugins?.refreshOnStart !== false) this.plugins.start()
       const registeredMcp = mcp.registeredToolReferences()
-      if (registeredMcp) {
+      if (registeredMcp && this.appConnections) {
         try { this.store?.pruneMcpToolLoads(registeredMcp) }
         catch { console.error('无法清理已移除的 MCP 工具引用。') }
       }
@@ -472,6 +483,14 @@ export class WebServer {
     }
     if (this.admit(req) !== 200) { this.respond(res, 401, '需要网页授权，请重新打开终端中的启动链接。'); return }
     if (this.closing) { this.json(res, 503, { error: '服务正在关闭' }); return }
+    if (isAppConnectionPath(url.pathname)) {
+      try {
+        if (!this.appConnections) throw new InputError(503, '应用连接设置暂时不可用。')
+        const result = await handleAppConnections(this.appConnections, url.pathname, req.method, () => readJson(req))
+        this.json(res, result.status, result.body)
+      } catch (error) { this.sessionError(res, error, '无法读取或更新应用连接，请重试。') }
+      return
+    }
     if (this.plugins && isPluginSettingsPath(url.pathname)) {
       try {
         const result = await handlePluginSettings(this.plugins, url.pathname, req.method, () => readJson(req))
@@ -1228,12 +1247,14 @@ export class WebServer {
       const ws = this.ws
       this.server = undefined
       this.ws = undefined
+      const appConnections = this.appConnections
+      this.appConnections = undefined
       const mcp = this.mcp
       this.mcp = undefined
       const plugins = this.plugins
       this.plugins = undefined
       try {
-        const results = await Promise.allSettled([this.sessions?.close(), plugins?.close(), mcp?.close()])
+        const results = await Promise.allSettled([this.sessions?.close(), plugins?.close(), appConnections?.close(), mcp?.close()])
         const failure = results.find(result => result.status === 'rejected')
         if (failure) throw failure.reason
       }

@@ -239,8 +239,10 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
   }, [saveNotice])
   const [pickError, setPickError] = useState<Notice | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [openComposio, setOpenComposio] = useState(false)
   useEffect(() => { if (section === 'plugins') refreshPlugins() }, [section, refreshPlugins])
   const settingsButton = useRef<HTMLButtonElement>(null)
+  const settingsOrigin = useRef<HTMLButtonElement>(null)
   const sidebarButton = useRef<HTMLButtonElement>(null)
   const editor = useRef<HTMLDivElement>(null)
   const [quotes, setQuotes] = useState<Record<string, string | symbol | undefined>>({})
@@ -1202,12 +1204,17 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
         </nav>
         </>}
         <SidebarDismiss>
-          <SettingsButton ref={settingsButton} aria-expanded={settingsOpen} onClick={() => setSettingsOpen(true)} />
+          <SettingsButton ref={settingsButton} aria-expanded={settingsOpen} onClick={() => {
+            settingsOrigin.current = null
+            setOpenComposio(false)
+            setSettingsOpen(true)
+          }} />
         </SidebarDismiss>
       </Sidebar>
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} onCloseAutoFocus={event => {
+      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} openComposio={openComposio} onCloseAutoFocus={event => {
         event.preventDefault()
-        const trigger = settingsButton.current
+        const origin = settingsOrigin.current
+        const trigger = origin?.isConnected ? origin : settingsButton.current
         if (trigger && !trigger.closest('[hidden]')) trigger.focus()
         else sidebarButton.current?.focus()
       }} permissionSettings={{ mode: defaultPermission, busy: defaultPermissionBusy,
@@ -1219,7 +1226,11 @@ export function ChatPage({ subscribe = subscribeToChat, getDefaultPermission = q
         void refreshWebSettings()
       }} />
       <PluginsPage {...pluginCatalog} hidden={section !== 'plugins'} error={pluginError ?? mcpError}
-        servers={mcpServers} skillRevision={skillRevision} onPluginChange={applyPlugin} onSkillChanged={invalidateSkills}
+        servers={mcpServers} skillRevision={skillRevision} openComposioSettings={trigger => {
+          settingsOrigin.current = trigger
+          setOpenComposio(true)
+          setSettingsOpen(true)
+        }} onPluginChange={applyPlugin} onSkillChanged={invalidateSkills}
         refreshPlugins={refreshPluginCatalog} refreshServers={refreshMcpServers} onRemoved={id => {
           invalidateMcpServers()
           setMcpServers(servers => servers?.filter(server => server.id !== id) ?? null)

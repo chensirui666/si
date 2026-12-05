@@ -42,3 +42,6 @@ export { MemoryStore, MemoryStoreError, type ProjectMemory } from './memory-stor
 export type { InteractionState, PendingMessage, QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult, SubmissionPending, UserQuestion, UserQuestionBatch } from './collaboration.js'
 
 export type { GoalCheck, GoalControlInput, GoalView } from './goals.js'
+
+export { AppConnections, type AppConnectionOptions } from './connectors/manager.js'
+export { builtInApps, type AppConnectionView, type AppConnectionStart, type AppConnectionCancel, type ComposioSettingsView } from './connectors/apps.js'

@@ -27,7 +27,7 @@ test('桌面切换分类保持弹窗尺寸，窄屏铺满窗口且长内容独�
 
   await expect(nav.getByRole('button').first()).toBeFocused()
   await expect(nav.getByRole('button').first()).toHaveCSS('background-color', 'rgb(240, 240, 238)')
-  const web = nav.getByRole('button', { name: '网页工具', exact: true })
+  const web = nav.getByRole('button', { name: '配置', exact: true })
   await web.hover()
   await expect(web).toHaveCSS('background-color', 'rgb(247, 247, 245)')
 
@@ -46,12 +46,12 @@ test('桌面切换分类保持弹窗尺寸，窄屏铺满窗口且长内容独�
     expect(await choice.boundingBox()).toMatchObject({ x: generalChoice.x, width: generalChoice.width })
   }
 
-  for (const name of ['网页工具', '个性化', '模型']) {
+  for (const name of ['配置', '个性化', '模型']) {
     await nav.getByRole('button', { name, exact: true }).click()
     expect(await checkHeading(name)).toBe(headingStart)
     expect(await dialog.boundingBox()).toEqual(frame)
     expect(await close.boundingBox()).toEqual(closePosition)
-    if (name === '网页工具') {
+    if (name === '配置') {
       const webChoices = dialog.getByRole('region', { name, exact: true }).getByRole('combobox')
       await expect(webChoices).toHaveCount(2)
       for (const choice of await webChoices.all()) {
@@ -140,7 +140,7 @@ test('网页工具分别选择能力服务商，保存共用 Key 后再编辑没
   })
   await mount(<ChatPageHarness />)
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  const tools = page.getByRole('button', { name: '网页工具', exact: true })
+  const tools = page.getByRole('button', { name: '配置', exact: true })
   await tools.click()
   const toolGroup = page.getByRole('region', { name: '工具', exact: true })
   const providerGroup = page.getByRole('region', { name: '服务商', exact: true })
