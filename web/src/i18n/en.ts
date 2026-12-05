@@ -59,6 +59,7 @@ export const en = {
   'attachment.retry': 'Retry {{name}}',
   'attachment.remove': 'Remove {{name}}',
   'chat.sessionReferences': 'Reference a session',
+  'chat.messageReferences': 'Sessions referenced by this message',
   'chat.selectedReferences': 'Referenced sessions',
   'chat.referenceLimit': 'You can reference up to 3 sessions per message',
   'chat.referenceEmpty': 'No sessions found',

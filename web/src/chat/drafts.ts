@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
+import type { Notice } from '../i18n/messages'
 import { isPermissionMode, type PermissionMode, type StartSessionRequest, type SubmitMessageRequest } from '@agent-learning/server/protocol'
 
 export const recentSessionKey = 'agent-learning:recent-session'
@@ -134,6 +135,30 @@ export function writePendingSends(requests: Iterable<StoredPendingSend>) {
     else sessionStorage.removeItem(sourceSendsKey)
     return true
   } catch { return false }
+}
+
+const saveNoticesKey = 'agent-learning:save-notices'
+
+export function readSaveNotices() {
+  const notices = new Map<string | null, Notice>()
+  try {
+    const entries = JSON.parse(sessionStorage.getItem(saveNoticesKey) ?? 'null')
+    if (Array.isArray(entries)) for (const entry of entries) {
+      if (!Array.isArray(entry)) continue
+      const [sessionId, detail] = entry
+      if ((sessionId === null || typeof sessionId === 'string') && (detail === null || typeof detail === 'string')) {
+        notices.set(sessionId, { key: 'request.saveFailed', detail: detail ?? undefined })
+      }
+    }
+  } catch { /* The active page can still show new save failures. */ }
+  return notices
+}
+
+export function writeSaveNotices(notices: ReadonlyMap<string | null, Notice>) {
+  try {
+    if (notices.size) sessionStorage.setItem(saveNoticesKey, JSON.stringify(Array.from(notices, ([id, notice]) => [id, notice.detail ?? null])))
+    else sessionStorage.removeItem(saveNoticesKey)
+  } catch { /* The active page retains its notices. */ }
 }
 
 export const draftKey = (sessionId: string) => `agent-learning:draft:${sessionId}`

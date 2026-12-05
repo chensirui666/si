@@ -820,3 +820,37 @@ it.each(['刷新', '成功确认', '填写新稿后确认'] as const)('待确认
     expect(submitMessage).toHaveBeenCalledTimes(1)
   } finally { write.mockRestore() }
 })
+
+it('刷新与扩展回执后保留保存失败，收到保存回执才清除并保持已清除', async () => {
+  const source = controlled()
+  const submitMessage = vi.fn<typeof client.submitMessage>()
+    .mockRejectedValueOnce(Object.assign(new Error('磁盘空间不足'), { status: 507, code: 'save_rejected' }))
+    .mockImplementationOnce(async input => ({ kind: 'handled', sessionId, clientMessageId: input.clientMessageId, notices: [] }))
+    .mockImplementationOnce(async input => ({ kind: 'message', sessionId, clientMessageId: input.clientMessageId, userMessageId: 'saved', acceptedSeq: 1 }))
+  const getModels = async () => configured
+  const app = <ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={getModels} submitMessage={submitMessage} />
+  const original = render(app)
+  await act(async () => { source.emit(idle) })
+  const editor = await pasteDraft('未能保存的原稿')
+  await act(async () => { fireEvent.keyDown(editor, { key: 'Enter' }) })
+  expect(screen.getByRole('alert')).toHaveTextContent('磁盘空间不足')
+  original.unmount()
+
+  const recovered = render(app)
+  await act(async () => { source.emit(idle) })
+  expect(screen.getByRole('textbox', { name: '消息' })).toHaveTextContent('未能保存的原稿')
+  expect(screen.getByRole('alert')).toHaveTextContent('磁盘空间不足')
+  const send = async (text: string) => {
+    const draft = await pasteDraft(text)
+    await act(async () => { fireEvent.keyDown(draft, { key: 'Enter' }) })
+  }
+  await send('/extension')
+  expect(screen.getByRole('alert')).toHaveTextContent('磁盘空间不足')
+  await send('后来已保存')
+  expect(screen.queryByText('磁盘空间不足', { exact: true })).not.toBeInTheDocument()
+
+  recovered.unmount()
+  render(app)
+  await act(async () => { source.emit(idle) })
+  expect(screen.queryByText('磁盘空间不足', { exact: true })).not.toBeInTheDocument()
+})

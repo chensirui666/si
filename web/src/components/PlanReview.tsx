@@ -29,12 +29,12 @@ export function PlanReview({ sessionId, planId, steps, disabled, onAction, onSyn
       attempt.current = undefined
       setBusy(false)
       setNotice(errorNotice('plan.reviewFailed', error))
+      onSync()
     }
     const timeout = attempt.current = setTimeout(fail, 12_000)
     void reviewPlan(sessionId, planId, action).then(onSync, error => {
       if (attempt.current !== timeout) return
       fail(error)
-      onSync()
     })
   }
 

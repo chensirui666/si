@@ -70,13 +70,14 @@ test('编辑响应丢失后，核对必须匹配所有变更字段', async ({ pa
   const save = edit.getByRole('button', { name: '保存', exact: true })
   await save.click()
 
-  const check = edit.getByRole('button', { name: '重新核对', exact: true })
-  await expect(check).toBeEnabled()
-  await expect(save).toBeDisabled()
-  stale = false
-  await check.click()
-  await expect(edit).toHaveCount(0)
+  await expect(edit.getByRole('alert')).toBeVisible()
+  await expect(save).toBeEnabled()
+  await expect(edit.getByLabel('任务说明')).toHaveValue(prompt)
   expect(writes).toBe(1)
+  stale = false
+  await save.click()
+  await expect(edit).toHaveCount(0)
+  expect(writes).toBe(2)
 
   await page.getByRole('button', { name: /^管理定时任务/ }).click()
   await page.getByRole('menuitem', { name: '编辑', exact: true }).click()
@@ -85,15 +86,14 @@ test('编辑响应丢失后，核对必须匹配所有变更字段', async ({ pa
   await expect(edit.getByRole('switch', { name: '每次运行时都开启新会话' })).toBeChecked()
 })
 
-test('删除响应丢失后，读取失败或旧列表都不能确认删除', async ({ page, schedule }) => {
-  let lookup: 'unavailable' | 'stale' | 'current' = 'unavailable'
+test('删除响应丢失且读取失败后，重新核对只读取结果', async ({ page, schedule }) => {
+  let lookupAvailable = false
   let writes = 0
   const task = page.getByRole('button', { name: /^管理定时任务/ })
   await task.click()
   await page.getByRole('menuitem', { name: '删除', exact: true }).click()
   await page.route('**/api/schedules', route => {
-    if (lookup === 'unavailable') return route.abort()
-    if (lookup === 'stale') return route.fulfill({ json: { schedules: [schedule] } })
+    if (!lookupAvailable) return route.abort()
     return route.continue()
   })
   await page.route(`**/api/schedules/${schedule.id}`, async route => {
@@ -109,14 +109,7 @@ test('删除响应丢失后，读取失败或旧列表都不能确认删除', as
   await expect(check).toBeEnabled()
   await expect(confirm).toBeDisabled()
 
-  lookup = 'stale'
-  const staleRead = page.waitForResponse(response => new URL(response.url()).pathname === '/api/schedules')
-  await check.click()
-  await staleRead
-  await expect(check).toBeEnabled()
-  await expect(confirm).toBeDisabled()
-
-  lookup = 'current'
+  lookupAvailable = true
   await check.click()
   await expect(remove.getByRole('status')).toContainText('已删除定时任务')
   expect(writes).toBe(1)

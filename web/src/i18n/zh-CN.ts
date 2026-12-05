@@ -61,6 +61,7 @@ export const zh = {
   'attachment.retry': '重试 {{name}}',
   'attachment.remove': '移除 {{name}}',
   'chat.sessionReferences': '引用会话',
+  'chat.messageReferences': '此消息引用的会话',
   'chat.selectedReferences': '已引用会话',
   'chat.referenceLimit': '一条消息最多引用 3 个会话',
   'chat.referenceEmpty': '没有匹配的会话',

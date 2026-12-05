@@ -134,7 +134,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
                 {lateReply ? <QuestionReply batch={lateReply} />
                   : row.text && <div className="message-text">{row.clientMessageId?.startsWith('question:') ? t('question.lateReply') : row.text}<br /></div>}
                 {row.attachments && <SentAttachments attachments={row.attachments} previews={row.local?.accepted ? undefined : row.local?.attachmentPreviews} />}
-                {!!row.references?.length && <div className="reference-list" role="group" aria-label={t('chat.selectedReferences')}>
+                {!!row.references?.length && <div className="reference-list" role="group" aria-label={t('chat.messageReferences')}>
                   {row.references.map(ref => <span className="reference-draft" key={ref.sourceSessionId}>Session · {ref.label}</span>)}
                 </div>}
                 {row.skill && <div className="submission-status" data-skill-status={row.skill.status}>

@@ -109,7 +109,7 @@ test('连接切换、快照恢复和输入区增高时保留草稿、焦点与�
 
 test('正文外的留白能滚动，消息到输入框上沿才被遮住', async ({ mount, page }) => {
   const messages = Array.from({ length: 30 }, (_, i) => `消息 ${i}\n第二行\n第三行`)
-  await mount(<ChatPageHarness messages={messages} />)
+  await mount(<ChatPageHarness messages={messages} modelConfigured />)
   const workspace = (await page.locator('.chat-workspace').boundingBox())!
   const scroll = page.locator('.chat-main')
   const header = page.getByRole('heading', { name: '会话 1' })
@@ -1184,7 +1184,7 @@ test('浏览器存储不可用时来回切换仍可继续编辑本页草稿', as
   await expect(page.getByText('浏览器存储不可用，草稿可在本页保留，重新打开后无法恢复。')).toBeVisible()
 })
 
-test('02 首发保存被拒绝时保留草稿，顶部提示三秒后消失', async ({ mount, page }) => {
+test('02 首发保存被拒绝时，草稿和顶部提示保留', async ({ mount, page }) => {
   await page.clock.install()
   await page.route('**/api/workspaces', route => route.fulfill({ json: { workspaces: [workspace] } }))
   await page.route('**/api/sessions', route => route.fulfill({ json: { sessions: [] } }))
@@ -1207,7 +1207,7 @@ test('02 首发保存被拒绝时保留草稿，顶部提示三秒后消失', as
   await expect(permission).toHaveText('只读')
   await expect(page.getByRole('button', { name: '会话 1', exact: true })).toHaveCount(0)
   await page.clock.runFor(3000)
-  await expect(notice).toHaveCount(0)
+  await expect(notice).toBeVisible()
   await expect(editor).toHaveText('读取 README.md')
   await expect(permission).toHaveText('只读')
 })
