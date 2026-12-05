@@ -8,13 +8,14 @@ import { AssistantMessage, type AssistantEntry } from './AssistantMessage'
 import { SentAttachments } from './MessageAttachments'
 import { QuestionReply } from './QuestionReply'
 import { SaveFailureNotice } from './SaveFailureNotice'
+import { SubmissionRetryButton, type SubmissionRetry } from './SubmissionRetryButton'
 import { QuoteSelection } from './QuoteSelection'
 
 type MessageRow =
-  | { type: 'user'; id: string; text: string; local?: LocalSubmission; pendingSteering?: true; goalContinuation?: true; runId?: string; clientMessageId?: string; skill?: SkillInvocationView; attachments?: ConversationMessage['attachments']; references?: ConversationMessage['references'] }
+  | { type: 'user'; id: string; text: string; local?: LocalSubmission; pendingSteering?: true; goalContinuation?: true; runId?: string; clientMessageId?: string; skill?: SkillInvocationView; attachments?: ConversationMessage['attachments']; references?: LocalSubmission['references'] }
   | { type: 'assistant'; id: string; userId: string; goalRound: boolean; messages: AssistantEntry[] }
 
-export function MessageList({ messages, activeContent = [], running = null, showRetry = true, runs = [], saveFailures = [], delegationOutputs = [], nestedToolCalls, steering = [], questions = [], onOpenQuestion, onQuote }: {
+export function MessageList({ messages, activeContent = [], running = null, showRetry = true, runs = [], saveFailures = [], delegationOutputs = [], nestedToolCalls, steering = [], questions = [], onOpenQuestion, onQuote, ...retry }: SubmissionRetry & {
   messages: readonly (ConversationMessage | LocalSubmission)[]
   activeContent?: readonly ActiveContent[]
   running?: RunningState
@@ -55,7 +56,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
   for (const item of messages) {
     if ('state' in item) {
       if (item.kind === 'compaction') continue
-      const row = { type: 'user' as const, id: item.clientMessageId, clientMessageId: item.clientMessageId, text: item.text, local: item, attachments: item.attachments }
+      const row = { type: 'user' as const, id: item.clientMessageId, clientMessageId: item.clientMessageId, text: item.text, local: item, attachments: item.attachments, references: item.references }
       if (item.mode === 'steer' && item.state !== 'failed') optimisticSteering.push(row)
       else rows.push(row)
       continue
@@ -149,6 +150,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
                 {local && !steeringStatus && <div className="submission-status" data-state={local.state}>
                   <span>{t(local.accepted ? 'chat.accepted' : local.state === 'pending' ? 'chat.sending' : local.state === 'failed' ? 'chat.sendFailed' : 'chat.notConfirmed')}</span>
                   {local.errorMessage && <p><NoticeText notice={local.errorMessage} /></p>}
+                  <SubmissionRetryButton local={local} {...retry} />
                 </div>}
               </>}
             {endsTurn && failure && <SaveFailureNotice failure={failure} />}

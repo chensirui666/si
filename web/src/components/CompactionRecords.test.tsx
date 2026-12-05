@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { CompactionRecords } from './CompactionRecords'
+import type { LocalSubmission } from '../types'
 import type { CompactionRecord } from '@agent-learning/server/protocol'
 
 const success: CompactionRecord = { id: 'c1', trigger: 'manual', status: 'success', startedAt: 1, finishedAt: 2, summary: '项目青禾', firstKeptMessageId: 'u1', contextLastMessageId: 'a1', estimatedBefore: 1000, estimatedAfter: 400, summaryUsage: { input: 800, output: 20 }, followupMessageId: 'a2' }
@@ -31,4 +32,18 @@ it('没有后续 input 时保持未知，失败及中止记录不显示节省量
     expect(screen.getByText('保留原内容')).toBeInTheDocument()
     expect(screen.queryByText(/预计减少/)).not.toBeInTheDocument()
   }
+})
+
+it('手动压缩就地重试原提交，并在记录同步后移除重试', () => {
+  const submission: LocalSubmission = {
+    kind: 'compaction', sessionId: 'session', clientMessageId: 'original', modelId: 'model',
+    text: '/compact', state: 'unconfirmed',
+  }
+  const onRetrySubmission = vi.fn()
+  const { rerender } = render(<CompactionRecords records={[]} messages={[]} pending={[submission]} canRetrySubmission={() => true} onRetrySubmission={onRetrySubmission} />)
+  const records = screen.getByRole('region', { name: '压缩记录' })
+  fireEvent.click(within(records).getByRole('button', { name: '重试发送' }))
+  expect(onRetrySubmission).toHaveBeenCalledWith(submission)
+  rerender(<CompactionRecords records={[{ ...success, clientMessageId: 'original' }]} messages={[]} pending={[submission]} canRetrySubmission={() => true} onRetrySubmission={onRetrySubmission} />)
+  expect(within(records).queryByRole('button', { name: '重试发送' })).toBeNull()
 })

@@ -381,6 +381,7 @@ export const en = {
   'chat.webSettingsReadFailed': 'Could not load web tool settings',
   'chat.connecting': 'Connecting…',
   'chat.restoring': 'Restoring chat…',
+  'chat.pendingStorageUnavailable': 'Could not store the pending send. Check its result before refreshing.',
   'chat.disconnected': 'Reconnecting…',
   'chat.reconnect': 'Reconnect',
   'chat.connectionSlow': 'Connection is slow. Waiting for chat to recover…',

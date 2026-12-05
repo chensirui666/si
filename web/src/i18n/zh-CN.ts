@@ -383,6 +383,7 @@ export const zh = {
   'chat.webSettingsReadFailed': '无法读取网页工具设置',
   'chat.connecting': '正在连接…',
   'chat.restoring': '正在恢复对话…',
+  'chat.pendingStorageUnavailable': '无法保存待确认的发送记录。请在刷新前核对发送结果。',
   'chat.disconnected': '正在重新连接…',
   'chat.reconnect': '重新连接',
   'chat.connectionSlow': '连接较慢，正在等待对话恢复…',

@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { NoticeText } from '../i18n/messages'
 import type { CompactionRecord, ConversationMessage, SaveFailure } from '@agent-learning/server/protocol'
 import type { LocalSubmission } from '../types'
+import { SubmissionRetryButton, type SubmissionRetry } from './SubmissionRetryButton'
 import { SaveFailureNotice } from './SaveFailureNotice'
 import { MarkdownText } from './markdown/MarkdownText'
 
@@ -35,7 +36,7 @@ function RecordView({ record, messages, failure }: { record: CompactionRecord; m
   </div>
 }
 
-export function CompactionRecords({ records, messages, pending = [], saveFailures = [] }: {
+export function CompactionRecords({ records, messages, pending = [], saveFailures = [], ...retry }: SubmissionRetry & {
   records: readonly CompactionRecord[]
   messages: readonly ConversationMessage[]
   pending?: readonly LocalSubmission[]
@@ -52,6 +53,7 @@ export function CompactionRecords({ records, messages, pending = [], saveFailure
     {locals.map(local => <div className="compaction-record" key={local.clientMessageId} data-state={local.state}>
       <div className="compaction-heading">{t('compact.trigger.manual')} · {t(local.accepted ? 'chat.accepted' : local.state === 'pending' ? 'chat.sending' : local.state === 'failed' ? 'chat.sendFailed' : 'chat.notConfirmed')}</div>
       {local.errorMessage && <p><NoticeText notice={local.errorMessage} /></p>}
+      <SubmissionRetryButton local={local} {...retry} />
     </div>)}
   </section>
 }

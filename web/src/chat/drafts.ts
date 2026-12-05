@@ -72,27 +72,42 @@ export function writePlanDraft(workspaceId: string, draft?: PlanDraft) {
   } catch { /* The active page still retains the created session. */ }
 }
 
-export type StoredSourceSend = { input: SubmitMessageRequest; text: string; edited?: true; afterMessageId?: string }
+export type StoredPendingSend = {
+  input: SubmitMessageRequest
+  text: string
+  plain?: true
+  ownsDraft?: true
+  edited?: true
+  failed?: true
+  quote?: string
+  afterMessageId?: string
+}
 const sourceSendsKey = 'agent-learning:source-sends'
 
-export function readSourceSends(): StoredSourceSend[] {
+export function readPendingSends(): StoredPendingSend[] {
   try {
     const value = JSON.parse(sessionStorage.getItem(sourceSendsKey) ?? 'null')
     if (Array.isArray(value)) return value.filter(item => {
       const input = item?.input
       return typeof item?.text === 'string' && typeof input?.sessionId === 'string'
         && typeof input.clientMessageId === 'string' && typeof input.modelId === 'string' && typeof input.text === 'string'
+        && (item.plain === undefined || item.plain === true)
+        && (item.ownsDraft === undefined || item.ownsDraft === true)
+        && (item.failed === undefined || item.failed === true)
+        && (item.quote === undefined || typeof item.quote === 'string')
     })
   } catch { /* The active page retains requests if per-tab storage is unavailable. */ }
   return []
 }
 
-export function writeSourceSends(requests: Iterable<StoredSourceSend>) {
+export function writePendingSends(requests: Iterable<StoredPendingSend>) {
   try {
-    const entries = Array.from(requests, ({ input, text, edited, afterMessageId }) => ({ input, text, edited, afterMessageId }))
+    const entries = Array.from(requests, ({ input, text, plain, ownsDraft, edited, failed, quote, afterMessageId }) =>
+      ({ input, text, plain, ownsDraft, edited, failed, quote, afterMessageId }))
     if (entries.length) sessionStorage.setItem(sourceSendsKey, JSON.stringify(entries))
     else sessionStorage.removeItem(sourceSendsKey)
-  } catch { /* The active page retains requests if per-tab storage is unavailable. */ }
+    return true
+  } catch { return false }
 }
 
 export const draftKey = (sessionId: string) => `agent-learning:draft:${sessionId}`
@@ -178,5 +193,8 @@ export function useDrafts() {
   }, [read, save])
   const revision = useCallback((sessionId: string) => entries.current.get(sessionId)?.revision ?? 0, [])
   const currentText = useCallback((key: string) => entries.current.get(key)?.text ?? '', [])
-  return { draft, currentText, storageUnavailable, load, save, restore, read, write, revision, clearSent }
+  const isStored = useCallback((sessionId: string, text: string) => {
+    return (entries.current.get(sessionId)?.tabLocal ? readTabDraft(sessionId) : read(draftKey(sessionId))) === text
+  }, [read])
+  return { draft, currentText, storageUnavailable, load, save, restore, read, write, revision, clearSent, isStored }
 }

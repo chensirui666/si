@@ -17,7 +17,7 @@ const ChatPage = (props: ComponentProps<typeof Page>) => <Page getSessions={getS
 type TestState = Omit<ChatState, 'sessionId'>
 
 beforeEach(() => localStorage.setItem(recentSessionKey, sessionId))
-afterEach(() => localStorage.clear())
+afterEach(() => { localStorage.clear(); sessionStorage.clear() })
 const empty = { seq: 0, permissionMode: 'normal' as const, messages: [], running: null, compactions: [], contextUsage: null, activeContent: [] }
 
 function deferred<T>() {
@@ -670,4 +670,153 @@ it('整组提问逐题保存选择与跳过，提交后恢复原聊天草稿', a
   fireEvent.click(review.getByRole('button', { name: '收起' }))
   expect(editor).toBeVisible()
   reply.mockRestore()
+})
+
+function submissionRow(text: string) {
+  const messages = within(screen.getByRole('region', { name: '消息列表' }))
+  return within(messages.getByText(text, { exact: true }).closest('li')!)
+}
+
+it.each([false, true])('刷新并重试后明确拒绝，草稿保留原文或较新输入，新草稿：%s', async newer => {
+  const source = controlled()
+  const reply = deferred<never>()
+  const submitMessage = vi.fn().mockRejectedValueOnce(new Error('网络请求失败')).mockImplementationOnce(() => reply.promise)
+  const app = <ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={async () => configured} submitMessage={submitMessage} />
+  const original = render(app)
+  await act(async () => { source.emit(idle) })
+  const text = '待核对的原稿'
+  const editor = await pasteDraft(text)
+  await act(async () => { fireEvent.keyDown(editor, { key: 'Enter' }) })
+  expect(submissionRow(text).getByRole('button', { name: '重试发送' })).toBeEnabled()
+  expect(editor.textContent).toBe('')
+  original.unmount()
+
+  const recovered = render(app)
+  await act(async () => { source.emit(idle) })
+  const retry = submissionRow(text).getByRole('button', { name: '重试发送' })
+  await act(async () => { fireEvent.click(retry) })
+  expect(submitMessage).toHaveBeenCalledTimes(2)
+  expect(submitMessage.mock.calls[1]).toEqual(submitMessage.mock.calls[0])
+  const nextDraft = '核对期间填写的新草稿'
+  if (newer) await pasteDraft(nextDraft)
+  await act(async () => { reply.reject(Object.assign(new Error('磁盘空间不足'), { status: 507, code: 'save_rejected' })) })
+  const expected = newer ? nextDraft : text
+  expect(screen.getByRole('alert')).toHaveTextContent('磁盘空间不足')
+  expect(screen.getByRole('textbox', { name: '消息' })).toHaveTextContent(expected)
+  expect(localStorage.getItem(draftKey(sessionId))).toBe(expected)
+  expect(screen.getByRole('button', { name: '发送' })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: '重试发送' })).not.toBeInTheDocument()
+  recovered.unmount()
+  render(app)
+  await act(async () => { source.emit(idle) })
+  expect(screen.getByRole('textbox', { name: '消息' })).toHaveTextContent(expected)
+  if (newer) expect(submissionRow(text).getByText('发送失败', { exact: true })).toHaveTextContent('发送失败')
+})
+
+it.each([
+  ['回执超时后重试被拒绝', '原引用'],
+  ['回执超时后重试被拒绝', '较新的引用'],
+  ['暂存失败后收到成功回执', '原引用'],
+  ['暂存失败后收到成功回执', '较新的引用'],
+] as const)('带引用的发送%s，正确处理%s', async (outcome, currentQuote) => {
+  const source = controlled()
+  const receipt = deferred<Awaited<ReturnType<typeof client.submitMessage>>>()
+  const submitMessage = vi.fn<typeof client.submitMessage>().mockImplementationOnce(() => receipt.promise)
+    .mockRejectedValueOnce(Object.assign(new Error('磁盘空间不足'), { status: 507, code: 'save_rejected' }))
+  render(<ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={async () => configured} submitMessage={submitMessage} />)
+  await act(async () => { source.emit({ ...idle, snapshot: { ...empty, messages: [{ id: 'answer', message: {
+    role: 'assistant', provider: 'deepseek', api: 'openai-completions', model: 'deepseek-flash', timestamp: 1,
+    content: [{ type: 'text', text: '原引用\n\n较新的引用' }], stopReason: 'stop',
+  } }] } }) })
+  const rects = vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([new DOMRect(85, 40, 90, 16)] as unknown as DOMRectList)
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains('composer-stack') ? new DOMRect(5, 450, 800, 110) : new DOMRect(0, 0, 810, 620)
+  })
+  const quota = outcome === '暂存失败后收到成功回执'
+  const store = Storage.prototype.setItem
+  const write = quota ? vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+    if (this === sessionStorage) throw new DOMException('No quota', 'QuotaExceededError')
+    store.call(this, key, value)
+  }) : undefined
+  function selectQuote(text: string) {
+    const range = document.createRange()
+    range.selectNodeContents(screen.getByText(text, { exact: true }))
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    fireEvent(document, new Event('selectionchange'))
+    fireEvent.click(screen.getByRole('button', { name: '引用追问' }))
+  }
+  try {
+    selectQuote('原引用')
+    const editor = await pasteDraft('追问正文')
+    vi.useFakeTimers()
+    fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(submitMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '> 原引用\n\n追问正文' }))
+    const quoteBox = () => screen.queryByRole('group', { name: '引用内容' })
+    if (quota) expect(quoteBox()).toHaveTextContent('原引用')
+    if (currentQuote !== '原引用') selectQuote(currentQuote)
+    if (quota) {
+      const { clientMessageId } = submitMessage.mock.calls[0]![0]
+      await act(async () => { receipt.resolve({ kind: 'message', sessionId, clientMessageId, userMessageId: 'saved', acceptedSeq: 1 }) })
+      expect(editor.textContent).toBe('')
+      if (currentQuote === '原引用') expect(quoteBox()).not.toBeInTheDocument()
+      else expect(quoteBox()).toHaveTextContent(currentQuote)
+    } else {
+      await act(async () => { vi.advanceTimersByTime(10_000) })
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试发送' })) })
+      expect(submitMessage.mock.calls[1]).toEqual(submitMessage.mock.calls[0])
+      expect(editor).toHaveTextContent('追问正文')
+      expect(quoteBox()).toHaveTextContent(currentQuote)
+    }
+  } finally {
+    vi.useRealTimers()
+    rects.mockRestore()
+    bounds.mockRestore()
+    write?.mockRestore()
+  }
+})
+
+it.each(['刷新', '成功确认', '填写新稿后确认'] as const)('待确认请求无法写入浏览器存储时保护草稿，后续操作：%s', async scenario => {
+  const source = controlled()
+  const store = Storage.prototype.setItem
+  const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+    if (this === sessionStorage) throw new DOMException('No quota', 'QuotaExceededError')
+    store.call(this, key, value)
+  })
+  const receipt = deferred<Awaited<ReturnType<typeof client.submitMessage>>>()
+  const submitMessage = vi.fn((_input: Parameters<typeof client.submitMessage>[0]) => receipt.promise)
+  const app = <ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={async () => configured} submitMessage={submitMessage} />
+  const text = '浏览器空间不足时仍可编辑的原稿'
+  try {
+    const original = render(app)
+    await act(async () => { source.emit(idle) })
+    const editor = await pasteDraft(text)
+    await act(async () => { fireEvent.keyDown(editor, { key: 'Enter' }) })
+    expect(submitMessage).toHaveBeenCalledTimes(1)
+    expect(editor).toHaveTextContent(text)
+    expect(localStorage.getItem(draftKey(sessionId))).toBe(text)
+    expect(screen.getByRole('alert')).toHaveTextContent(/存储不可用|无法保存.*记录/)
+    if (scenario === '刷新') {
+      await act(async () => { receipt.reject(new Error('网络请求失败')) })
+      original.unmount()
+      render(app)
+      await act(async () => { source.emit(idle) })
+      expect(screen.getByRole('textbox', { name: '消息' })).toHaveTextContent(text)
+    } else {
+      let expected = ''
+      if (scenario === '填写新稿后确认') {
+        await pasteDraft('后来输入的内容')
+        expect(editor).toHaveTextContent('后来输入的内容')
+        expected = editor.textContent ?? ''
+      }
+      const input = submitMessage.mock.calls[0]![0]
+      await act(async () => {
+        receipt.resolve({ kind: 'message', sessionId, clientMessageId: input.clientMessageId, userMessageId: 'saved', acceptedSeq: 1 })
+      })
+      expect(editor.textContent).toBe(expected)
+      expect(localStorage.getItem(draftKey(sessionId))).toBe(expected || null)
+    }
+    expect(submitMessage).toHaveBeenCalledTimes(1)
+  } finally { write.mockRestore() }
 })
