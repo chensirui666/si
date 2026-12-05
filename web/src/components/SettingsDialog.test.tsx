@@ -59,7 +59,7 @@ describe('SettingsDialog', () => {
       fireEvent.click(dialog.getByRole('button', { name: '关闭设置' }))
       await waitFor(() => expect(recovery).toHaveFocus())
 
-      fireEvent.click(screen.getByRole('button', { name: '设置', exact: true }))
+      fireEvent.click(screen.getByRole('button', { name: /^设置$/ }))
       expect(screen.getByRole('button', { name: '通用设置' })).toHaveAttribute('aria-current', 'true')
       expect(screen.queryByLabelText('API Key')).not.toBeInTheDocument()
     },

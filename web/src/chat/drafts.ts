@@ -37,21 +37,47 @@ export function writeExtensionDraft(workspaceId: string, id?: string) {
 
 const firstSendKey = 'agent-learning:first-send'
 type FirstSendSource = 'schedule'
+export type ScheduleCreationDraft = { prompt: string; timing: { kind: 'daily' | 'weekdays' | 'weekly'; time: string; days: number[] } }
+type StoredFirstSend = StartSessionRequest & { source?: FirstSendSource; scheduleDraft?: ScheduleCreationDraft }
+type StoredFirstSends = Partial<Record<'chat' | 'schedule', StoredFirstSend>>
 
-export function readFirstSend(): (StartSessionRequest & { source?: FirstSendSource }) | undefined {
-  try {
-    const value = JSON.parse(sessionStorage.getItem(firstSendKey) ?? 'null')
-    if (value && typeof value.workspaceId === 'string' && typeof value.clientMessageId === 'string'
-      && typeof value.modelId === 'string' && typeof value.text === 'string'
-      && (value.draftSessionId === undefined || typeof value.draftSessionId === 'string')
-      && (value.permissionMode === undefined || isPermissionMode(value.permissionMode))
-      && (value.source === undefined || value.source === 'schedule')) return value
-  } catch { /* Drafts still work within the page when storage is unavailable. */ }
+function firstSend(value: unknown): StoredFirstSend | undefined {
+  if (!value || typeof value !== 'object') return
+  const { scheduleDraft, ...pending } = value as Partial<StoredFirstSend>
+  if (typeof pending.workspaceId !== 'string' || typeof pending.clientMessageId !== 'string'
+    || typeof pending.modelId !== 'string' || typeof pending.text !== 'string'
+    || pending.draftSessionId !== undefined && typeof pending.draftSessionId !== 'string'
+    || pending.permissionMode !== undefined && !isPermissionMode(pending.permissionMode)
+    || pending.source !== undefined && pending.source !== 'schedule') return
+  const timing = scheduleDraft?.timing
+  const validScheduleDraft = pending.source === 'schedule' && typeof scheduleDraft?.prompt === 'string'
+    && (timing?.kind === 'daily' || timing?.kind === 'weekdays' || timing?.kind === 'weekly')
+    && typeof timing.time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(timing.time)
+    && Array.isArray(timing.days) && timing.days.every(day => Number.isInteger(day) && day >= 1 && day <= 7)
+  return { ...pending, ...(validScheduleDraft && { scheduleDraft }) } as StoredFirstSend
 }
 
-export function writeFirstSend(input: StartSessionRequest | null, source?: FirstSendSource) {
+function readFirstSends(): StoredFirstSends {
   try {
-    if (input) sessionStorage.setItem(firstSendKey, JSON.stringify({ ...input, source }))
+    const value = JSON.parse(sessionStorage.getItem(firstSendKey) ?? 'null')
+    const legacy = firstSend(value)
+    if (legacy) return { [legacy.source ?? 'chat']: legacy }
+    const chat = firstSend(value?.chat)
+    const schedule = firstSend(value?.schedule)
+    return { chat: chat?.source === undefined ? chat : undefined, schedule: schedule?.source === 'schedule' ? schedule : undefined }
+  } catch { /* Drafts still work within the page when storage is unavailable. */ }
+  return {}
+}
+
+export function readFirstSend(source?: FirstSendSource) {
+  return readFirstSends()[source ?? 'chat']
+}
+
+export function writeFirstSend(input: StartSessionRequest | null, source?: FirstSendSource, scheduleDraft?: ScheduleCreationDraft) {
+  try {
+    const sends = readFirstSends()
+    sends[source ?? 'chat'] = input ? { ...input, source, scheduleDraft } : undefined
+    if (sends.chat || sends.schedule) sessionStorage.setItem(firstSendKey, JSON.stringify(sends))
     else sessionStorage.removeItem(firstSendKey)
   } catch { /* The current page retains the request for retries. */ }
 }
