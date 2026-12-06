@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { errors } from '@playwright/test'
 import { WebServer, type WebServerOptions } from '@agent-learning/server'
 import type { McpServerView } from '@agent-learning/server/protocol'
 import type { ToolCall } from '@agent-learning/model'
@@ -135,14 +136,21 @@ export async function installBrowserPlugin(page: Page) {
   await expect(installed.or(connection).first()).toBeVisible({ timeout: 120_000 })
   const prepare = connection.getByRole('button', { name: '下载并安装', exact: true })
   const ready = () => mcpService(page, 'browser')
-  const configured = async () => {
-    const service = await ready()
-    return service?.status === 'connected' || await prepare.isVisible()
-  }
-  await expect.poll(configured, { timeout: 45_000 }).toBe(true)
-  if (await prepare.isVisible()) await prepare.click()
+  await expect.poll(async () => {
+    if ((await ready())?.status === 'connected') return true
+    if (!await prepare.isVisible()) return false
+    try {
+      await prepare.click({ timeout: 2_000 })
+      return true
+    } catch (error) {
+      if (!(error instanceof errors.TimeoutError)) throw error
+      // Automatic connection can remove the button while Playwright is waiting to click it.
+      return false
+    }
+  }, { timeout: 45_000 }).toBe(true)
   await expect.poll(ready, { timeout: 200_000 }).toMatchObject({ status: 'connected' })
   if (await connection.isVisible()) await page.keyboard.press('Escape')
+  await expect(plugin.getByRole('switch', { name: '启用 browser', exact: true })).toBeChecked()
   await returnToChat(page)
 }
 
