@@ -39,14 +39,14 @@ export function DraftAttachments({ items, remove, retry }: {
         {item.status === 'failed' ? <>
           <a {...preview} className="attachment-draft-icon-link">{icon}</a>
           <div role="alert" className="attachment-draft-copy">
-            <button className="attachment-retry" type="button" aria-label={t('attachment.retry', { name })}
+            <Button className="attachment-retry" variant="ghost" type="button" aria-label={t('attachment.retry', { name })}
               aria-description={diagnosis || failed} title={diagnosis || undefined}
               onClick={() => retry(item.key)}>
               {filename}
               <span className="attachment-draft-meta"><span>{failed}</span>{' · '}
                 <span className="attachment-retry-action">{t('common.retry')}</span>
               </span>
-            </button>
+            </Button>
           </div>
         </> : <a {...preview} className="attachment-draft-preview">
           {icon}

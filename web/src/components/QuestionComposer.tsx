@@ -104,7 +104,7 @@ export function QuestionComposer({ batch, sessionId, open, disabled, onClose, on
           {t('question.remaining', { seconds: Math.max(0, Math.ceil((deadline - now) / 1000)) })}
         </time>}
         <Button variant="ghost" size="sm" type="button" disabled={busy} onClick={onClose}>{t('question.hide')}</Button>
-        {!review && onAbort && <Button variant="ghost" size="icon-sm" type="button" aria-label={t(abortPending ? 'chat.aborting' : 'chat.abort')}
+        {!review && onAbort && <Button variant="ghost" size="icon-sm" className="text-destructive" type="button" aria-label={t(abortPending ? 'chat.aborting' : 'chat.abort')}
           title={t(abortPending ? 'chat.aborting' : 'chat.abort')} disabled={abortPending || abortDisabled} onClick={onAbort}>
           <SquareIcon aria-hidden="true" fill="currentColor" />
         </Button>}

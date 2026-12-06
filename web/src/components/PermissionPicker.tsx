@@ -12,7 +12,8 @@ export function PermissionPicker({ mode, disabled, onSelect, id }: {
   return <Select value={mode ?? ''} disabled={disabled || !mode} onValueChange={value => {
     if (isPermissionMode(value) && value !== mode) onSelect(value)
   }}>
-    <SelectTrigger id={id} aria-label={t('permission.label')} className={id ? undefined : 'composer-permission'}>
+    <SelectTrigger id={id} aria-label={t('permission.label')} variant={id ? 'outline' : 'ghost'}
+      className={id ? undefined : 'composer-permission'}>
       <SelectValue placeholder={t('permission.label')} />
     </SelectTrigger>
     <SelectContent>

@@ -123,7 +123,7 @@ function ManagementDialog({ title, description, children }: {
   return <Dialog>
     <div className="settings-option-row">
       <span>{t(title)}</span>
-      <DialogTrigger asChild><Button variant="outline" size="sm"
+      <DialogTrigger asChild><Button variant="secondary" size="sm"
         aria-label={t('memory.manageSummary', { name: t(title) })}>{t('memory.manage')}</Button></DialogTrigger>
     </div>
     <DialogContent className="memory-dialog" overlayClassName="provider-delete-overlay" closeLabel={t('common.close')}>
@@ -206,7 +206,7 @@ function UserMemoryEditor({ edits: { userDraft: draft, setUserDraft: setDraft } 
         {!latest && <InlineFeedback role="alert">
           {t(review.state === 'failed' ? 'memory.readLatestFailed' : 'memory.versionConflict')}
         </InlineFeedback>}
-        <Button type="button" className="memory-review-button" variant="outline" size="sm"
+        <Button type="button" className="memory-review-button" variant="secondary" size="sm"
           aria-disabled={review.state === 'loading' || busy || !!draft?.phase} onClick={() => { void reviewLatest() }}>
           {t(review.state === 'loading' ? 'memory.loading' : 'memory.reviewLatest')}
         </Button>
@@ -322,7 +322,7 @@ function MemoryProject({ project, deleting, failure, recheck, remove }: {
               <Button variant="outline" size="sm" disabled={!recheck} onClick={event => recheck?.(event.currentTarget)}>{t('common.checkAgain')}</Button>
             </> : <InlineFeedback role="alert">{t(failure.key)}</InlineFeedback>)}
           </div>
-          <Button variant="ghost" size="icon-sm" aria-label={t('memory.deleteEntry', { name: entry.title })} aria-disabled={deleting}
+          <Button variant="ghost" size="icon-sm" className="text-destructive" aria-label={t('memory.deleteEntry', { name: entry.title })} aria-disabled={deleting}
             onClick={event => remove(entry, event.currentTarget)}><XIcon aria-hidden="true" /></Button>
         </li>)}
       </ul>

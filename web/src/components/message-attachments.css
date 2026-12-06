@@ -24,8 +24,7 @@
 .attachment-draft-preview:hover .attachment-draft-name { text-decoration: underline; text-underline-offset: 2px; }
 .attachment-draft-icon-link { display: block; border-radius: 6px; }
 .attachment-draft-preview:focus-visible,
-.attachment-draft-icon-link:focus-visible,
-.attachment-retry:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.attachment-draft-icon-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .attachment-draft-icon {
   display: grid;
   place-items: center;
@@ -61,12 +60,11 @@
   display: block;
   width: 100%;
   min-width: 0;
+  height: auto;
   padding: 0;
-  border: 0;
   border-radius: 4px;
-  background: transparent;
   text-align: start;
-  cursor: pointer;
+  white-space: normal;
 }
 .attachment-retry .attachment-draft-meta {
   color: var(--error);

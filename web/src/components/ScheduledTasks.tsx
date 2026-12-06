@@ -188,7 +188,7 @@ function ScheduledTaskRow({ schedule, title, selected, runError, onSelect, onRun
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => onRun(schedule, dismissOnMobile)}><PlayIcon aria-hidden="true" />{t('schedule.runNow')}</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => openDialog('edit')}><PencilIcon aria-hidden="true" />{t('schedule.edit')}</DropdownMenuItem>
-        <DropdownMenuItem className="schedule-delete-action" onSelect={() => openDialog('delete')}><Trash2Icon aria-hidden="true" />{t('schedule.delete')}</DropdownMenuItem>
+        <DropdownMenuItem variant="destructive" onSelect={() => openDialog('delete')}><Trash2Icon aria-hidden="true" />{t('schedule.delete')}</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
     {change?.cause ? <div className="schedule-entry-feedback feedback-with-action">
@@ -202,7 +202,7 @@ export function ScheduleCreationFeedback({ onOpen }: { onOpen(): void }) {
   const { t } = useTranslation()
   return <div className="feedback-with-action">
     <InlineFeedback tone="info" role="status">{t('schedule.creationReceived')}</InlineFeedback>
-    <Button type="button" size="sm" variant="outline" onClick={onOpen}>{t('schedule.openCreationChat')}</Button>
+    <Button type="button" size="sm" variant="secondary" onClick={onOpen}>{t('schedule.openCreationChat')}</Button>
   </div>
 }
 
@@ -388,7 +388,7 @@ export function ScheduleCreateDialog({ workspaces, preferredWorkspaceId, previou
           <Button type="button" variant="secondary" disabled={phase === 'sending'} onClick={onClose}>
             {t(phase === 'unconfirmed' ? 'common.close' : 'schedule.cancel')}
           </Button>
-          {phase === 'unconfirmed' ? <Button type="button" disabled={retryDisabled} onClick={onRetry}>
+          {phase === 'unconfirmed' ? <Button type="button" variant="outline" disabled={retryDisabled} onClick={onRetry}>
             {t('chat.retryFirst')}
           </Button> : <Button type="submit" disabled={!canSubmit}>
             {t(phase === 'sending' ? 'schedule.creating' : 'schedule.create')}
@@ -576,7 +576,7 @@ function ScheduleEditor({ base, project, timezone, pending, unconfirmed, onCance
       <Button type="submit" size="sm" disabled={locked || !canSave}>
         {t('schedule.save')}
       </Button>
-      <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={onCancel}>{t('schedule.cancel')}</Button>
+      <Button type="button" variant="secondary" size="sm" disabled={pending} onClick={onCancel}>{t('schedule.cancel')}</Button>
     </div>
   </form>
 }

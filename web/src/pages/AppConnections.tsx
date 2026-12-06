@@ -389,18 +389,18 @@ function AppConnection({ app, visible, detailTarget, onOpen, onBack, openConfigu
           {failed && <InlineFeedback role="alert">{t(failed.unchanged ? 'apps.actionUnchanged' : 'apps.actionFailed', { action: t(failed.label) })}</InlineFeedback>}
           {error && <InlineFeedback role="alert">{t(`apps.error.${error}`)}</InlineFeedback>}
           {authorizationUnavailable && !verification && <InlineFeedback tone="warning" role="status">{t('apps.authorizationUnavailable')}</InlineFeedback>}
-          {error === 'configuration_required' && <Button variant="ghost" size="sm"
+          {error === 'configuration_required' && <Button variant="secondary" size="sm"
             onClick={event => openConfiguration(event.currentTarget)}>{t('apps.configure')}</Button>}
           {waitingForAuthorization && <AuthorizationCountdown expiresAt={progress.expiresAt} />}
           {waitingForAuthorization && action?.kind === 'waiting' && action.attempt.id === app.attemptId && action.url
             && <a href={action.url} target="_blank" rel="noopener noreferrer" onClick={() => changeAction({ ...action, watchPopup: false })}>
             {t('apps.openAuthorization')}
           </a>}
-          {cancelTarget && <Button variant="ghost" size="sm" disabled={action?.kind === 'update'}
+          {cancelTarget && <Button variant="secondary" size="sm" disabled={action?.kind === 'update'}
             onClick={() => void operate({ cancelAttemptId: cancelTarget })}>{t('common.cancel')}</Button>}
           {accountActions && <>
             <Button variant="outline" size="sm" disabled={busy} onClick={() => void connect(true)}>{t('apps.replaceAccount')}</Button>
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => void operate('disconnect')}>{t('apps.disconnect')}</Button>
+            <Button variant="destructive" size="sm" disabled={busy} onClick={() => void operate('disconnect')}>{t('apps.disconnect')}</Button>
           </>}
           {revoking && <span className="settings-help" role="status">{t('apps.revoking')}</span>}
           {disconnectPending && !revoking && <Button variant="outline" size="sm" disabled={busy}

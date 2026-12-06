@@ -2,13 +2,17 @@ import type { ComponentProps } from 'react'
 import * as SelectPrimitive from '@radix-ui/react-select'
 import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { buttonVariants } from './button'
 
 // shadcn/ui Select, styled with the chat page's control tokens.
 export const Select = SelectPrimitive.Root
 export const SelectValue = SelectPrimitive.Value
 
-export function SelectTrigger({ children, className, ...props }: ComponentProps<typeof SelectPrimitive.Trigger>) {
-  return <SelectPrimitive.Trigger data-slot="select-trigger" className={cn('select-trigger', className)} {...props}>
+export function SelectTrigger({ children, className, variant = 'outline', ...props }: ComponentProps<typeof SelectPrimitive.Trigger> & {
+  variant?: 'outline' | 'ghost'
+}) {
+  return <SelectPrimitive.Trigger data-slot="select-trigger" data-variant={variant}
+    className={cn(buttonVariants({ variant, size: 'sm' }), 'select-trigger shrink', className)} {...props}>
     {children}
     <SelectPrimitive.Icon asChild><ChevronDownIcon aria-hidden="true" /></SelectPrimitive.Icon>
   </SelectPrimitive.Trigger>

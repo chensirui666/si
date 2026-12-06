@@ -73,7 +73,7 @@ export function McpConnectionCard({ name, pluginName, logoUrl, composerIconUrl, 
         {showFailure && <InlineFeedback tone={warning ? 'warning' : 'error'} role={onCheck ? 'status' : 'alert'}>
           {failureNotice ? <NoticeText notice={failureNotice} /> : failure}
         </InlineFeedback>}
-        {onCheck && <Button type="button" variant="secondary" onClick={onCheck}>{t('mcp.checkAgain')}</Button>}
+        {onCheck && <Button type="button" variant="outline" onClick={onCheck}>{t('mcp.checkAgain')}</Button>}
       </div>}
       {action === 'login' ? <>
         {ready && <Button type="button" className="h-auto min-h-9 whitespace-normal [overflow-wrap:anywhere]" disabled={!!onCheck} onClick={() => onSubmit()}>
@@ -84,7 +84,7 @@ export function McpConnectionCard({ name, pluginName, logoUrl, composerIconUrl, 
             {t('mcp.openOAuth')}<ArrowUpRightIcon aria-hidden="true" />
           </a>
         </Button>}
-        {canCancelAuthorization && <Button type="button" variant="ghost" onClick={onCancelAuthorization}>{t('mcp.cancelOAuth')}</Button>}
+        {canCancelAuthorization && <Button type="button" variant="secondary" onClick={onCancelAuthorization}>{t('mcp.cancelOAuth')}</Button>}
       </> : <form className="provider-form" onSubmit={event => {
         event.preventDefault()
         if (ready && !onCheck && (action !== 'token' || token.trim())) onSubmit(action === 'token' ? token.trim() : undefined)
@@ -95,7 +95,7 @@ export function McpConnectionCard({ name, pluginName, logoUrl, composerIconUrl, 
             value={token} onChange={event => setToken(event.target.value)} />
         </>}
         <div className="provider-actions">
-          <Button type="button" variant={phase === 'connected' ? 'default' : 'outline'}
+          <Button type="button" variant={phase === 'connected' ? 'default' : 'secondary'}
             onClick={onClose}>
             {t(phase === 'connected' ? 'common.done' : 'common.cancel')}
           </Button>

@@ -51,7 +51,7 @@ export function ScheduleRunRecords({ schedule: { id, timezone, sessionId }, revi
     <summary><CalendarClockIcon aria-hidden="true" />{t('schedule.runs')}<ChevronDownIcon aria-hidden="true" /></summary>
     <div className="schedule-run-content" aria-busy={loading}>
       {error ? <RegionFeedback notice={error} populated={!!runs?.length} onRetry={reload} />
-        : runs && <Button type="button" size="xs" variant="ghost" disabled={loading} onClick={reload}>{t('common.reload')}</Button>}
+        : runs && <Button type="button" size="xs" variant="secondary" disabled={loading} onClick={reload}>{t('common.reload')}</Button>}
       {loading && !runs?.length && !error && <span role="status">{t('schedule.loading')}</span>}
       {runs?.length === 0 && !loading && !error && <span role="status">{t('schedule.runsEmpty')}</span>}
       {!!runs?.length && <ol aria-label={t('schedule.runs')}>
@@ -64,7 +64,7 @@ export function ScheduleRunRecords({ schedule: { id, timezone, sessionId }, revi
             {status === 'failed'
               ? <TaskFailure title={title}>{run.reason ?? t('schedule.runSeeConversation')}</TaskFailure>
               : <p><strong>{title}</strong>{run.reason && <> · <span>{run.reason}</span></>}</p>}
-            {deliverySession && deliverySession !== sessionId && onOpenSession && <Button type="button" size="xs" variant="link"
+            {deliverySession && deliverySession !== sessionId && onOpenSession && <Button type="button" size="xs" variant="secondary"
               onClick={() => onOpenSession(deliverySession)}>{t('schedule.runOpen')}</Button>}
           </li>
         })}

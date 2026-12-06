@@ -47,7 +47,7 @@ export function GoalBar({ goal, sessionId, disabled, onSync }: {
           disabled={disabled || busy} onClick={() => void apply(resume ? 'resume' : 'pause')}>
           {resume ? <PlayIcon aria-hidden="true" /> : <PauseIcon aria-hidden="true" />}
         </Button>
-        <Button type="button" variant="ghost" size="icon-sm" aria-label={t('goal.clear')} title={t('goal.clear')}
+        <Button type="button" variant="ghost" size="icon-sm" className="text-destructive" aria-label={t('goal.clear')} title={t('goal.clear')}
           disabled={disabled || busy} onClick={() => void apply('clear')}><Trash2Icon aria-hidden="true" /></Button>
       </div>
     </div>

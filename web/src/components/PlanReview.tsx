@@ -65,7 +65,7 @@ export function PlanReview({ sessionId, planId, steps, disabled, snapshot, onAct
     {notice && <InlineFeedback role="alert"><NoticeText notice={notice} /></InlineFeedback>}
     {unconfirmed && <InlineFeedback tone="warning" role="status">
       {t(checked ? 'plan.reviewStillPending' : 'plan.reviewUnconfirmed')}
-      {!checked && <Button type="button" variant="link" size="sm" disabled={disabled}
+      {!checked && <Button type="button" variant="outline" size="sm" disabled={disabled}
         onClick={() => check(unconfirmed.action)}>{t('common.checkAgain')}</Button>}
     </InlineFeedback>}
     <div className="plan-review-actions">

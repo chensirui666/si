@@ -14,10 +14,8 @@
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--surface);
-  --color-secondary-foreground: var(--foreground);
   --color-accent: var(--interaction);
-  --color-accent-foreground: var(--foreground);
-  --color-destructive: #b42318;
+  --color-destructive: var(--error);
   --color-ring: var(--primary);
   --color-input: var(--control-border);
 }
@@ -39,6 +37,10 @@
   --primary-foreground: #ffffff;
   --surface: #f7f7f5;
   --interaction: #f0f0ee;
+  --button-secondary-hover: #e8e8e5;
+  --button-danger-bg: #fee2e2;
+  --button-danger-hover: #fbd4d4;
+  --button-danger-active: #f8cccc;
   --secondary-text: #61666b;
   --muted-text: #707070;
   --border: #dededb;
@@ -181,6 +183,8 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
   .new-chat-particles { display: none; }
   .chat-main-frame::after { color: CanvasText; }
   [data-slot="button"]::after { color: ButtonText; }
+  [data-variant="outline"] { border-color: ButtonText; }
+  [data-variant="outline"]:disabled { border-color: GrayText; }
 }
 
 @media (max-width: 600px) {
@@ -221,11 +225,7 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
   flex: none;
   min-height: 36px;
   padding-inline: calc(var(--sidebar-row-inset) - 3px) calc((var(--sidebar-action-width) - var(--sidebar-icon-size)) / 2 - 1px);
-  border-color: transparent;
-  box-shadow: inset 0 0 0 .5px var(--border);
-}
-@media (forced-colors: active) {
-  .chat-sidebar .sidebar-section { border-color: ButtonText; }
+  font: var(--type-control);
 }
 .chat-sidebar .sidebar-section .sidebar-section-value { gap: calc(var(--sidebar-icon-gap) - 2px); }
 .sidebar-section-value { display: flex; align-items: center; gap: 8px; }
@@ -280,7 +280,6 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .schedule-row-actions[data-state="open"] { background: var(--interaction); }
 .schedule-row[data-selected="true"] .schedule-row-actions:is(:hover, [data-state="open"]) { background: var(--border); }
 .schedule-row-menu svg { width: 16px; height: 16px; }
-.schedule-delete-action { color: var(--error); }
 .schedule-groups .schedule-list-button { width: 100%; height: auto; padding: 8px 0 8px var(--sidebar-row-inset); display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; background: transparent; text-align: start; }
 .schedule-list-button > .schedule-meta { overflow: hidden; text-overflow: ellipsis; }
 .schedule-meta { color: var(--secondary-text); font: var(--type-support); }
@@ -316,7 +315,7 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
   background: linear-gradient(to top, var(--background) var(--chat-bottom-space), transparent var(--chat-bottom-space));
 }
 .chat-page:not([data-new-session]) .composer-stack > :not(.message-input, .message-queue, .chat-to-bottom) { background-color: var(--background); }
-.composer-stack > .chat-to-bottom { position: absolute; bottom: calc(100% + 12px); right: 16px; border-color: var(--border); border-radius: 50%; }
+.composer-stack > .chat-to-bottom { position: absolute; bottom: calc(100% + 12px); right: 16px; border-radius: 50%; }
 .chat-page[data-new-session] .chat-main { padding-block: 24px; }
 .chat-page[data-new-session] .composer-stack { margin-block: auto; }
 .new-session-title { margin: 0 0 12px; text-align: center; font: 400 24px/32px var(--ui-font); }
@@ -328,13 +327,12 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 @media (max-height: 500px) {
   .chat-layout[data-sidebar-expanded="false"] .chat-page[data-new-session] .chat-main { padding-block-start: 54px; }
 }
-.select-trigger { display: inline-flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; max-width: 100%; min-height: 32px; padding: 3px 8px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--background); color: var(--foreground); font: var(--type-control); text-align: left; }
+.select-trigger { justify-content: space-between; gap: 6px; min-width: 0; max-width: 100%; padding: 3px 8px; border-radius: 8px; text-align: left; }
 .select-trigger > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select-trigger svg, .select-content svg { width: 14px; height: 14px; flex: none; }
 .chat-sidebar svg, .sidebar-toggle svg, .sidebar-sheet-close svg { width: var(--sidebar-icon-size); height: var(--sidebar-icon-size); }
 .sidebar-section-icon svg, .select-item:has(.sidebar-section-icon) > svg { width: 16px; height: 16px; }
-.select-trigger:not(:disabled):hover, .select-trigger[data-state="open"] { background: var(--interaction); }
-.select-trigger:disabled { color: var(--secondary-text); }
+.select-trigger[data-state="open"]:not(:disabled) { background: var(--interaction); }
 .select-trigger:focus-visible { outline: 2px solid var(--control-border); outline-offset: 2px; }
 .select-content { z-index: 21; min-width: var(--radix-select-trigger-width); max-width: var(--radix-select-content-available-width); max-height: var(--radix-select-content-available-height); overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--background); box-shadow: 0 4px 12px rgb(0 0 0 / 12%); font: var(--type-control); }
 .select-content[data-schedule-time] { max-height: min(240px, var(--radix-select-content-available-height, 240px)); font-variant-numeric: tabular-nums; }
@@ -345,7 +343,6 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .select-item[data-disabled] { color: var(--secondary-text); opacity: .6; }
 .select-item[data-disabled]:has(.sidebar-section-icon) { color: var(--muted-text); opacity: 1; }
 .select-scroll { display: flex; justify-content: center; padding: 4px; color: var(--secondary-text); }
-.new-session-workspace .select-trigger, .composer-model { border-color: transparent; color: var(--secondary-text); }
 .new-session-workspace .new-session-folder { width: 16px; height: 16px; }
 .chat-page[data-new-session] .message-editor { min-height: 56px; }
 .new-session-status { text-align: left; }
@@ -396,12 +393,9 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .settings-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .settings-option-row { display: grid; grid-template-columns: minmax(0, 1fr) min(144px, 45%); align-items: center; gap: 12px; padding-block: 8px; }
 .settings-option-row > .select-trigger { width: 100%; }
-.settings-dialog .select-trigger { min-height: 36px; padding: 0 14px; gap: 12px; border: 0; border-radius: 12px; background: var(--surface); }
-.settings-dialog .select-trigger:not(:disabled):hover, .settings-dialog .select-trigger[data-state="open"] { background: var(--interaction); }
+.settings-dialog .select-trigger { min-height: 36px; padding: 0 14px; gap: 12px; border-radius: 12px; }
 .settings-field > .select-trigger { max-width: 62%; }
-.schedule-field .select-trigger { min-height: 36px; border: 0; background: transparent; color: var(--secondary-text); }
-.schedule-field .select-trigger:not(:disabled) { cursor: pointer; }
-.schedule-field .select-trigger:is(:not(:disabled):hover, [data-state="open"]) { background: var(--interaction); }
+.schedule-field .select-trigger { min-height: 36px; }
 .composio-settings { margin-top: 24px; }
 .web-settings-group + .web-settings-group { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--border); }
 .web-settings-group > h4 { margin: 0 0 8px; font: 600 14px/24px var(--ui-font); }
@@ -430,8 +424,6 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .provider-key-field::after { content: ""; position: absolute; right: 8px; top: 8px; width: 4px; height: 4px; border-radius: 50%; background: var(--foreground); opacity: 0; pointer-events: none; }
 .provider-key-field:has(input:focus-visible)::after { opacity: 1; }
 .provider-actions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px; }
-.delete-provider { color: var(--error); }
-.delete-provider:hover { color: var(--error); }
 .provider-delete-overlay { z-index: 12; backdrop-filter: blur(2px); }
 :is(.provider-delete-dialog, .form-dialog, .memory-dialog) {
   width: min(480px, calc(100vw - 32px));
@@ -448,7 +440,6 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .provider-delete-dialog p { margin: 0; overflow-wrap: anywhere; }
 .provider-delete-dialog .configuration-error { margin-top: 12px; }
 .provider-delete-dialog .provider-actions { margin-top: 24px; }
-.provider-delete-dialog .delete-provider { border-color: var(--error); }
 .memory-settings-rows .settings-option-row > button { justify-self: end; }
 .memory-settings-rows .settings-option-row + .settings-option-row { border-top: 1px solid var(--border); }
 .memory-dialog { z-index: 13; display: grid; gap: 12px; }

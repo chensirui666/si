@@ -85,7 +85,7 @@ export function ComposioSettings({ initiallyExpanded, inputRef }: {
     <article className="provider-row" aria-label={t('apps.composio')}>
       <div className="provider-row-heading">
         <span>{t('apps.composio')}{configured !== undefined && <> · <small>{t(configured ? 'settings.configured' : 'settings.missing')}</small></>}</span>
-        <Button variant="outline" size="sm" disabled={busy} aria-expanded={expanded}
+        <Button variant="secondary" size="sm" disabled={busy} aria-expanded={expanded}
           aria-label={t('settings.editProvider', { name: t('apps.composio') })} onClick={() => {
             setExpanded(!expanded)
             if (failed !== 'unconfirmed' && failed !== 'checked') setApiKey('')

@@ -268,7 +268,7 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
       <p className="settings-help">{t('settings.keyHelp')}</p>
       {formFeedback('key')}
       <div className="provider-actions">
-        <Button type="button" variant="outline" disabled={busy} onClick={() => {
+        <Button type="button" variant="secondary" disabled={busy} onClick={() => {
           const trigger = editorButton.current?.isConnected ? editorButton.current : modelTab.current
           trigger?.focus()
           changeEditor(null)
@@ -286,12 +286,12 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
       <div className="provider-row-heading">
         <span>{provider.name} <span className="provider-status" data-status={provider.status.state} role="img" aria-label={status} title={status} /></span>
         <div className="provider-row-actions">
-          <Button variant="outline" size="sm" disabled={web && busy} aria-expanded={expanded}
+          <Button variant="secondary" size="sm" disabled={web && busy} aria-expanded={expanded}
             aria-label={web ? t('settings.editProvider', { name: provider.name }) : undefined} onClick={event => {
               editorButton.current = event.currentTarget
               changeEditor(expanded ? null : { kind: 'edit', providerId: provider.id })
             }}>{t('common.edit')}</Button>
-          {provider.status.state === 'configured' && <Button variant="outline" size="sm" className="delete-provider" disabled={busy} onClick={event => {
+          {provider.status.state === 'configured' && <Button variant="destructive" size="sm" disabled={busy} onClick={event => {
             if (pending.current) return
             setDeleteError(undefined)
             setCheckDelete(undefined)
@@ -448,8 +448,8 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
             <Button variant="outline" size="sm" disabled={deleting} onClick={checkDelete}>{t('schedule.checkAgain')}</Button>
           </div> : deleteError && <InlineFeedback role="alert"><NoticeText notice={deleteError} /></InlineFeedback>}
           <div className="provider-actions">
-            <Button variant="outline" disabled={deleting} onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
-            <Button variant="outline" className="delete-provider" disabled={deleting || !!checkDelete} onClick={() => void confirmDelete()}>{t(deleting ? 'common.deleting' : 'common.delete')}</Button>
+            <Button variant="secondary" disabled={deleting} onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
+            <Button variant="destructive" disabled={deleting || !!checkDelete} onClick={() => void confirmDelete()}>{t(deleting ? 'common.deleting' : 'common.delete')}</Button>
           </div>
         </DialogContent>
       </Dialog>}

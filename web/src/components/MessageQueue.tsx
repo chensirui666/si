@@ -93,7 +93,7 @@ export function MessageQueue({ value, sessionId, disabled, canSteer, snapshot, o
             </> : <>
               <Button type="button" variant="ghost" size="icon-sm" title={t('queue.edit')} aria-label={t('queue.edit')}
                 disabled={locked || attachments.length > 0} onClick={() => setEditing({ id, text: item.text })}><PencilIcon /></Button>
-              <Button type="button" variant="ghost" size="icon-sm" title={t('queue.remove')} aria-label={t('queue.remove')}
+              <Button type="button" variant="ghost" size="icon-sm" className="text-destructive" title={t('queue.remove')} aria-label={t('queue.remove')}
                 disabled={locked} onClick={() => void apply(id, { action: 'delete' })}><Trash2Icon /></Button>
               <Button type="button" variant="ghost" size="icon-sm" title={t('queue.steer')} aria-label={t('queue.steer')}
                 disabled={locked || !canSteer} onClick={() => void apply(id, { action: 'steer' })}><ArrowUpIcon /></Button>
@@ -105,7 +105,7 @@ export function MessageQueue({ value, sessionId, disabled, canSteer, snapshot, o
     {error && <InlineFeedback role="alert"><NoticeText notice={error} /></InlineFeedback>}
     {unconfirmed && !observed && <InlineFeedback tone="warning" role="status">
       {t(!checked ? 'queue.updateUnconfirmed' : item ? 'queue.retryChange' : 'queue.itemMoved')}
-      {!checked && <Button type="button" variant="link" size="sm" disabled={disabled} onClick={() => {
+      {!checked && <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => {
         check(unconfirmed.id, unconfirmed.change)
         onSync()
       }}>{t('common.checkAgain')}</Button>}

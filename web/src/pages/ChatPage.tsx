@@ -1559,7 +1559,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
               {modelError && <RegionFeedback notice={modelError} populated={Boolean(discovery?.models.length)} onRetry={() => { void refreshModels() }} />}
               {(modelNotice || modelMissing && !alternateModels) && !modelError && <div className="chat-control-feedback-row">
                 {modelNotice && <InlineFeedback role="alert"><NoticeText notice={modelNotice} /></InlineFeedback>}
-                <Button type="button" size="sm" variant="outline" onClick={event => {
+                <Button type="button" size="sm" variant="secondary" onClick={event => {
                   if (openModelSettings) {
                     settingsOrigin.current = event.currentTarget
                     setOpenComposio(false)

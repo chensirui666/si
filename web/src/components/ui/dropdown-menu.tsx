@@ -16,10 +16,13 @@ export function DropdownMenuContent({ className, sideOffset = 4, ...props }: Com
   </DropdownMenuPrimitive.Portal>
 }
 
-export function DropdownMenuItem({ className, ...props }: ComponentProps<typeof DropdownMenuPrimitive.Item>) {
+export function DropdownMenuItem({ className, variant, ...props }: ComponentProps<typeof DropdownMenuPrimitive.Item> & {
+  variant?: 'destructive'
+}) {
   return <DropdownMenuPrimitive.Item
     data-slot="dropdown-menu-item"
-    className={cn('relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none focus:bg-accent data-[disabled]:pointer-events-none data-[disabled]:opacity-50', className)}
+    className={cn('relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none focus:bg-accent data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
+      variant === 'destructive' && 'text-destructive focus:bg-[var(--button-danger-bg)]', className)}
     {...props}
   />
 }

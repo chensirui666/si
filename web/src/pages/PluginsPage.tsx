@@ -353,7 +353,7 @@ export function PluginsPage({ plugins, servers, selection, onSelect, refreshServ
               <DropdownMenuTrigger asChild><Button ref={more} variant="ghost" size="icon-sm"
                 aria-label={t('mcp.moreActions')} disabled={busy || isChecking(official.id)}><EllipsisIcon aria-hidden="true" /></Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end" onCloseAutoFocus={event => { if (removing) event.preventDefault() }}>
-                <DropdownMenuItem className="delete-provider" onSelect={() => {
+                <DropdownMenuItem variant="destructive" onSelect={() => {
                   if (feedback[official.id]?.action === 'uninstall') remember(official.id)
                   setRemoving(official)
                 }}>{t('plugins.uninstall')}</DropdownMenuItem>
@@ -406,7 +406,7 @@ export function PluginsPage({ plugins, servers, selection, onSelect, refreshServ
       {selection.kind === 'catalog' && <>
         <header className="plugins-header">
           <h1>{t('plugins.catalog')}</h1>
-          <Button variant="outline" size="sm" onClick={() => select({ kind: 'settings', tab: 'plugins' })}>
+          <Button variant="secondary" size="sm" onClick={() => select({ kind: 'settings', tab: 'plugins' })}>
             <SettingsIcon aria-hidden="true" />{t('plugins.settings')}
           </Button>
         </header>
@@ -447,8 +447,8 @@ export function PluginsPage({ plugins, servers, selection, onSelect, refreshServ
         <DialogDescription>{t('plugins.uninstallDescription')}</DialogDescription>
         {renderFeedback(removing, 'uninstall')}
         <div className="provider-actions">
-          <Button variant="outline" disabled={busy} onClick={() => setRemoving(undefined)}>{t('common.cancel')}</Button>
-          <Button variant="outline" className="delete-provider" disabled={busy || isChecking(removing.id)} onClick={() => {
+          <Button variant="secondary" disabled={busy} onClick={() => setRemoving(undefined)}>{t('common.cancel')}</Button>
+          <Button variant="destructive" disabled={busy || isChecking(removing.id)} onClick={() => {
             const plugin = removing
             function finish(detail?: string, verified = false) {
               setRemoving(undefined)

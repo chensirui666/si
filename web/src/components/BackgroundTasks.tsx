@@ -73,7 +73,7 @@ function SubagentRow({ sessionId, child, stopDisabled, onSync }: {
       {child.status === 'running' ? <Tooltip>
         {stopping && <span className="background-task-status" role="status">{t('background.stopping')}</span>}
         <TooltipTrigger asChild>
-          <Button type="button" variant="ghost" size="icon-sm" disabled={stopDisabled || stopping}
+          <Button type="button" variant="ghost" size="icon-sm" className="text-destructive" disabled={stopDisabled || stopping}
             aria-label={t('background.stopAgent', { name: child.name })} onClick={() => { void stop() }}>
             <SquareIcon aria-hidden="true" fill="currentColor" />
           </Button>
@@ -155,7 +155,7 @@ function BackgroundTaskList({ sessionId, panelId, subagents = [], stopDisabled, 
           return <li className="background-task-row" key={job.jobId}>
             <code>{job.command}</code>
             {!attempt && <span className="background-task-status">{t('background.running')}</span>}
-            <Button type="button" variant="outline" size="xs" disabled={!!attempt} onClick={() => { void stop(job) }}>
+            <Button type="button" variant="destructive" size="xs" disabled={!!attempt} onClick={() => { void stop(job) }}>
               {t(attempt ? attempt.checking ? 'background.checking' : 'background.stopping' : 'background.stop')}
             </Button>
           </li>

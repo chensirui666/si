@@ -14,6 +14,9 @@ test.beforeEach(async ({ page }) => {
 
 test('桌面切换分类保持弹窗尺寸，窄屏铺满窗口且长内容独立滚动', async ({ mount, page }) => {
   await mount(<ChatPageHarness />)
+  const home = page.getByRole('combobox', { name: '内容区', exact: true })
+  const hairline = /rgb\(222, 222, 219\) 0px 0px 0px 0\.5px inset/
+  await expect(home).toHaveCSS('box-shadow', hairline)
   await page.getByRole('button', { name: '设置', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '设置' })
   const nav = dialog.getByRole('navigation')
@@ -24,6 +27,9 @@ test('桌面切换分类保持弹窗尺寸，窄屏铺满窗口且长内容独�
   const title = await dialog.getByRole('heading', { name: '设置', exact: true }).boundingBox()
   const headerCenter = closePosition!.y + closePosition!.height / 2
   expect(title!.y + title!.height / 2).toBe(headerCenter)
+  await expect(close).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await close.hover()
+  await expect(close).toHaveCSS('background-color', 'rgb(240, 240, 238)')
 
   await expect(nav.getByRole('button').first()).toBeFocused()
   await expect(nav.getByRole('button').first()).toHaveCSS('background-color', 'rgb(240, 240, 238)')
@@ -41,6 +47,12 @@ test('桌面切换分类保持弹窗尺寸，窄屏铺满窗口且长内容独�
   const headingStart = await checkHeading('通用设置')
   const general = dialog.getByRole('region', { name: '通用设置', exact: true }).getByRole('combobox')
   await expect(general).toHaveCount(3)
+  const language = dialog.locator('#settings-language')
+  await expect(language).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+  await expect(language).toHaveCSS('border-color', 'rgba(0, 0, 0, 0)')
+  await expect(language).toHaveCSS('box-shadow', hairline)
+  await expect(language).toHaveCSS('font-size', '13px')
+  await expect(language).toHaveCSS('font-weight', '400')
   const generalChoice = (await general.first().boundingBox())!
   for (const choice of await general.all()) {
     expect(await choice.boundingBox()).toMatchObject({ x: generalChoice.x, width: generalChoice.width })
@@ -165,6 +177,10 @@ test('网页工具分别选择能力服务商，保存共用 Key 后再编辑没
   await page.getByRole('option', { name: '测试搜索' }).click()
   await expect.poll(() => view.searchProvider).toBe('search-only')
   const edit = card.getByRole('button', { name: '编辑 Tavily' })
+  await expect(edit).toHaveCSS('background-color', 'rgb(240, 240, 238)')
+  await expect(edit).toHaveCSS('color', 'rgb(26, 26, 26)')
+  await expect(edit).toHaveCSS('font-size', '13px')
+  await expect(edit).toHaveCSS('font-weight', '400')
   await edit.click()
   const key = page.getByLabel('API Key', { exact: true })
   await key.fill('example-tavily-key')

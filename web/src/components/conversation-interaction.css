@@ -33,9 +33,8 @@
 }
 .queue-leading { flex: none; width: 14px; height: 14px; color: var(--muted-text); }
 .queue-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.queue-actions { display: flex; flex: none; gap: 8px; }
-.queue-actions > button { width: 28px; height: 28px; border-radius: 50%; color: var(--muted-text); }
-.queue-actions > button:hover:not(:disabled) { background: var(--interaction); color: var(--foreground); }
+.queue-actions { display: flex; flex: none; gap: 8px; color: var(--muted-text); }
+.queue-actions > button { width: 28px; height: 28px; border-radius: 50%; }
 .queue-actions svg { width: 14px; height: 14px; }
 @media (pointer: coarse) {
   .queue-actions { gap: 4px; }
@@ -99,10 +98,6 @@
 .question-progress { min-width: 36px; text-align: center; font: var(--type-support); font-variant-numeric: tabular-nums; }
 .question-actions { margin-inline-start: auto; justify-content: flex-end; }
 .question-record { margin-block: 6px; }
-.question-record-trigger { border-color: transparent; box-shadow: inset 0 0 0 .5px var(--border); }
-@media (forced-colors: active) {
-  .question-record-trigger { border-color: ButtonText; }
-}
 .question-composer[data-review] .question-option:has(input:disabled) { opacity: 1; }
 .question-review-answer { margin-block: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .question-reply { margin: 0; }

@@ -662,7 +662,7 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
         <section className="plugin-group">
           <header className="plugins-header">
             <h2>{t('plugins.customMcp')}</h2>
-            <Button ref={add} size="sm" className="bg-black active:bg-black" disabled={!servers || busy}
+            <Button ref={add} size="sm" disabled={!servers || busy}
               onClick={event => openEditor(event.currentTarget)}><PlusIcon aria-hidden="true" />{t('mcp.add')}</Button>
           </header>
           {custom.length ? <ul aria-label={t('plugins.customMcp')} className="plugin-management-list">
@@ -696,7 +696,7 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
                   </DropdownMenuItem>}
                   {!server.pluginId && <>
                     <DropdownMenuItem onSelect={() => openEditor(more.current, server)}>{t('common.edit')}</DropdownMenuItem>
-                    <DropdownMenuItem className="delete-provider" onSelect={() => {
+                    <DropdownMenuItem variant="destructive" onSelect={() => {
                       setNotice(undefined)
                       setDeleteFeedback(undefined)
                       setRemoving(server)
@@ -754,8 +754,8 @@ export function PluginMcpSettings({ plugins, servers, visible, scope, installIss
           </div>}
           {(deleteFeedback?.state === 'rejected' || deleteFeedback?.state === 'still-present') && noticeText(deleteFeedback.notice)}
           <div className="provider-actions">
-            <Button variant="outline" disabled={busy} onClick={() => setRemoving(undefined)}>{t('common.cancel')}</Button>
-            <Button variant="outline" className="delete-provider" disabled={busy || deleteFeedback?.state === 'unconfirmed'}
+            <Button variant="secondary" disabled={busy} onClick={() => setRemoving(undefined)}>{t('common.cancel')}</Button>
+            <Button variant="destructive" disabled={busy || deleteFeedback?.state === 'unconfirmed'}
               onClick={() => void removeCustomServer(removing.id)}>{t(busy && !deleteFeedback ? 'common.deleting' : 'common.delete')}</Button>
           </div>
         </>}

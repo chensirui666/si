@@ -4,20 +4,19 @@ import { cn } from "@/lib/utils"
 import { Slot } from "@radix-ui/react-slot"
 
 const buttonVariants = cva(
-  "inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap transition-colors disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-[13px]/5 font-normal whitespace-nowrap transition-colors disabled:pointer-events-none aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
         default: "bg-primary text-primary-foreground hover:bg-[#333333] active:bg-primary",
         destructive:
-          "bg-destructive text-white hover:bg-destructive/90 dark:bg-destructive/60",
+          "bg-[var(--button-danger-bg)] text-destructive hover:bg-[var(--button-danger-hover)] active:bg-[var(--button-danger-active)]",
         outline:
-          "border bg-background shadow-xs hover:bg-accent active:bg-[var(--border)] hover:text-accent-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
+          "border border-transparent bg-background text-foreground shadow-[inset_0_0_0_0.5px_var(--border)] hover:bg-accent active:bg-[var(--border)] disabled:shadow-none",
         secondary:
-          "bg-secondary text-secondary-foreground hover:bg-accent active:bg-[var(--border)]",
+          "bg-accent text-foreground hover:bg-[var(--button-secondary-hover)] active:bg-[var(--border)]",
         ghost:
-          "hover:bg-accent active:bg-[var(--border)] hover:text-accent-foreground dark:hover:bg-accent/50",
-        link: "text-primary underline-offset-4 hover:underline",
+          "hover:bg-accent active:bg-[var(--border)] disabled:opacity-50",
       },
       size: {
         default: "h-9 px-4 py-2 has-[>svg]:px-3",
@@ -30,6 +29,12 @@ const buttonVariants = cva(
         "icon-lg": "size-10",
       },
     },
+    compoundVariants: [
+      {
+        variant: ["default", "destructive", "outline", "secondary"],
+        class: "disabled:border-transparent disabled:bg-secondary disabled:text-[var(--muted-text)]",
+      },
+    ],
     defaultVariants: {
       variant: "default",
       size: "default",

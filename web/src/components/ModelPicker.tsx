@@ -65,7 +65,7 @@ export function ModelPicker({ discovery, selection, model, disabled, placeholder
         const reasoningEffort = model.reasoningEfforts?.find(level => level === value)
         if (selection && reasoningEffort) onSelect({ ...selection, reasoningEffort })
       }}>
-      <SelectTrigger aria-label={t('model.effort')} className="composer-model"><SelectValue /></SelectTrigger>
+      <SelectTrigger variant="ghost" aria-label={t('model.effort')} className="composer-model"><SelectValue /></SelectTrigger>
       <SelectContent align="end">{model.reasoningEfforts.map(effort =>
         <SelectItem key={effort} value={effort}>{effortLabel(t, effort)}</SelectItem>)}</SelectContent>
     </Select>}

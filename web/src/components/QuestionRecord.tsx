@@ -8,7 +8,7 @@ export function QuestionRecord({ batch, onOpen }: { batch: UserQuestionBatch; on
   const { t } = useTranslation()
   const label = t('question.count', { count: batch.questions.length, lng: 'en' })
   return <div className="question-record" data-question-batch={batch.id} data-tool-call-id={batch.toolCallId}>
-    <Button variant="outline" size="sm" type="button" className="question-record-trigger"
+    <Button variant="secondary" size="sm" type="button"
       aria-label={`${label} · ${t(questionStatusKey(batch))}`} disabled={!onOpen} onClick={onOpen}>
       <span lang="en">{label}</span>
     </Button>

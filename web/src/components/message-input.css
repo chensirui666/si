@@ -65,16 +65,13 @@
 
 .message-input :is(.composer-add-trigger, .composer-permission, .composer-model) {
   height: 32px;
-  border: 0;
   border-radius: 8px;
-  color: var(--secondary-text);
-  font: var(--type-control);
 }
 .message-input .composer-add-trigger {
   width: 32px;
   padding: 0;
-  border: 1px solid var(--border);
   border-radius: 50%;
+  color: var(--secondary-text);
 }
 .message-input .composer-add-trigger svg { width: 18px; height: 18px; }
 .message-input .composer-model { padding-inline: 8px; }
@@ -84,17 +81,9 @@
   width: 36px;
   height: 36px;
   padding: 0;
-  border: 0;
   border-radius: 8px;
-  background: var(--primary);
-  color: var(--primary-foreground);
-  opacity: 1;
-  box-shadow: none;
   transition: none;
 }
-.send-button:not(:disabled):hover { background: #333333; }
-.send-button:not(:disabled):active { background: var(--primary); }
-.send-button:disabled { background: var(--surface); color: var(--muted-text); opacity: 1; }
 .send-button svg { width: 16px; height: 16px; }
 .send-button svg.lucide-square { width: 10px; height: 10px; }
 

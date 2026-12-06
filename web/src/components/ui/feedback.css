@@ -14,7 +14,6 @@
 .feedback-text { min-width: 0; overflow-wrap: anywhere; }
 .feedback-with-action { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .feedback-with-action > .inline-feedback { flex: 1 1 160px; }
-.feedback-with-action > [data-variant="outline"] { border-color: var(--border); box-shadow: none; }
 
 .region-feedback {
   display: grid;
@@ -48,14 +47,10 @@
   height: auto;
   min-height: 32px;
   padding: 4px 9px;
-  border-color: var(--border);
   border-radius: 7px;
-  color: var(--secondary-text);
   font: var(--type-detail);
-  box-shadow: none;
   white-space: normal;
 }
-.region-feedback .region-feedback-action:hover { color: var(--foreground); }
 .region-feedback .region-feedback-action > svg { width: 13px; height: 13px; stroke-width: 1.7; }
 .region-feedback[data-populated="true"] {
   display: flex;
