@@ -21,13 +21,13 @@ The chart uses the 49 tasks common to the SI evaluation and Harness Leaderboard 
 
 ## Workflow evaluations · 工作流评测
 
-Eight scenarios were run with real DeepSeek Flash calls across several SI revisions. Some scenarios use fixtures or simulated services. Six passed on the first run, the attachment reconciliation case passed on rerun after an initial blocker, and the release notes case failed because its final draft contradicted the API definition. In the published search regression case, independent verification passed six automated tests and six Chromium scenarios using a synthetic search service. [Case 03 report](case-03/report.md)
+The first eight scenarios were run with real DeepSeek Flash calls across several SI revisions. Some scenarios use fixtures or simulated services. Six passed on the first run, the attachment reconciliation case passed on rerun after an initial blocker, and the release notes case failed because its final draft contradicted the API definition. In the published search regression case, independent verification passed six automated tests and six Chromium scenarios using a synthetic search service. [Case 03 report](case-03/report.md)
 
-8 个案例在不同 SI 版本上调用真实 DeepSeek Flash，部分案例使用测试数据或模拟服务。6 个首次通过，附件对账案例首跑受阻后复跑通过，发布说明案例因最终草稿与接口定义冲突而未通过。已公开的搜索缺陷案例使用合成搜索服务，独立复验的 6 项自动测试和 6 个 Chromium 场景均通过。[Case 03 验收报告](case-03/report.md)
+前 8 个案例在不同 SI 版本上调用真实 DeepSeek Flash，部分案例使用测试数据或模拟服务。6 个首次通过，附件对账案例首跑受阻后复跑通过，发布说明案例因最终草稿与接口定义冲突而未通过。已公开的搜索缺陷案例使用合成搜索服务，独立复验的 6 项自动测试和 6 个 Chromium 场景均通过。[Case 03 验收报告](case-03/report.md)
 
-Difficulty was set before each run on a 1–10 scale. Elapsed times are approximate and cover the recorded case runs. Case 08 shows the rerun after the initial blocker.
+Difficulty was set before each run on a 1–10 scale. Elapsed times are approximate and cover the recorded case runs. Cases 08 and 12 show their completed reruns.
 
-难度在实跑前按 1–10 分设定。耗时为报告记录的整次会话用时，取约数。Case 08 使用首跑受阻后的复跑数据。
+难度在实跑前按 1–10 分设定。耗时为报告记录的整次会话用时，取约数。Case 08 和 Case 12 使用完整复跑的耗时。
 
 | Case / 案例 | Difficulty / 难度 | Elapsed / 耗时 | Result / 结果 |
 | --- | ---: | ---: | --- |
@@ -39,3 +39,4 @@ Difficulty was set before each run on a 1–10 scale. Elapsed times are approxim
 | 06 · MCP conflict / 工单版本冲突 | 7/10 | 21 s | First-run pass / 首跑通过 |
 | 07 · Check-in list / 压缩后生成签到名单 | 7/10 | 19 s | First-run pass / 首跑通过 |
 | 08 · Attachment reconciliation / 附件与台账对账 | 7/10 | 120 s | Rerun pass / 复跑通过 |
+| [12 · Rescheduled podcast release check / 播客上线巡检改期](case-12/README.md) | 7/10 | 613 s | [Rerun pass / 复跑通过](case-12/report.md) |
