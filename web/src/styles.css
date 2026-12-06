@@ -257,6 +257,7 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .workspace-conversation-alarm { margin-inline-start: auto; color: var(--secondary-text); }
 .settings-trigger { margin-top: auto; }
 .chat-workspace { flex: 1; min-width: 0; }
+.chat-restore { flex: 1; min-width: 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; color: var(--secondary-text); }
 .scheduled-tasks { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; overflow-y: auto; padding: 36px clamp(20px, 4vw, 56px); }
 .chat-layout[data-sidebar-expanded="false"] > .scheduled-tasks { padding-top: 64px; }
 .scheduled-tasks h2 { margin: 0; font: var(--type-section-title); }

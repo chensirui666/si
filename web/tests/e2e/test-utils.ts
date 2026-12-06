@@ -186,12 +186,23 @@ export async function expectBrowserStorage(page: Page, recent: string, workspace
   const expected = Object.fromEntries(Object.entries(drafts).map(([id, text]) => [`agent-learning:draft:${id}`, text]))
   expected['agent-learning:recent-session'] = recent
   expected['agent-learning:recent-workspace'] = workspaceId
-  await expect.poll(() => page.evaluate(expected => {
+  expected['agent-learning:session-results-initialized'] = '1'
+  await expect.poll(() => page.evaluate(({ expected, recent }) => {
     const keys = Object.keys(localStorage)
     const tabKeys = Object.keys(sessionStorage)
-    return keys.length === Object.keys(expected).length
-      && keys.every(key => localStorage.getItem(key) === expected[key])
-      && tabKeys.every(key => key === 'agent-learning:draft-permission'
+    const pageLocationKey = 'agent-learning:page-location'
+    const position = JSON.parse(sessionStorage.getItem(pageLocationKey) ?? 'null')
+    return Object.entries(expected).every(([key, value]) => localStorage.getItem(key) === value)
+      && keys.every(key => {
+        if (Object.hasOwn(expected, key)) return true
+        if (!key.startsWith('agent-learning:session-result-read:')) return false
+        const mark = JSON.parse(localStorage.getItem(key) ?? 'null')
+        return mark && typeof mark.runId === 'string' && Number.isFinite(mark.finishedAt)
+          && (mark.goalChecked === undefined || mark.goalChecked === true)
+          && Object.keys(mark).every(field => ['runId', 'finishedAt', 'goalChecked'].includes(field))
+      })
+      && position?.section === 'home' && position.homeSessionId === recent && position.scheduleId === undefined
+      && tabKeys.every(key => key === pageLocationKey || key === 'agent-learning:draft-permission'
         && ['normal', 'read-only'].includes(sessionStorage.getItem(key) ?? ''))
-  }, expected), { message: '浏览器仅保存会话选择和草稿' }).toBe(true)
+  }, { expected, recent }), { message: '浏览器仅保存页面位置、会话选择、草稿和结果已读记录' }).toBe(true)
 }

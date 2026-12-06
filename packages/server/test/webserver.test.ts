@@ -1526,6 +1526,74 @@ async function serverSnapshot(url: string, auth: string, sessionId: string, subs
   return snapshot
 }
 
+it('公开会话列表在浏览另一会话时跟踪待回答、已完成与中止，并在重启后保留结果', async () => {
+  const turns: ReadableStreamDefaultController<Uint8Array>[] = []
+  const app = await setup({ modelOptions: { fetch: async (_url, init) => new Response(new ReadableStream({
+    start(controller) {
+      turns.push(controller)
+      init?.signal?.addEventListener('abort', () => controller.error(new DOMException('cancelled', 'AbortError')), { once: true })
+    },
+  }), { headers: { 'Content-Type': 'text/event-stream' } }) } })
+  const finish = (turn: number, delta: object, reason = 'stop') => {
+    turns[turn]!.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ id: 'sidebar-result', choices: [{ index: 0, delta, finish_reason: reason }] })}\n\ndata: [DONE]\n\n`))
+    turns[turn]!.close()
+  }
+  const auth = await cookie(app.authUrl)
+  const headers = { Cookie: auth, 'Content-Type': 'application/json' }
+  const post = (path: string, data: object) => http(app.url + path, headers, 'POST', JSON.stringify(data))
+  expect((await http(app.url + '/api/providers/deepseek', headers, 'PUT', JSON.stringify({ apiKey: 'controlled-sidebar-key' }))).status).toBe(200)
+  const workspaceId = await pickWorkspace(app.url, auth)
+  const session = await createSession(app.url, auth, workspaceId)
+  const other = await createSession(app.url, auth, workspaceId)
+  const readRow = async (url = app.url, browserCookie = auth) => {
+    const response = await http(url + '/api/sessions', { Cookie: browserCookie })
+    expect(response.status).toBe(200)
+    return (JSON.parse(response.text).sessions as SessionSummary[]).find(row => row.id === session.id)!
+  }
+  const socket = await connect(app.url, auth)
+  const frames: string[] = []
+  socket.on('message', data => frames.push(JSON.parse(String(data)).type))
+  socket.send(JSON.stringify({ type: 'subscribe', sessionId: other.id, subscriptionId: 'other-chat' }))
+  await vi.waitFor(() => expect(frames).toContain('snapshot'))
+  const first = await post('/api/messages', { sessionId: session.id, modelId: 'deepseek-flash', clientMessageId: randomUUID(), text: '请选一个' })
+  expect(first.status).toBe(202)
+  const runId = JSON.parse(first.text).userMessageId
+  await vi.waitFor(() => expect(turns).toHaveLength(1))
+  const running = await readRow()
+  expect(running).toMatchObject({ activity: 'running', lastUserMessageAt: expect.any(Number) })
+  expect(running.lastResult).toBeUndefined()
+  await vi.waitFor(() => expect(frames).toContain('session_activity_changed'))
+
+  finish(0, { tool_calls: [{ index: 0, id: 'sidebar-question', type: 'function', function: {
+    name: 'ask_user_question', arguments: JSON.stringify({ timeout: -1, questions: [{ id: 'answer', question: '选 A 吗？' }] }),
+  } }] }, 'tool_calls')
+  await vi.waitFor(async () => expect((await readRow()).activity).toBe('waiting'))
+  const gate = (await serverSnapshot(app.url, auth, session.id)).interaction!.questions[0]!
+  expect((await post(`/api/sessions/${session.id}/questions/${gate.id}/reply`, { replyId: 'sidebar-answer', answers: [{ id: 'answer', selected: [], custom: 'A' }] })).status).toBe(200)
+  await vi.waitFor(() => expect(turns).toHaveLength(2))
+  expect((await readRow()).activity).toBe('running')
+  finish(1, { content: '已选择 A。' })
+  await vi.waitFor(async () => expect((await readRow()).lastResult).toMatchObject({ runId, status: 'completed', finishedAt: expect.any(Number) }))
+  const completed = await readRow()
+  expect(completed.activity).toBeUndefined()
+  expect(completed.lastUserMessageAt).toBe(running.lastUserMessageAt)
+
+  const next = await post('/api/messages', { sessionId: session.id, modelId: 'deepseek-flash', clientMessageId: randomUUID(), text: '中止此轮' })
+  expect(next.status).toBe(202)
+  await vi.waitFor(() => expect(turns).toHaveLength(3))
+  expect((await post('/api/abort', { sessionId: session.id, runId: JSON.parse(next.text).userMessageId })).status).toBe(200)
+  const stopped = await readRow()
+  expect(stopped.activity).toBeUndefined()
+  expect(stopped.lastResult).toEqual(completed.lastResult)
+  expect(stopped.lastUserMessageAt).toBeGreaterThan(running.lastUserMessageAt!)
+
+  await app.server.close()
+  const restarted = new WebServer(app.config)
+  cleanups.push(() => restarted.close())
+  const { url, authUrl } = await restarted.start()
+  expect(await readRow(url, await cookie(authUrl))).toEqual(stopped)
+}, 15000)
+
 function summaryProvider() {
   let calls = 0, summaryCalls = 0, aborted = false
   let summary: ReadableStreamDefaultController<Uint8Array> | undefined
@@ -2525,7 +2593,10 @@ describe('Feature 10 会话库', () => {
     const restarted = new WebServer(app.config)
     cleanups.push(() => restarted.close())
     const reopened = await client(await restarted.start())
-    expect(await reopened.list()).toEqual([session, emptySession])
+    expect(await reopened.list()).toEqual([{
+      ...session, lastUserMessageAt: settled.messages[0]!.message.timestamp,
+      lastResult: { runId: accepted.userMessageId, status: 'completed', finishedAt: settled.runs?.[0]?.finishedAt },
+    }, emptySession])
     expect(await reopened.snapshot(emptySession.id)).toMatchObject({ messages: [], running: null })
     const replayed = await reopened.first(workspaceId, '记住代号青禾', clientId)
     expect(replayed.status).toBe(202)
@@ -2650,6 +2721,9 @@ describe('Feature 10 会话库', () => {
     const { session } = JSON.parse((await ui.first(workspaceId, '核对启动命令')).text)
     const snapshot = await ui.idle(session.id)
     expect(snapshot.messages.at(-1)?.message.content).toEqual(answer)
+    expect((await ui.list()).find(row => row.id === session.id)).toMatchObject({
+      lastResult: { runId: snapshot.runs?.[0]?.id, status: failureCount === 1 ? 'completed' : 'failed', finishedAt: expect.any(Number) },
+    })
     expect(attempts).toBe(2)
     expect(provider.calls).toHaveLength(1)
     const history = storage.load(session.id)

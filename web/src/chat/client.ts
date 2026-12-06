@@ -11,7 +11,7 @@ import { applyFrame, goalView, messageAttachment, extensionNotice, initialState,
 
 const connectionTimeoutMs = 15_000
 
-export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChanged, onWebSettingsChanged, onSessionsChanged, onPermissionSettingsChanged, onExtensionNotice, onMcpSettingsChanged) => {
+export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChanged, onWebSettingsChanged, onSessionsChanged, onPermissionSettingsChanged, onExtensionNotice, onMcpSettingsChanged, onSessionActivityChanged) => {
   let state: ChatState = initialState
   let stopped = false
   let socket: WebSocket | null = null
@@ -108,6 +108,7 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
         if (frame.type === 'models_changed') { onModelsChanged?.(); return }
         if (frame.type === 'workspaces_changed') { onWorkspacesChanged?.(); return }
         if (frame.type === 'sessions_changed') { onSessionsChanged?.(); return }
+        if (frame.type === 'session_activity_changed') { onSessionActivityChanged?.(); return }
         if (frame.type === 'permission_settings_changed') { onPermissionSettingsChanged?.(); return }
         if (frame.type === 'mcp_settings_changed') { onMcpSettingsChanged?.(); return }
         if (frame.type === 'web_settings_changed') { onWebSettingsChanged?.(); return }
@@ -240,6 +241,12 @@ function sessionSummary(value: unknown): value is SessionSummary {
     && typeof value.name === 'string' && !!value.name.trim()
     && typeof value.createdAt === 'string' && Number.isFinite(Date.parse(value.createdAt))
     && (value.hasScheduledTask === undefined || typeof value.hasScheduledTask === 'boolean')
+    && (value.lastUserMessageAt === undefined || typeof value.lastUserMessageAt === 'number' && Number.isFinite(value.lastUserMessageAt))
+    && (value.activity === undefined || value.activity === 'running' || value.activity === 'waiting')
+    && (value.lastResult === undefined || (record(value.lastResult) && typeof value.lastResult.runId === 'string' && !!value.lastResult.runId.trim()
+      && typeof value.lastResult.finishedAt === 'number' && Number.isFinite(value.lastResult.finishedAt)
+      && (value.lastResult.goalChecked === undefined || value.lastResult.goalChecked === true)
+      && (value.lastResult.status === 'completed' || value.lastResult.status === 'failed')))
 }
 
 function sessionList(value: unknown): value is SessionList {

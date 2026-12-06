@@ -939,6 +939,7 @@ test('侧栏不横滚，收起后保留草稿和容量，展开后可以继续�
 })
 
 test('新会话居中，键盘打开草稿，工作区入口共用一份草稿且首次发送才出现历史', async ({ mount, page }) => {
+  const original = `  保留原文\n${'说明首条消息的背景。\n'.repeat(40)}第二行  `
   let view = { workspaces: [] as typeof workspace[] }
   const otherWorkspace = { ...workspace, id: 'workspace-2', path: '/tmp/白榆', name: '白榆' }
   const sessions: typeof sessionA[] = []
@@ -967,7 +968,7 @@ test('新会话居中，键盘打开草稿，工作区入口共用一份草稿�
       accepted: { kind: 'message', sessionId: session.id, clientMessageId: input.clientMessageId, userMessageId: 'first-user', acceptedSeq: 1 },
     } })
   })
-  await mount(<ChatPageHarness modelConfigured useWorkspaceApi />)
+  await mount(<ChatPageHarness messages={[original]} modelConfigured useWorkspaceApi />)
   const heading = page.getByRole('heading', { name: '今天想做什么？', exact: true })
   const workspaceSelect = page.getByRole('combobox', { name: '工作区', exact: true })
   const editor = page.getByRole('textbox', { name: '消息', exact: true })
@@ -1016,7 +1017,6 @@ test('新会话居中，键盘打开草稿，工作区入口共用一份草稿�
   expect(modelBox.x + modelBox.width).toBeLessThan(sendBox.x)
   expect(modelBox.y + modelBox.height / 2).toBeCloseTo(sendBox.y + sendBox.height / 2, 0)
 
-  const original = '  保留原文\n第二行  '
   await editor.fill(original)
   await expect(send).toBeDisabled()
   const chooseWorkspace = async (name: string) => {
@@ -1066,6 +1066,9 @@ test('新会话居中，键盘打开草稿，工作区入口共用一份草稿�
     } }))
   }, starts[0])
   await expect(page.getByRole('region', { name: '消息列表' }).locator('.message-text')).toHaveText(original)
+  const scroll = page.locator('.chat-main')
+  expect(await scroll.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(100)
+  await expect.poll(() => scroll.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
 
   await newSession.press('Enter')
   await expect(workspaceSelect).toHaveText(otherWorkspace.name)

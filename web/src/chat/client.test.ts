@@ -416,6 +416,18 @@ describe('model configuration client', () => {
     ws.frame({ type: 'models_changed' })
     expect(changed).toHaveBeenCalledTimes(1)
   })
+
+  it('后台会话活动只刷新会话列表，无需订阅该会话', () => {
+    const sessionsChanged = vi.fn()
+    const activityChanged = vi.fn()
+    stop = subscribe(state => states.push(state), undefined, undefined, undefined, sessionsChanged,
+      undefined, undefined, undefined, activityChanged)
+    socket().open()
+    socket().frame({ type: 'session_activity_changed' })
+    expect(activityChanged).toHaveBeenCalledTimes(1)
+    expect(sessionsChanged).not.toHaveBeenCalled()
+    expect(current().sessionId).toBeNull()
+  })
 })
 
 

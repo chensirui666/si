@@ -52,12 +52,7 @@ for (const mode of ['node', 'vite'] as const) test(`${mode} 后台任务卡片�
     }
     const a = await start('A', [natural, manual])
     const b = await start('B', [other])
-    const switchTo = async (sessionId: string) => {
-      const { sessions } = await (await page.request.get(new URL('/api/sessions', page.url()).href)).json()
-      const index = sessions.findIndex((session: { id: string }) => session.id === sessionId)
-      expect(index).toBeGreaterThanOrEqual(0)
-      await page.locator('.workspace-conversation').nth(index).click()
-    }
+    const switchTo = (sessionId: string) => page.locator(`.workspace-conversation[data-session-id="${sessionId}"]`).click()
     const jobsPath = (id: string) => '/api/sessions/' + id + '/jobs'
     let holdA = false
     let requested = 0

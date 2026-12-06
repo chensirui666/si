@@ -118,8 +118,11 @@ test('设置弹窗约束键盘焦点，Escape 关闭后返回入口并清空 Key
   await expect(key).toHaveValue('')
   expect(await page.evaluate(() => Object.fromEntries(Object.entries(localStorage)))).toEqual({
     [recentSessionKey]: 'session-a', [draftKey('session-a')]: '设置期间保留的草稿',
+    'agent-learning:session-results-initialized': '1',
   })
-  expect(await page.evaluate(() => sessionStorage.length)).toBe(0)
+  expect(await page.evaluate(() => Object.fromEntries(Object.entries(sessionStorage)))).toEqual({
+    'agent-learning:page-location': JSON.stringify({ section: 'home', homeSessionId: 'session-a' }),
+  })
 })
 
 test('网页工具分别选择能力服务商，保存共用 Key 后再编辑没有旧 Key', async ({ mount, page }) => {
@@ -195,8 +198,12 @@ test('网页工具分别选择能力服务商，保存共用 Key 后再编辑没
   await expect(edit).toBeFocused()
   await expect(search).toHaveText('测试搜索')
   await expect(fetch).toHaveText('Tavily')
-  expect(await page.evaluate(() => Object.fromEntries(Object.entries(localStorage)))).toEqual({ [recentSessionKey]: 'session-a' })
-  expect(await page.evaluate(() => sessionStorage.length)).toBe(0)
+  expect(await page.evaluate(() => Object.fromEntries(Object.entries(localStorage)))).toEqual({
+    [recentSessionKey]: 'session-a', 'agent-learning:session-results-initialized': '1',
+  })
+  expect(await page.evaluate(() => Object.fromEntries(Object.entries(sessionStorage)))).toEqual({
+    'agent-learning:page-location': JSON.stringify({ section: 'home', homeSessionId: 'session-a' }),
+  })
 })
 
 test('切换英文后，已有错误摘要更新并保留诊断原文', async ({ mount, page }) => {

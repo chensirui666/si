@@ -211,9 +211,10 @@ export function ScheduleCatalogReadFeedback({ error, retry, populated = true }: 
   return <RegionFeedback notice={error} populated={populated} onRetry={retry} retryLabel={t('schedule.retry')} />
 }
 
-export function ScheduledTasks({ catalog, createDisabled, resumeCreation, onCreate, onOpenCreatedSession }: CreateAction & {
+export function ScheduledTasks({ catalog, createDisabled, resumeCreation, onCreate, onOpenCreatedSession, restoringSelection }: CreateAction & {
   catalog: ReturnType<typeof useScheduleCatalog>
   onOpenCreatedSession?: () => void
+  restoringSelection: boolean
 }) {
   const { t } = useTranslation()
   const { open } = useSidebar()
@@ -222,9 +223,9 @@ export function ScheduledTasks({ catalog, createDisabled, resumeCreation, onCrea
   return <main className="scheduled-tasks" aria-labelledby="scheduled-tasks-heading">
     <h1 className="sr-only" id="scheduled-tasks-heading">{t('schedule.title')}</h1>
     {errorHere && <ScheduleCatalogReadFeedback error={errorHere} retry={retry} populated={!!schedules?.length} />}
-    {schedules === undefined && !error && <p role="status">{t('schedule.loading')}</p>}
+    {(restoringSelection || schedules === undefined) && !error && <p role="status">{t('schedule.loading')}</p>}
     {onOpenCreatedSession && <ScheduleCreationFeedback onOpen={onOpenCreatedSession} />}
-    {(!errorHere || !!schedules?.length) && <div className="schedule-welcome">
+    {!restoringSelection && (!errorHere || !!schedules?.length) && <div className="schedule-welcome">
       <span className="schedule-welcome-icon"><CalendarClockIcon aria-hidden="true" /></span>
       <h2>{t('schedule.welcome')}</h2>
       <p>{t('schedule.empty')}</p>

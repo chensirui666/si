@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { errorNotice, NoticeText, noticeSummary, RequestError, writeOutcomeUncertain, type Notice } from '../i18n/messages'
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
-import { AlarmClockIcon, CalendarClockIcon, ChevronDownIcon, FolderOpenIcon, FolderPlusIcon, HouseIcon, PlugIcon, PlusIcon, XIcon } from 'lucide-react'
+import { CalendarClockIcon, ChevronDownIcon, FolderOpenIcon, FolderPlusIcon, HouseIcon, PlugIcon, PlusIcon, XIcon } from 'lucide-react'
 import type { ModelDiscovery, ModelSelection } from '@agent-learning/model'
 import type { AbortRequest, AbortResult, ConversationSnapshot, ExtensionNotice, PermissionMode, PluginView, ScheduleView, SessionSummary, StartSessionResult, StartSessionRequest, SubmitMessageResult, SubmitMessageRequest, WorkspaceView } from '@agent-learning/server/protocol'
 import { SettingsButton, SettingsDialog } from '../components/SettingsDialog'
@@ -11,6 +11,7 @@ import { DraftAttachments } from '../components/MessageAttachments'
 import { PlanReview } from '../components/PlanReview'
 import { GoalBar } from '../components/GoalBar'
 import { PluginsPage, PluginsSidebar, type PluginSelection } from './PluginsPage'
+import { readPageLocation, writePageLocation, type MainSection, type PageLocation } from './page-location'
 import { useAttachmentDrafts } from '../chat/attachment-drafts'
 import { PermissionPicker } from '../components/PermissionPicker'
 import { ModelPicker } from '../components/ModelPicker'
@@ -24,6 +25,7 @@ import { SessionExport } from '../components/SessionExport'
 import { NewChatParticles } from '../components/NewChatParticles'
 import { ScheduleActionDialog, ScheduleCatalogReadFeedback, ScheduleCreateDialog, ScheduleCreationFeedback, ScheduledTasks, ScheduledTaskSidebar, useScheduleCatalog, type ScheduleDialogRequest } from '../components/ScheduledTasks'
 import { ScheduleRunRecords } from '../components/ScheduleRunRecords'
+import { WorkspaceSessionList } from '../components/WorkspaceSessionList'
 import { getModels as queryModels, getWorkspaces as queryWorkspaces, pickWorkspace as chooseWorkspace, getSessions as querySessions, startSession as postFirstMessage, saveModelSelection, getDefaultPermission as queryDefaultPermission, saveDefaultPermission, saveSessionPermission, getWebSettings, getMcpServers, getPlugins, abortMessage as postAbort, submitMessage as postMessage, subscribe as subscribeToChat, createSession, stopSession, type StopSessionResult } from '../chat/client'
 import { Button } from '../components/ui/button'
 import { InlineFeedback, RegionFeedback, ToastProvider, useToast } from '../components/ui/feedback'
@@ -31,6 +33,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Sidebar, SidebarDismiss, SidebarProvider, SidebarTrigger, useSidebar } from '../components/ui/sidebar'
 import { initialState, mergeSubmissions, settleSubmission, type Subscribe, type Subscription } from '../chat/state'
 import { useChatScroll } from '../chat/scroll'
+import { useSessionResultReads } from '../chat/session-result-reads'
 import { ConnectionFeedback, useConnectionRecovery } from '../components/ConnectionFeedback'
 import type { LocalSubmission } from '../types'
 import { newSessionDraft, readDraftPermission, readExtensionDraft, writeExtensionDraft, writeDraftPermission, readFirstSend, recentSessionKey, recentWorkspaceKey, useDrafts, writeFirstSend, readPlanDraft, writePlanDraft, readPendingSends, writePendingSends, readSaveNotices, writeSaveNotices, type ScheduleCreationDraft, type StoredPendingSend } from '../chat/drafts'
@@ -57,8 +60,6 @@ type PendingSend = SentDraft & StoredPendingSend & { pending: boolean; clearedRe
 type StopState = { pending: true } | { pending: false; result: StopSessionResult } | { pending: false; error: Notice }
 
 type AbortState = { runId: string; status: 'pending' | 'unconfirmed'; error?: Notice }
-
-type MainSection = 'home' | 'scheduled' | 'plugins'
 
 function retryRejectionLeavesOutcomeUnknown(error: { status?: number; code?: string } | null | undefined) {
   return error?.status === 401 || error?.status === 403 || error?.code === 'busy'
@@ -93,7 +94,7 @@ function SectionPicker({ section, onChange }: { section: MainSection; onChange(n
   </Select>
 }
 
-function useServerView<T>(load: () => Promise<T>, failure: Notice['key']) {
+function useServerView<T>(load: () => Promise<T>, failure: Notice['key'], onLoaded?: () => void) {
   const [view, setView] = useState<T | null>(null)
   const [error, setError] = useState<Notice | null>(null)
   const version = useRef(0)
@@ -107,14 +108,17 @@ function useServerView<T>(load: () => Promise<T>, failure: Notice['key']) {
     const request = ++version.current
     try {
       const value = await load()
-      if (request === version.current) apply(value)
+      if (request === version.current) {
+        apply(value)
+        onLoaded?.()
+      }
       else if (requireCurrent) return
       return value
     } catch (error) {
       if (request !== version.current) return
       setError(errorNotice(failure, error))
     }
-  }, [apply, failure, load])
+  }, [apply, failure, load, onLoaded])
   return { view, error, apply, refresh, invalidate, setView }
 }
 
@@ -125,18 +129,22 @@ export function ChatPage(props: Props) {
 function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = queryDefaultPermission, getModels = queryModels, getWorkspaces = queryWorkspaces, getSessions = querySessions, startSession = postFirstMessage, pickWorkspace: pickDirectory = chooseWorkspace, submitMessage = postMessage, abortMessage = postAbort }: Props) {
   const { t, i18n } = useTranslation()
   const showToast = useToast()
-  const { open: sidebarOpen } = useSidebar()
+  const { mobile: mobileSidebar, open: sidebarOpen } = useSidebar()
   const [state, setState] = useState(initialState)
   const [retainedSnapshot, setRetainedSnapshot] = useState<ConversationSnapshot | null>(null)
   const { recovery, trackConnection } = useConnectionRecovery()
-  const [section, setSection] = useState<MainSection>('home')
-  const activeSection = useRef<MainSection>('home')
+  const [location, setLocation] = useState(readPageLocation)
+  const currentLocation = useRef(location)
+  const { section, scheduleId } = location
+  const updateLocation = useCallback((next: PageLocation) => {
+    currentLocation.current = next
+    setLocation(next)
+    writePageLocation(next)
+  }, [])
   const [pluginSelection, setPluginSelection] = useState<PluginSelection>({ kind: 'catalog' })
-  const homeSessionId = useRef<string | null>(null)
   const [scheduleRevision, setScheduleRevision] = useState(0)
   const scheduleCatalog = useScheduleCatalog(scheduleRevision, section === 'scheduled')
-  const [selectedScheduleId, setSelectedScheduleId] = useState<string>()
-  const selectedSchedule = scheduleCatalog.view?.find(schedule => schedule.id === selectedScheduleId)
+  const selectedSchedule = scheduleCatalog.view?.find(schedule => schedule.id === scheduleId)
   const [scheduleDialog, setScheduleDialog] = useState<ScheduleDialogRequest>()
   const [scheduleRun, setScheduleRun] = useState<{ schedule: ScheduleView; navigation: number; onStarted: () => void }>()
   const [scheduleRunError, setScheduleRunError] = useState<{ scheduleId: string; notice: Notice }>()
@@ -144,6 +152,9 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
   const [scheduleCreatedSession, setScheduleCreatedSession] = useState<string>()
   const scheduleCreateFocus = useRef<HTMLButtonElement>(null)
   const { sessionId } = state
+  const restoringHome = section === 'home' && location.homeSessionId !== sessionId
+  const showingScheduledChat = section === 'scheduled' && selectedSchedule?.sessionId === sessionId
+  const restoringScheduled = scheduleId !== undefined && (!scheduleCatalog.view || selectedSchedule !== undefined)
   const displaySnapshot = state.snapshot ?? retainedSnapshot
   const { scrollRef, showToBottom, updatePosition, scrollToBottom, followFirstSend } = useChatScroll(sessionId, displaySnapshot !== null)
   const stateRef = useRef(state)
@@ -184,9 +195,12 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
   }, [invalidatePluginCatalog, setPlugins])
   const refreshPlugins = useCallback(() => {
     void refreshMcpServers()
-    if (activeSection.current === 'plugins') void refreshPluginCatalog()
+    if (currentLocation.current.section === 'plugins') void refreshPluginCatalog()
   }, [refreshMcpServers, refreshPluginCatalog])
-  const { view: sessions, error: listError, refresh: refreshSessions, invalidate: invalidateSessions, setView: setSessions } = useServerView(getSessions, 'chat.sessionListReadFailed')
+  const [sessionDirectoryLoaded, setSessionDirectoryLoaded] = useState(false)
+  const markSessionDirectoryLoaded = useCallback(() => setSessionDirectoryLoaded(true), [])
+  const { view: sessions, error: listError, refresh: refreshSessions, invalidate: invalidateSessions, setView: setSessions } =
+    useServerView(getSessions, 'chat.sessionListReadFailed', markSessionDirectoryLoaded)
   const refreshSessionDirectory = useCallback(() => {
     void refreshSessions()
     setScheduleRevision(value => value + 1)
@@ -205,7 +219,6 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
   const [defaultPermissionBusy, setDefaultPermissionBusy] = useState(false)
   const [defaultPermissionError, setDefaultPermissionError] = useState<{ notice: Notice; unconfirmed?: { mode: PermissionMode; failure: Notice } }>()
   const selected = useRef<string | null>(null)
-  const initialized = useRef(false)
   const navigation = useRef(0)
   const opening = useRef(false)
   const [sessionError, setSessionError] = useState<Notice | null>(null)
@@ -272,10 +285,15 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
   const quote = typeof pendingQuote === 'string' ? pendingQuote : undefined
   const { draft, currentText, storageUnavailable, load: loadDraft, save: saveDraft, restore: restoreDraft, read: readStorage, write: writeStorage, revision: draftRevision, clearSent: clearSentDraft, isStored: isDraftStored } = useDrafts()
   const session = sessions?.find(item => item.id === sessionId)
+  const showingConversation = (section === 'home' && !restoringHome || showingScheduledChat)
+    && !settingsOpen && !scheduleDialog && !scheduleCreateOpen && !(mobileSidebar && sidebarOpen)
+  const isSessionResultUnread = useSessionResultReads(sessionDirectoryLoaded ? sessions : null, showingConversation ? session : undefined,
+    state.connection === 'ready' ? state.snapshot : null)
   const workspace = workspaces?.workspaces.find(item => item.id === session?.workspaceId)
   const pendingInput = firstSend.current?.input
   const draftWorkspace = workspaces?.workspaces.find(item => item.id === (pendingInput?.workspaceId ?? draftWorkspaceId))
   const isNew = sessionId === null
+  const showingNewDraft = isNew && !restoringHome
   const submissions = allSubmissions.filter(item => item.sessionId === sessionId)
   const draftId = sessionId ?? newSessionDraft
   const attachments = attachmentDrafts.items(draftId)
@@ -386,17 +404,11 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
     }
   }, [sessionId, planId, state.connection, state.snapshot])
 
-  const openSession = useCallback((id: string | null, userSection?: MainSection) => {
-    initialized.current = true
-    if (userSection) {
-      navigation.current++
-      activeSection.current = userSection
-      setSection(userSection)
-    }
-    if (activeSection.current === 'home') homeSessionId.current = id
+  const selectSession = useCallback((id: string | null, userAction = false) => {
+    if (selected.current === id && !userAction) return
     setPermissionError(undefined)
     if (selected.current === id) {
-      if (id && userSection && stateRef.current.error) subscription.current?.requestSnapshot?.()
+      if (id && stateRef.current.error) subscription.current?.requestSnapshot?.()
       if (!id) setSessionError(null)
       return
     }
@@ -415,19 +427,32 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
     subscription.current?.setSession(id)
   }, [currentText, draftRevision, loadDraft])
 
+  const openSession = useCallback((id: string | null, userSection?: MainSection, scheduleId?: string) => {
+    const current = currentLocation.current
+    const section = userSection ?? current.section
+    if (userSection) navigation.current++
+    updateLocation({ ...current, section,
+      ...(section === 'home' && { homeSessionId: id }),
+      ...(scheduleId !== undefined && { scheduleId }),
+    })
+    selectSession(id, userSection !== undefined)
+  }, [selectSession, updateLocation])
+
   function openScheduledSession(schedule: ScheduleView) {
-    setSelectedScheduleId(schedule.id)
-    openSession(schedule.sessionId, 'scheduled')
+    openSession(schedule.sessionId, 'scheduled', schedule.id)
   }
 
   function switchSection(next: MainSection) {
-    if (next === activeSection.current) return
-    if (next === 'home') openSession(homeSessionId.current, 'home')
-    else if (next === 'scheduled') openSession(selectedSchedule?.sessionId ?? null, 'scheduled')
-    else openSession(null, 'plugins')
+    const current = currentLocation.current
+    if (next === current.section) return
+    navigation.current++
+    updateLocation({ ...current, section: next })
+    if (next === 'home') selectSession(sessions ? current.homeSessionId : null, true)
+    else selectSession(next === 'scheduled' ? selectedSchedule?.sessionId ?? null : null, true)
   }
 
   useEffect(() => {
+    writePageLocation(currentLocation.current)
     setDraftWorkspaceId(readStorage(recentWorkspaceKey) ?? null)
     if (selected.current === null) loadDraft(newSessionDraft)
     const savedChat = readFirstSend()
@@ -436,17 +461,14 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
       const { source, scheduleDraft, ...input } = savedChat
       firstSend.current = { input, revision: draftRevision(newSessionDraft), sending: false }
       setFirstPhase('unconfirmed')
-      if (!savedSchedule) openSession(null)
     }
     if (savedSchedule) {
       const { source, scheduleDraft, ...input } = savedSchedule
       scheduleSend.current = { input, source, scheduleDraft, revision: draftRevision(newSessionDraft), sending: false }
       setScheduleFirstPhase('unconfirmed')
-      homeSessionId.current = savedChat ? null : readStorage(recentSessionKey) ?? null
-      openSession(null, 'scheduled')
-      setScheduleCreateOpen(true)
+      if (currentLocation.current.section === 'scheduled') setScheduleCreateOpen(true)
     }
-  }, [draftRevision, loadDraft, openSession, readStorage])
+  }, [draftRevision, loadDraft, readStorage])
 
   const saveCurrentDraft = useCallback((text: string) => {
     if (sessionId !== selected.current) return
@@ -500,6 +522,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
     const pending = source === 'schedule' ? scheduleSend.current : firstSend.current
     if (!pending || (pending.input.draftSessionId ?? pending.input.clientMessageId) !== session.id || pending.input.workspaceId !== session.workspaceId) return
     clearFirstSend(source)
+    const location = currentLocation.current
     if (source === 'schedule') {
       setScheduleCreateOpen(false)
       if (scheduleCreateOpen) openSession(session.id, 'home')
@@ -516,13 +539,13 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
     setDefaultPermissionView(null)
     void refreshPermission()
     clearSentDraft(newSessionDraft, pending.input.text, pending.revision)
-    if (homeSessionId.current === null) {
-      if (activeSection.current === 'home') {
+    if (location.homeSessionId === null) {
+      if (location.section === 'home') {
         followFirstSend(session.id)
         openSession(session.id)
-      } else homeSessionId.current = session.id
+      } else updateLocation({ ...location, homeSessionId: session.id })
     }
-  }, [clearFirstSend, clearSentDraft, consumeSources, followFirstSend, openSession, refreshPermission, scheduleCreateOpen, setDefaultPermissionView, updateSaveNotice])
+  }, [clearFirstSend, clearSentDraft, consumeSources, followFirstSend, openSession, refreshPermission, scheduleCreateOpen, setDefaultPermissionView, updateLocation, updateSaveNotice])
 
   function attemptFirstSend(pending: FirstSend) {
     if (pending.sending || stateRef.current.connection !== 'ready') return
@@ -704,7 +727,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
       updateSubmissions(submissionsRef.current)
       setState(next)
     }, refreshModels, refreshWorkspaces, refreshWebSettings, refreshSessionDirectory, refreshPermission,
-    showExtensionNotices, () => { refreshPlugins(); invalidateSkills() })
+    showExtensionNotices, () => { refreshPlugins(); invalidateSkills() }, refreshSessions)
     subscription.current = stop
     stop.setSession(selected.current)
     return () => {
@@ -725,18 +748,24 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
 
   useEffect(() => {
     if (!sessions) return
-    if (!initialized.current) {
-      initialized.current = true
-      const recent = readStorage(recentSessionKey)
-      if (!recent) return
-      if (sessions.some(item => item.id === recent)) {
-        openSession(recent)
-        return
+    const location = currentLocation.current
+    const { homeSessionId } = location
+    if (homeSessionId !== null && !sessions.some(item => item.id === homeSessionId)) {
+      updateLocation({ ...location, homeSessionId: null })
+      if (location.section === 'home') {
+        selectSession(null)
+        setSessionError({ key: 'chat.sessionUnavailable' })
       }
-    } else if (!selected.current || sessions.some(item => item.id === selected.current)) return
-    openSession(null)
-    setSessionError({ key: 'chat.sessionUnavailable' })
-  }, [sessions, openSession, readStorage])
+    } else if (location.section === 'home') selectSession(homeSessionId)
+  }, [sessions, section, selectSession, updateLocation])
+
+  useEffect(() => {
+    if (!scheduleCatalog.view) return
+    const location = currentLocation.current
+    const schedule = scheduleCatalog.view.find(item => item.id === location.scheduleId)
+    if (location.scheduleId && !schedule) updateLocation({ ...location, scheduleId: undefined })
+    if (location.section === 'scheduled') selectSession(schedule?.sessionId ?? null)
+  }, [scheduleCatalog.view, section, selectSession, updateLocation])
 
   useEffect(() => {
     for (const pending of [firstSend.current, scheduleSend.current]) {
@@ -1315,7 +1344,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
             setScheduleRun({ schedule, navigation: navigation.current, onStarted })
           }} onDialog={setScheduleDialog} onChanged={refreshEditedSchedule} {...scheduleCreateAction} /> : <>
         <SidebarDismiss>
-          <Button className="sidebar-section-action" variant={isNew ? 'secondary' : 'ghost'} aria-label={t('chat.new')} aria-current={isNew ? 'page' : undefined} onClick={() => openNewSession()}>
+          <Button className="sidebar-section-action" variant="ghost" aria-label={t('chat.new')} aria-current={showingNewDraft ? 'page' : undefined} onClick={() => openNewSession()}>
             <PlusIcon aria-hidden="true" />
             <span>{t('chat.new')}</span>
           </Button>
@@ -1330,35 +1359,11 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
           <div className="sidebar-workspace-list">
             {workspaceDirectoryFeedback}
             {sessionDirectoryFeedback}
-            {workspaces?.workspaces.map(group => <div className="sidebar-workspace" key={group.id} role="group" aria-label={group.name}>
-              <div className="workspace-row" data-bound={group.id === workspace?.id}>
-                <FolderOpenIcon aria-hidden="true" /><span title={group.path}>{group.name}</span>
-                <SidebarDismiss>
-                  <Button className="workspace-add-session" variant="ghost" size="icon-sm" aria-label={t('chat.create')} title={t(group.available ? 'chat.create' : 'chat.workspaceUnavailable')} disabled={!group.available || firstPhase !== null} onClick={() => openNewSession(group.id)}>
-                    <PlusIcon aria-hidden="true" />
-                  </Button>
-                </SidebarDismiss>
-              </div>
-              <div className="workspace-conversations">
-                {isNew && group.id === draftWorkspace?.id && <SidebarDismiss>
-                  <Button className="workspace-conversation" variant="secondary" aria-label={t('chat.unsent')} aria-current="page" onClick={() => openNewSession()}>{t('chat.new')}</Button>
-                </SidebarDismiss>}
-                {sessions?.filter(item => item.workspaceId === group.id).map(item => {
-                  const active = item.id === sessionId
-                  const alarmDescription = item.hasScheduledTask ? `schedule-mark-${item.id}` : undefined
-                  return <SidebarDismiss key={item.id}>
-                    <Button className="workspace-conversation" variant={active ? 'secondary' : 'ghost'} data-session-id={item.id}
-                      aria-current={active ? 'page' : undefined} aria-describedby={alarmDescription} onClick={() => openSession(item.id, 'home')}>
-                      <span className="sidebar-session-title" title={item.name}>{item.name}</span>
-                      {alarmDescription && <>
-                        <AlarmClockIcon className="workspace-conversation-alarm" aria-hidden="true" />
-                        <span id={alarmDescription} hidden>{t('schedule.sessionMark')}</span>
-                      </>}
-                    </Button>
-                  </SidebarDismiss>
-                })}
-              </div>
-            </div>)}
+            {workspaces?.workspaces.map(group => <WorkspaceSessionList key={group.id} workspace={group}
+              sessions={sessions} activeSessionId={sessionId}
+              bound={group.id === workspace?.id} showDraft={showingNewDraft && group.id === draftWorkspace?.id}
+              creating={firstPhase !== null} onNewSession={openNewSession} onOpenSession={id => openSession(id, 'home')}
+              isUnread={isSessionResultUnread} />)}
           </div>
         </nav>
         </>}
@@ -1401,13 +1406,13 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
           invalidateMcpServers()
           setMcpServers(servers => servers?.filter(server => server.id !== id) ?? null)
         }} />
-      {section === 'scheduled' && !selectedSchedule && <ScheduledTasks catalog={scheduleCatalog} onOpenCreatedSession={openCreatedSession} {...scheduleCreateAction} />}
+      {section === 'scheduled' && !showingScheduledChat && <ScheduledTasks catalog={scheduleCatalog}
+        restoringSelection={restoringScheduled} onOpenCreatedSession={openCreatedSession} {...scheduleCreateAction} />}
       {scheduleDialog && <ScheduleActionDialog request={scheduleDialog}
         workspace={workspaces?.workspaces.find(item => item.id === scheduleDialog.schedule.workspaceId)}
         onChanged={refreshEditedSchedule}
         onDeleted={id => {
           scheduleCatalog.setView(current => current?.filter(schedule => schedule.id !== id))
-          setSelectedScheduleId(current => current === id ? undefined : current)
         }}
         onClose={() => setScheduleDialog(undefined)} restoreFocus={() => {
           const trigger = scheduleDialog.trigger
@@ -1425,7 +1430,11 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
           if (trigger?.isConnected && !trigger.closest('[hidden]')) trigger.focus()
           else sidebarButton.current?.focus()
         }} />}
-      <div className="chat-workspace" hidden={section === 'plugins' || section === 'scheduled' && !selectedSchedule}>
+      {restoringHome && <main className="chat-restore">
+        {!listError && <p role="status">{t('chat.restoring')}</p>}
+        {!sidebarOpen && <>{workspaceDirectoryFeedback}{sessionDirectoryFeedback}</>}
+      </main>}
+      <div className="chat-workspace" hidden={restoringHome || section === 'plugins' || section === 'scheduled' && !showingScheduledChat}>
       <div className="chat-page" data-new-session={isNew || undefined} data-connection={state.connection} data-session-id={sessionId ?? undefined}>
       {!isNew && <header className="chat-header">
         <h1 title={session?.name}>{session?.name || t('chat.title')}</h1>
@@ -1439,13 +1448,13 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
       <div className="chat-main-frame">
       {section === 'home' && isNew && <NewChatParticles />}
       <main ref={scrollRef} className="chat-main" onScroll={updatePosition}>
-        {!sidebarOpen && section === 'home' && (workspaceDirectoryFeedback || sessionDirectoryFeedback) && <div className="chat-directory-feedback">
+        {!sidebarOpen && section === 'home' && !restoringHome && (workspaceDirectoryFeedback || sessionDirectoryFeedback) && <div className="chat-directory-feedback">
           {workspaceDirectoryFeedback}
           {sessionDirectoryFeedback}
         </div>}
-        {!sidebarOpen && section === 'scheduled' && selectedSchedule && scheduleCatalog.error &&
+        {!sidebarOpen && showingScheduledChat && scheduleCatalog.error &&
           <div className="chat-directory-feedback"><ScheduleCatalogReadFeedback error={scheduleCatalog.error} retry={scheduleCatalog.retry} /></div>}
-        {section === 'scheduled' && selectedSchedule && <ScheduleRunRecords key={selectedSchedule.id} schedule={selectedSchedule}
+        {showingScheduledChat && selectedSchedule && <ScheduleRunRecords key={selectedSchedule.id} schedule={selectedSchedule}
           revision={scheduleRevision} onOpenSession={id => openSession(id, 'home')} />}
         {!isNew && sessionError && <RegionFeedback className="chat-history-feedback" notice={sessionError}
           populated={messages.length > 0 || Boolean(displaySnapshot?.activeContent.length)} onRetry={() => syncConversation(sessionId)} />}
@@ -1520,7 +1529,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
               stopResult.unconfirmed > 0 && t('chat.stopUnconfirmed', { count: stopResult.unconfirmed })].filter(Boolean).join(' · ') || t('chat.stopEmpty')}
           </p>}
           {draftIssue?.key === draftId && <p className="configuration-error" role="alert"><NoticeText notice={draftIssue.notice} /></p>}
-          {(section === 'home' || section === 'scheduled' && selectedSchedule) && !settingsOpen && !openedQuestion && !scheduleDialog && !scheduleCreateOpen &&
+          {(section === 'home' && !restoringHome || showingScheduledChat) && !settingsOpen && !openedQuestion && !scheduleDialog && !scheduleCreateOpen &&
           <ChatFileDrop onAddFiles={addFiles} onDirectoryDrop={() => {
             setDraftIssue({ key: draftId, notice: { key: 'attachment.folderUnsupported' } })
           }} />}

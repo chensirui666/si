@@ -156,6 +156,8 @@ const schema = `
     id TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)),
     UNIQUE(session_id, id), FOREIGN KEY(session_id, run_id) REFERENCES runs(session_id, id)
   ) STRICT;
+  CREATE INDEX IF NOT EXISTS messages_user_time ON messages(session_id, json_extract(data, '$.message.timestamp') DESC)
+    WHERE json_extract(data, '$.message.role') = 'user';
   CREATE TABLE IF NOT EXISTS nested_tool_calls (
     seq INTEGER PRIMARY KEY, session_id TEXT NOT NULL, run_id TEXT NOT NULL, assistant_message_id TEXT NOT NULL,
     content_index INTEGER NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)),
@@ -239,13 +241,17 @@ function validAgentInputSource(source: AgentInputSource | undefined): boolean {
 }
 
 function summaryFrom(row: Row): SessionSummary {
-  const { id, workspaceId, name, createdAt } = row
+  const { id, workspaceId, name, createdAt, lastUserMessageAt, resultId, resultStatus, resultFinishedAt, resultGoalOutcome } = row
   if (typeof id !== 'string' || !id || typeof workspaceId !== 'string' || !workspaceId
     || typeof name !== 'string' || !name || typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) {
     throw new Error('Invalid session summary')
   }
   const subagent = typeof row.subagentData === 'string' ? readSubagent(row.subagentData, String(row.parent_session_id)) : undefined
-  return { id, workspaceId, name, createdAt, ...(row.hasScheduledTask === 1 && { hasScheduledTask: true }), ...(subagent && { subagent }) }
+  const lastResult: SessionSummary['lastResult'] = typeof resultId === 'string' && (resultStatus === 'completed' || resultStatus === 'failed')
+    && typeof resultFinishedAt === 'number' && Number.isFinite(resultFinishedAt)
+    ? { runId: resultId, status: resultStatus, finishedAt: resultFinishedAt, ...(resultGoalOutcome === 'done' && { goalChecked: true }) } : undefined
+  return { id, workspaceId, name, createdAt, ...(row.hasScheduledTask === 1 && { hasScheduledTask: true }), ...(subagent && { subagent }),
+    ...(typeof lastUserMessageAt === 'number' && Number.isFinite(lastUserMessageAt) && { lastUserMessageAt }), ...(lastResult && { lastResult }) }
 }
 
 function hasText(value: unknown): value is string { return typeof value === 'string' && Boolean(value.trim()) }
@@ -701,7 +707,28 @@ export class SessionStore {
       return this.db.prepare(`SELECT s.*, EXISTS (
         SELECT 1 FROM schedules p WHERE p.session_id = s.id AND p.deleted = 0
           AND p.status = 'enabled' AND p.session_mode = 'reuse' AND p.next_run_at IS NOT NULL
-      ) AS hasScheduledTask FROM sessions s
+      ) AS hasScheduledTask, (
+        SELECT json_extract(m.data, '$.message.timestamp') FROM messages m
+        JOIN runs owner ON owner.session_id = m.session_id AND owner.id = m.run_id
+        WHERE m.session_id = s.id AND json_extract(m.data, '$.message.role') = 'user'
+          AND json_type(m.data, '$.message.timestamp') IN ('integer', 'real')
+          AND json_extract(m.data, '$.extension') IS NULL
+          AND json_extract(m.data, '$.goalContinuation') IS NULL
+          AND json_extract(m.data, '$.agentSource') IS NULL
+          AND coalesce(json_extract(m.data, '$.clientMessageId'), '') NOT GLOB 'plan:*'
+          AND coalesce(json_extract(m.data, '$.clientMessageId'), '') NOT GLOB 'question:*'
+          AND json_extract(owner.data, '$.scheduledRunId') IS NULL
+        ORDER BY json_extract(m.data, '$.message.timestamp') DESC LIMIT 1
+      ) AS lastUserMessageAt, result.id AS resultId, json_extract(result.data, '$.status') AS resultStatus,
+        json_extract(result.data, '$.finishedAt') AS resultFinishedAt, json_extract(result.data, '$.goalCheck.outcome') AS resultGoalOutcome
+      FROM sessions s LEFT JOIN runs result ON result.seq = (
+        SELECT r.seq FROM runs r WHERE r.session_id = s.id AND json_extract(r.data, '$.kind') = 'task'
+          AND json_extract(r.data, '$.status') IN ('completed', 'failed')
+          AND json_type(r.data, '$.finishedAt') IN ('integer', 'real')
+          AND NOT EXISTS (SELECT 1 FROM session_goal_work w WHERE w.session_id = r.session_id
+            AND json_extract(w.data, '$.kind') = 'judge' AND json_extract(w.data, '$.sourceRunId') = r.id)
+        ORDER BY r.seq DESC LIMIT 1
+      )
       WHERE NOT EXISTS (SELECT 1 FROM subagent_sessions WHERE session_id = s.id) ORDER BY s.rowid`).all().map(summaryFrom)
     } catch (error) { throw new SessionReadError('无法读取会话列表，请重试', { cause: error }) }
   }

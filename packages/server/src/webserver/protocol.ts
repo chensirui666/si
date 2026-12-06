@@ -93,7 +93,7 @@ export type ServerFrame =
   | ({ type: 'subscription_restoring' } & SubscriptionTarget)
   | ({ type: 'subscription_error'; error: string } & SubscriptionTarget)
   | { type: 'pong'; probeId: string }
-  | { type: 'models_changed' | 'workspaces_changed' | 'sessions_changed' | 'web_settings_changed' | 'permission_settings_changed' | 'mcp_settings_changed' }
+  | { type: 'models_changed' | 'workspaces_changed' | 'sessions_changed' | 'session_activity_changed' | 'web_settings_changed' | 'permission_settings_changed' | 'mcp_settings_changed' }
 
 export type BrowserCookiePayload = {
   version: 1

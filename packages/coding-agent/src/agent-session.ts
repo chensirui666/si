@@ -11,6 +11,7 @@ import type { AssistantMessage, ContextEstimate, JsonObject, ModelContext, Model
 import { buildModelHistory, createSummaryContext, prepareCompaction } from './compaction.js'
 import { loadProjectContextFiles, ProjectContextOverflow, type ProjectContextFile } from './project-context.js'
 import { SessionWriteError, runSelection, submissionReceipt, type ContextMeterState, type SessionPersistence, type StoredRun } from './session-store.js'
+import type { SessionSummary } from './sessions.js'
 import { discoverSkills, loadSkill, skillCommand, type SkillSummary } from './skills.js'
 import type { PluginManager } from './plugins/manager.js'
 import { withModelRetry } from './model-retry.js'
@@ -119,6 +120,7 @@ export class AgentSession {
   private titleRequest?: { controller: AbortController; pending: Promise<void> }
   private readonly omittedToolImageResults = new Set<string>()
   private readonly state: ConversationSnapshot = { seq: 0, permissionMode: 'normal', messages: [], running: null, activeContent: [], compactions: [], contextUsage: null }
+  private lastPublishedActivity?: SessionSummary['activity']
   private readonly listeners = new Set<(update: ConversationUpdate) => void>()
   private readonly subscriptions = new AbortController()
   private controller?: AbortController
@@ -153,6 +155,7 @@ export class AgentSession {
     onTitleChanged?: () => void
     onScheduledRunFinished?: (id: string) => void
     onActivityChanged?: () => void
+    onSessionActivityChanged?: () => void
     manageSchedule?: ManageSchedule
     questionWait?: () => Promise<QuestionWaitSettings>
     attachments?: SessionAttachments
@@ -1761,6 +1764,14 @@ export class AgentSession {
     if (refresh) this.refreshUsage()
     const update: ConversationUpdate = { seq: ++this.state.seq, change, ...(modelSelection && { modelSelection }), ...(run && { run }), ...(saveFailure && { saveFailure }), ...(refresh && { contextUsage: structuredClone(this.state.contextUsage) }) }
     for (const listener of this.listeners) listener(structuredClone(update))
+    if (this.options.onSessionActivityChanged && !this.options.persistence?.summary.subagent) {
+      const activity = this.listActivityState
+      if (activity !== this.lastPublishedActivity || change.type === 'accepted'
+        || change.type === 'task' && (!change.running || change.message?.message.role === 'user')) {
+        this.lastPublishedActivity = activity
+        this.options.onSessionActivityChanged()
+      }
+    }
     if (change.type === 'accepted' || change.type === 'compaction' || change.type === 'goal'
       || change.type === 'interaction' || change.type === 'task' && !change.running) this.options.onActivityChanged?.()
   }
@@ -2403,6 +2414,29 @@ export class AgentSession {
   get delegationSession() { return this.options.persistence?.summary }
 
   get activeRunId() { return this.state.running?.runId }
+
+  private get listJudgementRunId(): string | undefined {
+    const judgement = this.pendingGoalJudgement
+    if (judgement && judgement.id !== this.goalJudgeSaveFailure?.workId) return judgement.sourceRunId
+  }
+
+  private get listActivityState(): SessionSummary['activity'] {
+    if (this.questionWaiters.size) return 'waiting'
+    if (this.state.running || this.listJudgementRunId) return 'running'
+  }
+
+  get listActivity(): Pick<SessionSummary, 'activity' | 'lastResult'> {
+    const activity = this.listActivityState
+    const judgementRunId = this.listJudgementRunId
+    const runs = this.state.runs ?? []
+    for (let index = runs.length - 1; index >= 0; index--) {
+      const { id: runId, kind, status, finishedAt, goalCheck } = runs[index]!
+      if (kind === 'task' && finishedAt !== undefined && (status === 'failed' || status === 'completed' && runId !== judgementRunId)) {
+        return { activity, lastResult: { runId, finishedAt, status, ...(goalCheck?.outcome === 'done' && { goalChecked: true }) } }
+      }
+    }
+    return { activity }
+  }
 
   get delegationSelection() { return this.state.modelSelection }
 

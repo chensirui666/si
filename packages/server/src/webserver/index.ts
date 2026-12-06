@@ -275,6 +275,7 @@ export class WebServer {
         } }),
         onScheduledRunFinished: id => this.scheduleRunner?.finished(id),
         onActivityChanged: () => { if (sessionId) this.sessions.activityChanged(sessionId) },
+        onSessionActivityChanged: () => this.notify('session_activity_changed'),
         titleStream: stream, onTitleChanged: () => this.notify('sessions_changed'), attachments: this.attachments,
         referenceDirectory: resolve(this.sessionPath + '.files', 'references'),
         isWorkspaceRegistered: id => this.workspaces.isRegistered(id),

@@ -16,6 +16,9 @@ export type SessionSummary = {
   createdAt: string
   hasScheduledTask?: boolean
   subagent?: SubagentSession
+  lastUserMessageAt?: number
+  activity?: 'running' | 'waiting'
+  lastResult?: { runId: string; finishedAt: number; status: 'completed' | 'failed'; goalChecked?: true }
 }
 
 type FirstMessage = Parameters<AgentSession['submit']>[0] & { workspaceId: string; draftSessionId?: string }
@@ -225,7 +228,14 @@ export class Sessions<T extends { freezeQueue?: () => void; close?: (reason?: 'i
   }
 
   list(): SessionSummary[] {
-    return this.options.store?.listSessions() ?? [...this.sessions.values()].map(({ summary }) => summary)
+    const summaries = this.options.store?.listSessions() ?? [...this.sessions.values()].map(({ summary }) => summary)
+    return summaries.map(summary => {
+      const session = this.sessions.get(summary.id)?.session
+      if (!(session instanceof AgentSession)) return summary
+      const { lastResult: _storedResult, ...rest } = summary
+      const { activity, lastResult } = session.listActivity
+      return { ...rest, ...(activity && { activity }), ...(lastResult && { lastResult }) }
+    })
   }
 
   getPublic(sessionId: string): T | undefined {

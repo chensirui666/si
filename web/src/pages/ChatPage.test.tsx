@@ -18,7 +18,10 @@ const ChatPage = (props: ComponentProps<typeof Page>) => <Page getSessions={getS
 type TestState = Omit<ChatState, 'sessionId'>
 
 beforeEach(() => localStorage.setItem(recentSessionKey, sessionId))
-afterEach(() => { localStorage.clear(); sessionStorage.clear() })
+afterEach(() => {
+  localStorage.clear()
+  sessionStorage.clear()
+})
 const empty = { seq: 0, permissionMode: 'normal' as const, messages: [], running: null, compactions: [], contextUsage: null, activeContent: [] }
 
 function deferred<T>() {
@@ -219,7 +222,7 @@ it('初始模型查询尚未完成时等待提供方目录，读取完成后可�
   const getModels = vi.fn().mockImplementation(() => new Promise(resolve => { resolveInitial = resolve }))
   const source = controlled()
   render(<ChatPage getWorkspaces={getEmptyWorkspaces} subscribe={source.subscribe} getModels={getModels} />)
-  expect(screen.getByRole('combobox', { name: '模型' })).toHaveTextContent('正在查询模型…')
+  expect(await screen.findByRole('combobox', { name: '模型' })).toHaveTextContent('正在查询模型…')
   fireEvent.click(screen.getByRole('button', { name: '设置' }))
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '模型' }))
   expect(screen.getByRole('button', { name: '添加提供方' })).toBeDisabled()
@@ -552,7 +555,7 @@ it('A 提交未确认时 B 可以发送，切回 A 仍保留 A 的等待状态',
   expect(screen.queryByText('B 可以发送')).not.toBeInTheDocument()
 })
 
-it('共享的最近会话只在重开时读取，已打开页面维持自己的选择', async () => {
+it('共享的最近会话不改变本标签页的选择，重新加载也恢复本页会话', async () => {
   const source = controlled()
   const app = <ChatPage subscribe={source.subscribe} getModels={async () => configured}
     getWorkspaces={getConfiguredWorkspaces} getSessions={getTwoSessions} />
@@ -563,7 +566,7 @@ it('共享的最近会话只在重开时读取，已打开页面维持自己的�
   expect(sessionButton('会话 1')).toHaveAttribute('aria-current', 'page')
   first.unmount()
   await act(async () => { render(app) })
-  expect(sessionButton('会话 2')).toHaveAttribute('aria-current', 'page')
+  expect(sessionButton('会话 1')).toHaveAttribute('aria-current', 'page')
 })
 
 it('存储只读时发送被拒仍可恢复本页原稿，旧保存不会被误认为新草稿', async () => {

@@ -131,6 +131,8 @@ test('Feature 14 插件目录显示全部应用和包内图标，浏览详情不
     await openPluginCatalog(page)
     await expect(sidebar).toHaveCount(0)
     await expect.poll(async () => (await catalog.getByRole('heading', { level: 2 }).allTextContents()).sort()).toEqual([...groupLabels].sort())
+    await page.reload()
+    await expect(plugins.getByRole('heading', { name: '项目协作', exact: true })).toBeVisible()
     expect(writes).toEqual([])
   } finally { finishIcons(); await backend.close() }
 })

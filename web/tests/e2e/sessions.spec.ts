@@ -100,7 +100,7 @@ test('未发送的新会话共用一份草稿，首次发送使用最后选中�
     expect(request).toEqual({ permissionMode: 'normal', workspaceId: workspaceB, clientMessageId: expect.any(String), provider: 'deepseek', modelId: 'deepseek-flash', reasoningEffort: 'high', text: draft })
     const { session }: StartSessionAccepted = await response.json()
     expect(session).toMatchObject({ id: request.clientMessageId, workspaceId: workspaceB, name: '读取 answer.txt 保留原文' })
-    expect(await listSessions()).toEqual([session])
+    expect(await listSessions()).toMatchObject([session])
     await expect(page.getByRole('group', { name: 'workspace-b', exact: true }).getByRole('button', { name: '读取 answer.txt 保留原文', exact: true })).toBeVisible()
     await expect(heading).toHaveCount(0)
     await expect(draftRow).toHaveCount(0)
@@ -120,6 +120,14 @@ test('未发送的新会话共用一份草稿，首次发送使用最后选中�
     expect(sessionWrites).toEqual(['/api/sessions/start'])
     await expect.poll(() => page.evaluate(() => localStorage.getItem('agent-learning:draft:new-session'))).toBeNull()
     await expectBrowserStorage(page, session.id, workspaceB)
+
+    await newConversation.click()
+    await editor.fill('新会话中尚未发送的草稿')
+    const reloadedDirectory = page.waitForResponse(response => new URL(response.url()).pathname === '/api/sessions')
+    await page.reload()
+    await reloadedDirectory
+    await expect(heading).toBeVisible()
+    await expect(editor).toHaveText('新会话中尚未发送的草稿')
   } finally {
     await Promise.allSettled([server.close(), provider.close()])
     await rm(temporary, { recursive: true, force: true })
@@ -216,7 +224,7 @@ test('普通消息未到服务端时刷新保留原文，重试沿用原提交�
   }
 })
 
-test('Feature8 运行中的会话可切换、并行与独立中止，重开页面恢复草稿', async ({ context, page }, testInfo) => {
+test('Feature8 运行中的会话独立执行，刷新恢复本标签页的会话和草稿', async ({ context, page }, testInfo) => {
   const temporary = await mkdtemp(join(tmpdir(), 'agent-feature8-sessions-'))
   const provider = await startModelServer()
   let backend: Awaited<ReturnType<typeof startBackend>> | undefined
@@ -261,8 +269,9 @@ test('Feature8 运行中的会话可切换、并行与独立中止，重开页�
     const beforeOtherReload = other.snapshots.length
     await otherPage.reload()
     await ready(otherPage, other, beforeOtherReload, false)
-    expect(other.snapshots.at(-1)?.sessionId).toBe(b)
-    await expect(otherPage.getByRole('textbox', { name: '消息', exact: true })).toHaveText('B 的下一条')
+    expect(other.snapshots.at(-1)).toMatchObject({ sessionId: a, snapshot: { running: expect.any(Object) } })
+    await expect(otherPage.getByRole('region', { name: '消息列表' })).toContainText('A 已输出。')
+    await expect(otherPage.getByRole('textbox', { name: '消息', exact: true })).toHaveText(/A 的下一条\s*保留原文/)
     await otherPage.close()
     expect(first.closed).toBe(false)
     expect(second.closed).toBe(false)
@@ -363,6 +372,44 @@ test('会话列表读取失败时在侧栏重试，并保留已有列表、原�
     await expect(currentRow).toHaveAttribute('aria-current', 'page')
     await expect(editor).toHaveText('原会话里的草稿')
   } finally {
+    await stop(backend?.child)
+    await rm(temporary, { recursive: true, force: true })
+  }
+})
+
+test('刷新会话时列表延迟或失败仍保留原会话的恢复位置', async ({ page }) => {
+  const temporary = await mkdtemp(join(tmpdir(), 'agent-session-refresh-'))
+  let backend: Awaited<ReturnType<typeof startBackend>> | undefined
+  let releaseDirectory!: () => void
+  const directory = new Promise<void>(resolve => { releaseDirectory = resolve })
+  let allowDirectory = false
+  try {
+    backend = await startBackend(join(temporary, 'browser-auth.json'))
+    const observed = observe(page)
+    await authorize(page, backend.result.authUrl)
+    const sessionId = await seedSession(page, observed, await addWorkspace(page))
+    const beforeReload = observed.snapshots.length
+    await page.route('**/api/sessions', async route => {
+      await directory
+      if (allowDirectory) await route.continue()
+      else await route.fulfill({ status: 503, json: { error: '测试会话列表暂不可用' } })
+    })
+    const directoryRequest = page.waitForRequest(request => new URL(request.url()).pathname === '/api/sessions')
+    await page.reload()
+    await directoryRequest
+    await expect(page.getByRole('status').filter({ hasText: '正在恢复对话' })).toBeVisible()
+    await expect(page.locator('.new-session-title')).not.toBeVisible()
+    await expect(page.getByRole('button', { name: '新会话', exact: true })).not.toHaveAttribute('aria-current', 'page')
+    releaseDirectory()
+    const retry = page.getByRole('button', { name: '重新读取会话', exact: true })
+    await expect(retry).toBeVisible()
+    await expect(page.locator('.new-session-title')).not.toBeVisible()
+    allowDirectory = true
+    await retry.click()
+    await ready(page, observed, beforeReload)
+    expect(observed.snapshots.at(-1)?.sessionId).toBe(sessionId)
+  } finally {
+    releaseDirectory()
     await stop(backend?.child)
     await rm(temporary, { recursive: true, force: true })
   }
@@ -501,6 +548,106 @@ test('Feature10 18/19/24/26：强制结束进程后只恢复已保存工具结�
     expect(provider.exchanges).toHaveLength(3)
   } finally {
     await writeFile(release, '')
+    await Promise.allSettled([stop(backend?.child), provider.close()])
+    await rm(temporary, { recursive: true, force: true })
+  }
+})
+
+test('侧栏按最近发送排序，打开会话并载入结果后清除未读', async ({ page }) => {
+  const temporary = await mkdtemp(join(tmpdir(), 'agent-session-sidebar-'))
+  const provider = await startModelServer()
+  let backend: Awaited<ReturnType<typeof startBackend>> | undefined
+  try {
+    backend = await startBackend(join(temporary, 'browser-auth.json'), 0, provider.baseURL)
+    const observed = observe(page)
+    await authorize(page, backend.result.authUrl)
+    const workspaceId = await addWorkspace(page)
+    await saveKey(page, 'controlled-stage3-key')
+    const listUrl = new URL('/api/sessions', page.url())
+    for (let index = 0; index < 6; index++) {
+      const response = await page.request.post(listUrl.href, { data: { workspaceId }, headers: { Origin: listUrl.origin } })
+      expect(response.status()).toBe(201)
+    }
+
+    const sidebar = page.getByRole('navigation', { name: '工作区', exact: true })
+    const rows = sidebar.locator('.workspace-conversation[data-session-id]')
+    const showAll = sidebar.getByRole('button', { name: '查看全部', exact: true })
+    await expect(showAll).toBeVisible()
+    await expect(rows).toHaveCount(5)
+    await showAll.click()
+    await expect(rows).toHaveCount(6)
+    const a = (await rows.last().getAttribute('data-session-id'))!
+    const b = (await rows.nth(4).getAttribute('data-session-id'))!
+    const aRow = rows.and(page.locator(`[data-session-id="${a}"]`))
+    const bRow = rows.and(page.locator(`[data-session-id="${b}"]`))
+
+    await sidebar.getByRole('button', { name: '收起', exact: true }).click()
+    await expect(rows).toHaveCount(5)
+    await expect(aRow).toHaveCount(0)
+    await showAll.click()
+
+    const editor = page.getByRole('textbox', { name: '消息', exact: true })
+    const send = page.getByRole('button', { name: '发送', exact: true })
+    await openSession(page, observed, a)
+    await editor.fill('执行后台任务')
+    await send.click()
+    await expect.poll(() => provider.exchanges.length).toBe(1)
+    await expect(aRow).toHaveAttribute('data-session-status', 'running')
+    await expect(aRow.locator('.workspace-session-spinner')).toBeVisible()
+    await expect(rows.first()).toHaveAttribute('data-session-id', a)
+
+    await openSession(page, observed, b)
+    await editor.fill('先等我确认')
+    await send.click()
+    await expect.poll(() => provider.exchanges.length).toBe(2)
+    provider.exchanges[1]!.delta({ tool_calls: [{
+      index: 0, id: 'sidebar-question', type: 'function', function: {
+        name: 'ask_user_question',
+        arguments: JSON.stringify({ timeout: -1, questions: [{ id: 'continue', question: '可以继续吗？' }] }),
+      },
+    }] })
+    provider.exchanges[1]!.finish('tool_calls')
+    await expect(bRow).toHaveAttribute('data-session-status', 'waiting')
+    await expect(bRow.getByText('待回答', { exact: true }).filter({ visible: true })).toBeVisible()
+    await expect(rows.first()).toHaveAttribute('data-session-id', b)
+    await expect(aRow).toHaveAttribute('data-session-status', 'running')
+
+    provider.exchanges[0]!.delta({ content: '后台任务已返回结果。' })
+    provider.exchanges[0]!.finish()
+    await expect(aRow).toHaveAttribute('data-session-status', 'unread')
+    await expect(aRow.locator('.workspace-session-dot')).toBeVisible()
+    await expect(rows.first()).toHaveAttribute('data-session-id', b)
+
+    const beforeReload = observed.snapshots.length
+    await page.reload()
+    await ready(page, observed, beforeReload, false)
+    await expect(bRow).toHaveAttribute('aria-current', 'page')
+    await expect(bRow).toHaveAttribute('data-session-status', 'waiting')
+    await expect(aRow).toHaveAttribute('data-session-status', 'unread')
+
+    await page.bringToFront()
+    await openSession(page, observed, a)
+    await expect(page.getByRole('region', { name: '消息列表' })).toContainText('后台任务已返回结果。')
+    await expect(aRow).not.toHaveAttribute('data-session-status', 'unread')
+    await openSession(page, observed, b)
+    await expect(aRow).not.toHaveAttribute('data-session-status', 'unread')
+    await expect(bRow).toHaveAttribute('data-session-status', 'waiting')
+
+    await openSession(page, observed, a)
+    await editor.fill('设置窗口打开时继续生成')
+    await send.click()
+    await expect.poll(() => provider.exchanges.length).toBe(3)
+    await page.getByRole('button', { name: '设置', exact: true }).click()
+    const settings = page.getByRole('dialog', { name: '设置', exact: true })
+    await expect(settings).toBeVisible()
+    provider.exchanges[2]!.delta({ content: '设置窗口打开期间的新结果。' })
+    provider.exchanges[2]!.finish()
+    await expect(page.locator(`.workspace-conversation[data-session-id="${a}"]`)).toHaveAttribute('data-session-status', 'unread')
+    await page.keyboard.press('Escape')
+    await expect(settings).toBeHidden()
+    await expect(page.getByRole('region', { name: '消息列表' })).toContainText('设置窗口打开期间的新结果。')
+    await expect(aRow).not.toHaveAttribute('data-session-status', 'unread')
+  } finally {
     await Promise.allSettled([stop(backend?.child), provider.close()])
     await rm(temporary, { recursive: true, force: true })
   }

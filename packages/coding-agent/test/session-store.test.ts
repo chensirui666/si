@@ -247,7 +247,7 @@ it('28 消息归属或压缩范围损坏时拒绝整份历史，会话摘要仍�
     } finally { edit.close() }
     const next = SessionStore.open(path)
     try {
-      expect(next.listSessions()).toEqual([summary])
+      expect(next.listSessions()).toEqual([{ ...summary, lastUserMessageAt: user.message.timestamp }])
       expect(() => next.loadSession(summary.id)).toThrow('无法读取完整会话历史')
     } finally { next.close() }
   } finally { await rm(directory, { recursive: true, force: true }) }

@@ -55,7 +55,7 @@ it('rolls back a child first acceptance when its delegation item cannot be linke
     expect(store.loadSession(agent.id)).toBeUndefined()
     expect(store.listDelegations(summary.id)[0]?.items[0]).toEqual({ status: 'not-started', name: 'reviewer' })
     store.save(agent.id, { summary: agent, ...first, delegatedItem: { id: 'delegate', index: 0, item } })
-    expect(store.listSessions()).toEqual([summary])
+    expect(store.listSessions()).toEqual([{ ...summary, lastUserMessageAt: 1 }])
     expect(store.listSubagents(summary.id)).toEqual([agent])
     expect(store.loadSession(agent.id)?.summary).toEqual(agent)
     expect(store.readReferenceSource(agent.id)).toBeUndefined()

@@ -1,0 +1,18 @@
+.workspace-conversation[data-session-id] > .sidebar-session-title { flex: 1; text-align: start; }
+.workspace-session-waiting { color: var(--feedback-warning-ink); font: var(--type-detail); }
+.workspace-session-spinner { color: var(--secondary-text); }
+.workspace-session-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
+[data-session-status="failed"] > .workspace-session-dot { background: var(--error); }
+.workspace-session-toggle {
+  width: 100%;
+  justify-content: flex-start;
+  padding-inline: calc(var(--sidebar-row-inset) + var(--sidebar-icon-size) + var(--sidebar-icon-gap)) 8px;
+  color: var(--secondary-text);
+  font: var(--type-detail);
+}
+.workspace-session-toggle:is(:hover, :focus-visible) { color: var(--foreground); }
+@media (max-width: 600px) { .workspace-session-toggle { min-height: 44px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-session-spinner { animation: workspace-session-spin 1s linear infinite; }
+  @keyframes workspace-session-spin { to { transform: rotate(360deg); } }
+}
