@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react'
 import { ArrowUpIcon, QuoteIcon, SquareIcon, XIcon } from 'lucide-react'
 import { LexicalComposer } from '@lexical/react/LexicalComposer'
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
@@ -137,6 +137,7 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
   const primaryStops = !stopDraft && action !== 'send' && (action === 'aborting' || !activeRunId || !hasDraft || sendDisabled && !canSubmit)
   const canAbort = action === 'abort' && !abortDisabled && Boolean(onAbort)
   const placeholder = t(planActive ? 'plan.placeholder' : 'chat.placeholder')
+  const quotePreviewId = useId()
   const draftRevision = useRef(0)
   const [query, setQuery] = useState<string | null>(null)
   const menu = useRef<string | null>(null)
@@ -458,11 +459,15 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
     <div hidden={hidden} className="message-input">
       {quote && <div className="composer-quote" role="group" aria-label={t('chat.quotedText')}>
         <QuoteIcon aria-hidden="true" />
-        <div className="composer-quote-text">{quote}</div>
+        <Button type="button" variant="ghost" size="sm" className="composer-quote-trigger" popoverTarget={quotePreviewId}
+          aria-label={t('chat.viewFullQuote')}>
+          <span className="composer-quote-text">{quote}</span>
+        </Button>
         <Button type="button" variant="ghost" size="icon-sm" aria-label={t('chat.removeQuote')} title={t('chat.removeQuote')} onClick={() => {
           onRemoveQuote?.()
           editor.getRootElement()?.focus({ preventScroll: true })
         }}><XIcon aria-hidden="true" /></Button>
+        <div id={quotePreviewId} className="composer-quote-preview" popover="auto" role="region" aria-label={t('chat.fullQuote')} tabIndex={0}>{quote}</div>
       </div>}
       {attachments}
       {referenceDraft}
@@ -508,25 +513,27 @@ function Composer({ onSend, onSteer, activeRunId, hidden = false, sendDisabled, 
             }} />
         </div>}
       </div>}
-      <PlainTextPlugin
-        contentEditable={
-          <ContentEditable
-            ref={editorRef}
-            className="message-editor"
-            role="textbox"
-            aria-label={t('chat.message')}
-            aria-multiline="true"
-            aria-keyshortcuts={onSteer ? 'Control+Enter Meta+Enter' : undefined}
-            onKeyDownCapture={event => { if (event.key !== 'Escape') firstEscape.current = undefined }}
-            aria-controls={referenceMenu ? 'reference-menu' : slashMenu ? 'compact-menu' : undefined}
-            aria-activedescendant={menuOpen && active ? optionId(active) : undefined}
-            aria-autocomplete={commandsEnabled || goalCommandEnabled || onStop || skillWorkspaceId || referenceSessions ? 'list' : undefined}
-            aria-placeholder={placeholder}
-            placeholder={<div className="message-placeholder">{placeholder}</div>}
-          />
-        }
-        ErrorBoundary={LexicalErrorBoundary}
-      />
+      <div className="message-editor-shell">
+        <PlainTextPlugin
+          contentEditable={
+            <ContentEditable
+              ref={editorRef}
+              className="message-editor"
+              role="textbox"
+              aria-label={t('chat.message')}
+              aria-multiline="true"
+              aria-keyshortcuts={onSteer ? 'Control+Enter Meta+Enter' : undefined}
+              onKeyDownCapture={event => { if (event.key !== 'Escape') firstEscape.current = undefined }}
+              aria-controls={referenceMenu ? 'reference-menu' : slashMenu ? 'compact-menu' : undefined}
+              aria-activedescendant={menuOpen && active ? optionId(active) : undefined}
+              aria-autocomplete={commandsEnabled || goalCommandEnabled || onStop || skillWorkspaceId || referenceSessions ? 'list' : undefined}
+              aria-placeholder={placeholder}
+              placeholder={<div className="message-placeholder">{placeholder}</div>}
+            />
+          }
+          ErrorBoundary={LexicalErrorBoundary}
+        />
+      </div>
       <HistoryPlugin />
       {controlFeedback && <div className="chat-control-feedback">{controlFeedback}</div>}
       <div className="composer-actions">

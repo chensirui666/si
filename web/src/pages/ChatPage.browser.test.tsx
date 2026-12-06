@@ -230,7 +230,7 @@ test('白色页面的正文与输入框同轴，输入框两侧各宽出 16px', 
   await expect(editor).toHaveCSS('font-size', '14px')
   await expect(editor).toHaveCSS('line-height', '24px')
   await expect(editor).toHaveCSS('font-weight', '400')
-  expect((await editor.boundingBox())!.height).toBeCloseTo(24, 0)
+  expect((await editor.boundingBox())!.height).toBeCloseTo(48, 0)
   const listBox = (await list.boundingBox())!
   const composerBox = (await composer.boundingBox())!
   expect(composerBox.width).toBeLessThanOrEqual(760)
@@ -288,7 +288,7 @@ test('窄屏长草稿到上限后内部滚动，输入和发送操作始终可�
   await editor.press('ControlOrMeta+a')
   await editor.press('Backspace')
   await expect(editor).toHaveText('')
-  await expect.poll(async () => (await editor.boundingBox())!.height).toBeCloseTo(24, 0)
+  await expect.poll(async () => (await editor.boundingBox())!.height).toBeCloseTo(48, 0)
   await expect(send).toBeInViewport({ ratio: 1 })
 })
 

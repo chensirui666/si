@@ -446,6 +446,8 @@ export const en = {
   'chat.message': 'Message',
   'chat.quoteSelection': 'Quote in follow-up',
   'chat.quotedText': 'Quoted text',
+  'chat.viewFullQuote': 'View full quote',
+  'chat.fullQuote': 'Full quote',
   'chat.removeQuote': 'Remove quote',
   'chat.messages': 'Messages',
   'chat.toBottom': 'Scroll to bottom',

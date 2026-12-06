@@ -448,6 +448,8 @@ export const zh = {
   'chat.message': '消息',
   'chat.quoteSelection': '引用追问',
   'chat.quotedText': '引用内容',
+  'chat.viewFullQuote': '查看完整引用',
+  'chat.fullQuote': '完整引用',
   'chat.removeQuote': '移除引用',
   'chat.messages': '消息列表',
   'chat.toBottom': '回到底部',

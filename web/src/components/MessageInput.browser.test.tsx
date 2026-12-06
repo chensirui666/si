@@ -4,6 +4,53 @@ import { MessageInputHarness } from '../test/MessageInputHarness'
 
 const original = '  第一行\n\n    第二行  \n'
 
+test('输入框布局让空白正文的第二行可点击输入', async ({ mount, page }) => {
+  const component = await mount(<MessageInputHarness />)
+  const textbox = component.getByRole('textbox', { name: '消息' })
+  const editor = await textbox.boundingBox()
+  if (!editor) throw new Error('输入区不可见')
+  expect(editor.height).toBeGreaterThanOrEqual(48)
+  expect(editor.height).toBeLessThan(72)
+
+  await page.mouse.click(editor.x + 20, editor.y + editor.height - 8)
+  await expect(textbox).toBeFocused()
+  await page.keyboard.insertText('可以输入')
+  await expect(textbox).toHaveText('可以输入')
+})
+
+test('输入框布局在引用下方显示空白正文提示', async ({ mount }) => {
+  const component = await mount(<MessageInputHarness initialQuote={'引用的第一行\n引用的第二行'} />)
+  const quote = await component.getByRole('group', { name: '引用内容' }).boundingBox()
+  const editor = await component.getByRole('textbox', { name: '消息' }).boundingBox()
+  const placeholder = await component.getByText('输入消息…', { exact: true }).boundingBox()
+  if (!quote || !editor || !placeholder) throw new Error('引用、正文或提示不可见')
+
+  expect(quote.y + quote.height).toBeLessThanOrEqual(editor.y)
+  expect(placeholder.y).toBeGreaterThanOrEqual(editor.y)
+  expect(placeholder.y + placeholder.height).toBeLessThanOrEqual(editor.y + editor.height)
+})
+
+test('输入框布局可查看完整引用，移除后回到正文草稿', async ({ mount, page }) => {
+  const text = `${'这是第一行的引用内容。'.repeat(12)}\n这是末尾一行。`
+  const component = await mount(<div style={{ width: 420 }}><MessageInputHarness initialQuote={text} /></div>)
+  const textbox = component.getByRole('textbox', { name: '消息' })
+  await textbox.fill('接着聊')
+  const quote = component.getByRole('group', { name: '引用内容' })
+  const preview = quote.getByRole('button', { name: '查看完整引用' })
+  await expect(preview).toBeVisible({ timeout: 1_000 })
+  expect((await preview.boundingBox())!.height).toBeLessThanOrEqual(36)
+
+  await preview.click()
+  const fullQuote = page.getByRole('region', { name: '完整引用' })
+  await expect(fullQuote).toContainText(text)
+  await page.keyboard.press('Escape')
+  await expect(fullQuote).toBeHidden()
+  await quote.getByRole('button', { name: '移除引用' }).click()
+  await expect(quote).toHaveCount(0)
+  await expect(textbox).toBeFocused()
+  await expect(textbox).toHaveText('接着聊')
+})
+
 for (const method of ['逐字输入', '粘贴'] as const) {
   for (const suffix of ['', '最后几个字']) {
     test(`${method}后立即提交原文${suffix ? '，包含最后几个字' : ''}`, async ({ mount, page, context }) => {

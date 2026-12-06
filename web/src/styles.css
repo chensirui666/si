@@ -514,7 +514,7 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
   .form-dialog button, .schedule-row-actions, .schedule-row-menu [role="menuitem"] { min-height: 44px; min-width: 44px; }
 }
 @media (max-height: 500px) {
-  .chat-page .message-editor { max-height: clamp(24px, calc(100dvh - 228px), 200px); }
+  .chat-page .message-editor { max-height: clamp(48px, calc(100dvh - 228px), 200px); }
 }
 
 .message-item-assistant { align-self: flex-start; width: 100%; max-width: 100%; padding: 0; border-radius: 0; background: transparent; }
@@ -584,11 +584,8 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
   box-shadow: 0 4px 16px rgb(0 0 0 / 10%);
   user-select: none;
 }
-.composer-quote { display: flex; align-items: center; gap: 8px; color: var(--secondary-text); border-bottom: 1px solid var(--surface); }
-.composer-quote > svg { width: 16px; height: 16px; flex: none; }
-.composer-quote-text { flex: 1; min-width: 0; max-height: 40px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--type-support); }
 @media (pointer: coarse) {
-  .markdown-table-actions [data-slot="button"], .response-actions [data-slot="button"], .composer-quote [data-slot="button"] {
+  .markdown-table-actions [data-slot="button"], .response-actions [data-slot="button"] {
     width: 44px;
     height: 44px;
   }
