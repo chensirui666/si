@@ -13,7 +13,19 @@ export type WebProvider = {
   fetch?(urls: string[], signal: AbortSignal): Promise<WebFetchPage[]>
 }
 
-export type WebTools = Record<'web_search' | 'web_fetch', (args: JsonObject, context: { signal: AbortSignal }) => Promise<string>>
+type WebToolContext = { signal: AbortSignal; recordDetails?: (details: unknown) => void }
+export type WebTools = Record<'web_search' | 'web_fetch', (args: JsonObject, context: WebToolContext) => Promise<string>>
+
+const fetchPresentation = Symbol('web fetch presentation')
+type FetchPresentation = { previewText?: string; notice?: string }
+
+export function getFetchPresentation(details: readonly unknown[]) {
+  for (const detail of details) {
+    if (detail && typeof detail === 'object' && fetchPresentation in detail) {
+      return (detail as { [fetchPresentation]: FetchPresentation })[fetchPresentation]
+    }
+  }
+}
 
 const nonPublic = new BlockList()
 for (const [network, bits] of [
@@ -82,12 +94,9 @@ export function createWebTools(
       const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)])
       const hits = await provider.search!(query, limit, requestSignal)
       const output = hits.slice(0, limit).map((hit, i) => `${i + 1}. ${hit.title}\n${hit.url}\n${hit.description}`).join('\n\n')
-      const bytes = Buffer.from(output)
-      return bytes.length > 50 * 1024
-        ? new TextDecoder().decode(bytes.subarray(0, 50 * 1024), { stream: true }) + '\n[搜索结果超过 50 KiB，已截断。]'
-        : output || '未找到相关网页。'
+      return output || '未找到相关网页。'
     },
-    async web_fetch(args, { signal }) {
+    async web_fetch(args, { signal, recordDetails }) {
       const { urls, char_limit: limit = 15_000 } = args
       if (Object.keys(args).some(key => key !== 'urls' && key !== 'char_limit') || !Array.isArray(urls) || urls.length < 1 || urls.length > 5) {
         throw new Error('每次须提供 1～5 个网址。')
@@ -118,7 +127,6 @@ export function createWebTools(
       }
       const output: { header: string; content?: string; notice?: string }[] = []
       let successes = 0
-      const pageBudget = Math.min(limit, Math.floor(85_000 / entries.length))
       for (const entry of entries) {
         if (!requestError) signal.throwIfAborted()
         const page = entry.error ? undefined : pages.get(entry.url)
@@ -129,16 +137,33 @@ export function createWebTools(
         }
         successes++
         const header = `${url}\n${safeHead(page.title ?? '', 160)}\n成功\n`
-        if (page.content.length <= pageBudget) {
-          output.push({ header, content: page.content })
-          continue
+        output.push({ header, content: page.content })
+      }
+      if (recordDetails) {
+        // The session can only choose a preview or save a file after its extensions see this full result.
+        const missing = entries.length - successes
+        const presentation: FetchPresentation = {}
+        if (missing) presentation.notice = `[${missing} 个网页未取得正文。归档仅涵盖本次取得的正文及获取状态。]`
+        if (output.some(({ content }) => content !== undefined && content.length > limit)) {
+          const half = Math.floor(limit / 2)
+          presentation.previewText = output.map(({ header, content }) => header + (content === undefined ? ''
+            : content.length <= limit ? content : safeHead(content, half) + '\n[… 当前网页仅展示部分正文 …]\n' + safeTail(content, half))).join('\n\n')
         }
+        recordDetails({ [fetchPresentation]: presentation })
+        const text = output.map(({ header, content }) => header + (content ?? '')).join('\n\n')
+        if (!successes) throw new Error(text)
+        return text
+      }
+      const pageBudget = Math.min(limit, Math.floor(85_000 / entries.length))
+      for (const page of output) {
+        if (!requestError) signal.throwIfAborted()
+        if (page.content === undefined || page.content.length <= pageBudget) continue
         let notice: string
         try {
           const cache = await runtime.saveTemporary(safeHead(page.content, 2_000_000), sessionId)
           notice = `已截断，正文保存于 ${cache}${page.content.length > 2_000_000 ? '（最多保存 200 万字符）' : ''}`
         } catch { notice = '已截断，未能保存正文缓存。' }
-        output.push({ header, content: page.content, notice: `\n[… ${notice} …]\n` })
+        page.notice = `\n[… ${notice} …]\n`
       }
       const reserved = output.reduce((size, item) => size + item.header.length + (item.content === undefined ? 0 : (item.notice?.length ?? 32)) + 2, 0)
       const available = Math.min(pageBudget, Math.max(0, Math.floor((100_000 - reserved) / Math.max(1, successes))))

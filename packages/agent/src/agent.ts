@@ -37,7 +37,7 @@ export class Agent {
   }
 
   private async loop({ model, reasoningEffort, context, tools = [], signal, prepareContext, finalizeContext, afterStep, beforeToolCall, saveToolCheckpoint, observe, userMessage, resolveTools, prepareToolCall,
-    rewriteToolResult, streamOptions, resolveNestedTools, discoverNestedTools, saveNestedToolCheckpoint }: AgentRunInput, messages: AgentObservations['agent_end']['messages']): Promise<AgentResult> {
+    rewriteToolResult, finalizeToolResult, streamOptions, resolveNestedTools, discoverNestedTools, saveNestedToolCheckpoint }: AgentRunInput, messages: AgentObservations['agent_end']['messages']): Promise<AgentResult> {
     if (tools.length) context = {
       ...context,
       tools: tools.map(({ name, description, parameters }) => ({ name, description, parameters })),
@@ -169,11 +169,21 @@ export class Agent {
             content: typeof output === 'string' ? [{ type: 'text', text: output }] : output, isError, timestamp: Date.now(),
           }
           const rawResult = result
-          if (executed && rewriteToolResult) result = await rewriteToolResult(prepared, result, tool, toolSignal)
+          let sourceHandled = false
+          if (executed && rewriteToolResult) {
+            const rewritten = await rewriteToolResult(prepared, result, tool, toolSignal, details)
+            result = rewritten.result
+            sourceHandled = rewritten.sourceHandled === true
+          }
+          const contentAfterRewrite = result.content
           const rewritten = nested && result !== rawResult && !isDeepStrictEqual(result, rawResult)
           if (executed && (actualArguments || result.isError !== isError)) {
             result = { ...result, content: [...result.content, { type: 'text', text:
               (actualArguments ? `实际工具参数：${JSON.stringify(actualArguments)}。` : '') + `最终状态：${result.isError ? '失败' : '成功'}。` }] }
+          }
+          if (!nested && finalizeToolResult) {
+            const contentRewritten = !isDeepStrictEqual(rawResult.content, contentAfterRewrite)
+            result = await finalizeToolResult(result, details, sourceHandled, contentRewritten)
           }
           if (observe) await observe('tool_execution_end', { ...identity, result, isError: result.isError })
           const outcome = { result, details, executed, rewritten, ...(errorCode && { errorCode }),

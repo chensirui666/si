@@ -1,7 +1,10 @@
 import { Check } from 'typebox/value'
 import { isDeepStrictEqual } from 'node:util'
+import { open, rm } from 'node:fs/promises'
 import type { AgentRunInput } from '@agent-learning/agent'
-import type { JsonObject, ModelMessage, ToolResultMessage } from '@agent-learning/model'
+import type { JsonObject, ModelMessage, ToolCall, ToolResultMessage } from '@agent-learning/model'
+import { readToolOutputRange } from '../tool-result-retention.js'
+import { getBashCapture, MAX_BASH_EXTENSION_BYTES } from '../tool-runtime.js'
 import { extensionMessage, isJson, object, type ExtensionContext, type ExtensionMessage, type ExtensionRuntime } from './runtime.js'
 
 export function textContent(block: unknown) {
@@ -61,13 +64,16 @@ export function beforeStart(runtime: ExtensionRuntime, ctx: ExtensionContext, sy
 
 const blocked = '扩展已拦截工具调用。'
 
-export function toolHooks(runtime: ExtensionRuntime, context: (signal?: AbortSignal) => ExtensionContext, runId: string, preserveFailure?: (tool: import('@agent-learning/agent').ExecutableTool | undefined) => boolean):
+export function toolHooks(runtime: ExtensionRuntime | undefined, context: (signal?: AbortSignal) => ExtensionContext, runId: string,
+  preserveFailure?: (tool: import('@agent-learning/agent').ExecutableTool | undefined) => boolean,
+  requireReviewed?: (call: ToolCall, details: readonly unknown[]) => boolean):
 Pick<AgentRunInput, 'prepareToolCall' | 'rewriteToolResult'> {
   return {
     async prepareToolCall(call, tool, _nested, signal) {
       const valid = (input: JsonObject) => tool.validateArguments?.(input) ?? Check(tool.parameters, input)
       if (!valid(call.arguments)) return { arguments: call.arguments, denial: '原始工具参数不符合声明。' }
       const initial: { arguments: JsonObject; denial?: string } = { arguments: call.arguments }
+      if (!runtime) return initial
       const decision = await runtime.chain('tool_call', context(signal), initial,
         state => ({ toolCallId: call.id, toolName: call.name, input: state.arguments }), (_state, event, result) => {
           if (result && (result.block !== undefined && typeof result.block !== 'boolean'
@@ -81,19 +87,56 @@ Pick<AgentRunInput, 'prepareToolCall' | 'rewriteToolResult'> {
       if (decision.denial === undefined && !valid(decision.arguments)) return { ...decision, denial: '改写后的工具参数不符合声明。' }
       return decision
     },
-    rewriteToolResult(call, result, tool, signal) {
-      return runtime.chain('tool_result', context(signal), result,
-        current => ({ toolCallId: call.id, toolName: call.name, input: call.arguments, content: current.content, isError: current.isError }),
-        (current, _event, update) => {
-          if (!update) return current
-          if (update.isError !== undefined && typeof update.isError !== 'boolean'
-            || update.content !== undefined && (!toolContent(update.content) || !isJson(update.content))) throw new Error('无效的工具结果改写')
-          if (result.isError && preserveFailure?.(tool)) {
-            const extra = update.content?.filter(block => !current.content.some(existing => isDeepStrictEqual(existing, block))) ?? []
-            return { ...current, content: [...current.content, ...structuredClone(extra)] }
-          }
-          return { ...current, content: update.content === undefined ? current.content : structuredClone(update.content), isError: update.isError ?? current.isError }
-        }, { runId })
+    async rewriteToolResult(call, result, tool, signal, details) {
+      const bash = getBashCapture(details)
+      const handlers = runtime?.snapshot('tool_result')
+      if (!runtime || !handlers?.length) {
+        return { result: bash?.legacyNestedContent
+          ? { ...result, content: [{ type: 'text', text: bash.legacyNestedContent }] }
+          : result }
+      }
+      const protectedOutput = Boolean(bash || requireReviewed?.(call, details))
+      const withheld = (notice = 'Bash 输出未完成扩展处理，已省略。') => ({
+        result: { ...result, content: [{ type: 'text' as const, text: bash
+          ? `${bash.status}\n[${notice}]`
+          : '[网页正文未完成扩展处理，已省略。]' }] },
+        sourceHandled: true,
+      })
+      let initial = result
+      const ctx = context(signal)
+      try {
+        if (bash?.overflow) {
+          if (!bash.source) return withheld()
+          if (bash.source.size > MAX_BASH_EXTENSION_BYTES) return withheld('Bash 输出超过 4 MiB，未完成扩展处理，已省略。')
+          try {
+            const file = await open(bash.source.path, 'r')
+            try {
+              const bytes = await readToolOutputRange(file, 0, bash.source.size, signal)
+              if (bytes.length !== bash.source.size) return withheld()
+              initial = { ...result, content: [{ type: 'text', text: bytes.toString('utf8') }] }
+            } finally { await file.close() }
+          } catch { return withheld() }
+        }
+        let failed = false
+        const transformed = await runtime.chain('tool_result', ctx, initial,
+          current => ({ toolCallId: call.id, toolName: call.name, input: call.arguments, content: current.content, isError: current.isError }),
+          (current, _event, update) => {
+            if (!update) return current
+            if (update.isError !== undefined && typeof update.isError !== 'boolean'
+              || update.content !== undefined && (!toolContent(update.content) || !isJson(update.content))) throw new Error('无效的工具结果改写')
+            if (result.isError && preserveFailure?.(tool)) {
+              const extra = update.content?.filter(block => !current.content.some(existing => isDeepStrictEqual(existing, block))) ?? []
+              return { ...current, content: [...current.content, ...structuredClone(extra)] }
+            }
+            return { ...current, content: update.content === undefined ? current.content : structuredClone(update.content), isError: update.isError ?? current.isError }
+          }, { runId, handlers, ...(protectedOutput && { onError: current => { failed = true; return current } }) })
+        if (protectedOutput && (failed || ctx.signal?.aborted)) return withheld()
+        return { result: transformed, sourceHandled: Boolean(bash) }
+      } finally {
+        if (bash?.nested && bash.source) {
+          await rm(bash.source.path, { force: true }).catch(() => {})
+        }
+      }
     },
   }
 }

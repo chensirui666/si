@@ -250,6 +250,7 @@ export class WebServer {
   }
   private createSessions(extensions: readonly ExtensionEntry[]) {
     const runtime = this.runtime = new ToolRuntime(id => this.sessions.activityChanged(id))
+    const toolResultsRoot = resolve(this.sessionPath + '.files', 'tool-results')
     const stream = createModelStream(this.credentials, this.options.modelOptions)
     return new Sessions<SessionTarget>({
       resolveDirectory: id => this.workspaces.resolveDirectory(id),
@@ -262,7 +263,9 @@ export class WebServer {
       getDefaultPermissionMode: () => this.readDefaultPermissionMode(),
       createSession: this.options.createSession ?? ((resolveDirectory, persistence, permissionMode, sessionId) => new AgentSession({
         resolveDirectory, persistence, permissionMode, sessionId, extensions, stream, subagents: () => this.sessions.subagents, discoverModels: () => this.modelDiscovery(),
-        tools: cwd => createTools(runtime, createWebTools(this.webSettings, runtime, sessionId), cwd, sessionId), compaction: this.options.compaction,
+        toolResultsRoot,
+        tools: cwd => createTools(runtime, createWebTools(this.webSettings, runtime, sessionId), cwd, sessionId, toolResultsRoot),
+        compaction: this.options.compaction,
         mcp: this.mcp, pluginSkills: () => this.plugins?.skillSnapshot(), questionWait: () => this.readQuestionWaitSettings(),
         memory: {
           store: this.memoryStore,

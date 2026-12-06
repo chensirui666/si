@@ -211,7 +211,7 @@ function sqliteCode(error: unknown): number | undefined {
 }
 
 export class SessionWriteError extends Error {
-  constructor(readonly reason: 'storage-full' | 'write-failed' | 'unconfirmed', cause?: unknown) {
+  constructor(readonly reason: 'storage-full' | 'write-failed' | 'unconfirmed', cause?: unknown, readonly writeAttempted = true) {
     super(reason === 'storage-full' ? '磁盘空间不足，未保存' : reason === 'unconfirmed' ? '会话保存状态未确认，请重启服务后核对' : '会话记录未保存，请重试', { cause })
   }
 }
@@ -616,7 +616,7 @@ export class SessionStore {
   }
 
   private write<T>(operation: () => T): T {
-    if (this.uncertain) throw new SessionWriteError('unconfirmed')
+    if (this.uncertain) throw new SessionWriteError('unconfirmed', undefined, false)
     let committing = false
     try {
       this.db.exec('BEGIN')

@@ -5,7 +5,6 @@ import { Type } from 'typebox'
 import { Check } from 'typebox/value'
 import { imageMimeType } from './read-image.js'
 import { rankCandidates, type McpToolSearchCandidate } from './mcp/tool-search.js'
-import { MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES } from './tool-runtime.js'
 import type { CodingTool } from './tools.js'
 
 export const CODEMODE_TOOL = 'codemode'
@@ -44,32 +43,22 @@ async function reserve(signal: AbortSignal): Promise<() => void> {
   }
 }
 
-function boundedOutput(items: CodemodeOutputItem[]): ToolResultMessage['content'] {
-  const marker = '\n[Code Mode 输出已截断。]'
+function resultContent(items: CodemodeOutputItem[]): ToolResultMessage['content'] {
   const output: ToolResultMessage['content'] = []
-  let bytes = MAX_OUTPUT_BYTES - Buffer.byteLength(marker)
-  let lines = MAX_OUTPUT_LINES - 1
   let imageBudget = IMAGE_BUDGET_BYTES
-  let truncated = false
+  let omittedImage = false
   for (const item of items) {
-    if (item.type === 'image') {
-      const mimeType = imageMimeType(Buffer.from(item.data.slice(0, 16), 'base64'))
-      if (mimeType && mimeType === item.mimeType && item.data.length <= imageBudget) {
-        output.push({ type: 'image', mimeType, data: item.data })
-        imageBudget -= item.data.length
-      } else truncated = true
+    if (item.type === 'text') {
+      output.push(item)
       continue
     }
-    if (bytes <= 0 || lines <= 0) { truncated = true; continue }
-    const selected = item.text.split('\n', lines + 1).slice(0, lines)
-    const buffer = Buffer.from(selected.join('\n'))
-    const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(buffer.subarray(0, bytes), { stream: true })
-    output.push({ type: 'text', text })
-    if (text !== item.text) truncated = true
-    bytes -= Buffer.byteLength(text)
-    lines -= selected.length
+    const mimeType = imageMimeType(Buffer.from(item.data.slice(0, 16), 'base64'))
+    if (mimeType && mimeType === item.mimeType && item.data.length <= imageBudget) {
+      output.push({ type: 'image', mimeType, data: item.data })
+      imageBudget -= item.data.length
+    } else omittedImage = true
   }
-  if (truncated) output.push({ type: 'text', text: marker })
+  if (omittedImage) output.push({ type: 'text', text: '\n[Code Mode 图片因格式或预算已省略。]' })
   return output
 }
 
@@ -166,9 +155,9 @@ export function createCodeModeTool(discover?: (tools: readonly ExecutableTool[])
         if (result.ok && result.value !== undefined) {
           selected.push({ type: 'text', text: typeof result.value === 'string' ? result.value : JSON.stringify(result.value) })
         }
-        const content = boundedOutput(selected)
+        const content = resultContent(selected)
         if (!result.ok) content.push({
-          type: 'text', text: `Code Mode ${result.error.kind === 'timeout' ? '超时' : result.error.kind === 'aborted' ? '已停止' : '失败'}：${result.error.message.slice(0, 2000)}`,
+          type: 'text', text: `Code Mode ${result.error.kind === 'timeout' ? '超时' : result.error.kind === 'aborted' ? '已停止' : '失败'}：${result.error.message}`,
         })
         return { content, isError: !result.ok, ...(!result.ok && result.error.kind === 'aborted' && { errorCode: 'interrupted' }) }
       } finally {

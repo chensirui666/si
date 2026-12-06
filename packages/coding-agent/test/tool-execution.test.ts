@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
 import { createTools } from '../src/tools.js'
 import { ToolRuntime } from '../src/tool-runtime.js'
+import { ToolResultRetention } from '../src/tool-result-retention.js'
 
 let cwd: string
 let runtime: ToolRuntime
@@ -25,8 +26,8 @@ afterEach(async () => {
   await rm(cwd, { recursive: true, force: true })
 })
 
-function tool(name: string, sessionId = 'thread-a') {
-  const tools = createTools(runtime, { web_search: async () => 'search', web_fetch: async () => 'fetch' }, cwd, sessionId)
+function tool(name: string, sessionId = 'thread-a', toolResultsRoot?: string) {
+  const tools = createTools(runtime, { web_search: async () => 'search', web_fetch: async () => 'fetch' }, cwd, sessionId, toolResultsRoot)
   return tools.find(tool => tool.name === name)!.execute
 }
 
@@ -318,6 +319,22 @@ it('keeps Bash tail output, saves the complete bytes and cleans up on runtime cl
   await expect(readFile(path)).rejects.toHaveProperty('code', 'ENOENT')
 })
 
+it('exposes the full Bash capture with the exit state to result retention without publishing the temporary path', async () => {
+  const recordOutput = vi.fn()
+  const error = await runtime.bash('echo first; yes filler | head -n 30000; echo last; exit 7', cwd, context().signal,
+    undefined, 'thread-a', { record: recordOutput }).catch(error => error)
+  expect(error).toBeInstanceOf(Error)
+  expect(error.message).toContain('退出码 7')
+  expect(recordOutput).toHaveBeenCalledTimes(1)
+  const { source: { path, size }, status } = recordOutput.mock.calls[0][0]
+  expect(status).toBe('退出码 7')
+  expect(error.message).not.toContain(path)
+  await runtime.releaseSession('thread-a')
+  const raw = await readFile(path)
+  expect(raw.length).toBe(size)
+  expect(raw.toString()).toBe('first\n' + 'filler\n'.repeat(30000) + 'last\n\n退出码 7')
+})
+
 it('releases only the outgoing session’s Bash and web output caches', async () => {
   const output = await tool('bash', 'thread-a')({ command: 'yes filler | head -n 2100' }, context())
   const bash = output.match(/完整输出已保存到 (.+)/)![1]!
@@ -386,6 +403,21 @@ it.skipIf(!installed('fd') && !installed('fdfind'))('find applies path globs, re
   expect(result.split('\n').sort()).toEqual(['src/.hidden.txt', 'src/keep.txt'])
 })
 
+it.skipIf(!installed('fd') && !installed('fdfind'))('find keeps long paths up to the requested count and warns only if another path exists', async () => {
+  const names = Array.from({ length: 360 }, (_, index) => 'x'.repeat(190) + `-${index}.txt`)
+  for (const name of names) await writeFile(join(cwd, name), '')
+
+  const all = await tool('find')({ pattern: '*.txt', limit: 360 }, context())
+  expect(Buffer.byteLength(String(all))).toBeGreaterThan(50 * 1024)
+  expect(String(all).split('\n').sort()).toEqual(names.sort())
+  const limited = await tool('find')({ pattern: '*.txt', limit: 359 }, context())
+  const rows = String(limited).split('\n')
+  const notice = rows.pop()
+  expect(notice).toContain('359 条')
+  expect(new Set(rows).size).toBe(359)
+  expect(names).toEqual(expect.arrayContaining(rows))
+})
+
 it('reports fd download failure when an existing binary is unavailable', async () => {
   vi.stubEnv('PATH', cwd)
   const fetch = vi.fn(async () => new Response('unavailable', { status: 503 }))
@@ -419,6 +451,31 @@ it.skipIf(!installed('rg'))('grep distinguishes matched lines from context and s
   expect(await tool('grep')({ pattern: '不存在', path: 'note.txt' }, context())).toContain('未找到')
 })
 
+
+it.skipIf(!installed('rg')).each([
+  { name: 'LF', before: 'before\n', bom: '', archive: false, line: 2 },
+  { name: 'CRLF', before: 'before\r\n', bom: '', archive: false, line: 2 },
+  { name: 'CR', before: 'one\rtwo\r', bom: '', archive: false, line: 3 },
+  { name: 'ordinary BOM', before: '', bom: '\uFEFF', archive: false, line: 1 },
+  { name: 'archived BOM', before: '', bom: '\uFEFF', archive: true, line: 1 },
+])('grep locates a long Unicode line by the exact read byte column ($name)', async ({ before, bom, archive, line }) => {
+  const marker = 'KNOWN-LONG-MARKER'
+  const prefix = '甲😀'.repeat(10_000)
+  const body = bom + before + prefix + marker + '乙🙂'.repeat(1_000) + marker
+  const root = archive ? join(cwd, 'tool-results') : undefined
+  const path = root ? await new ToolResultRetention(root).saveText('thread-a', body) : join(cwd, 'source.txt')
+  if (!root) await writeFile(path, body)
+
+  const grep = tool('grep', 'thread-a', root)
+  const found = await grep({ pattern: marker, path, literal: true }, context())
+  expect(String(found)).toContain('甲😀' + marker + '乙🙂')
+  const locator = /\[read (\{.*\})\]$/m.exec(String(found))
+  expect(locator).not.toBeNull()
+  const position = JSON.parse(locator![1]!)
+  expect(position).toEqual({ path, offset: line, column: Buffer.byteLength((archive && !before ? bom : '') + prefix) + 1 })
+  const page = await tool('read', 'thread-a', root)(position, context())
+  expect(String(page).startsWith(marker)).toBe(true)
+})
 
 it.each(['timeout', 'failure', 'success'] as const)('T2 %s 原因已确定后再中止，不覆盖实际结果', async kind => {
   const returned = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()

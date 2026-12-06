@@ -163,6 +163,10 @@ function estimateSerialized(value: unknown): number {
   return 4 + Math.ceil(JSON.stringify(value).length / 4)
 }
 
+export function estimateTextTokens(text: string): number {
+  return estimateSerialized(text)
+}
+
 function estimateVisibleMessage(message: OpenAI.Chat.Completions.ChatCompletionMessageParam): number {
   if (message.role !== 'user' || !Array.isArray(message.content)) return estimateSerialized(message)
   const text = message.content.filter(block => block.type === 'text')

@@ -1,15 +1,21 @@
 import { constants } from 'node:fs'
-import { access, mkdir, open, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { access, mkdir, open, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { addAbortListener } from 'node:events'
 import { homedir } from 'node:os'
 import { basename, dirname, relative, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { ToolResultMessage } from '@agent-learning/model'
 import { imageMimeType, MAX_IMAGE_SOURCE_BYTES, prepareReadImage } from './read-image.js'
-import { MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, type ToolRuntime } from './tool-runtime.js'
+import { locateTextMatchPositions, readArchivedToolResult } from './read-tool-result.js'
+import { MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, type BashOutputMode, type ToolRuntime } from './tool-runtime.js'
 import type { BashParams, EditParams, FindParams, GrepParams, LsParams, ProcessParams, ReadParams, WriteParams } from './tools.js'
 
-export type LocalToolContext = { cwd: string; signal: AbortSignal; recordFileOperation?: (path: string) => void }
+export type LocalToolContext = {
+  cwd: string
+  signal: AbortSignal
+  recordFileOperation?: (path: string) => void
+  recordOutputFile?: BashOutputMode
+}
 
 function nonEmpty(value: string, name: string): string {
   if (!value.trim()) throw new Error(`${name} 不能为空`)
@@ -98,9 +104,11 @@ class OutputLines {
   readonly lines: string[] = []
   private bytes = 0
 
+  constructor(private readonly maxBytes = MAX_OUTPUT_BYTES) {}
+
   append(line: string): boolean {
     const bytes = Buffer.byteLength(line) + (this.lines.length ? 1 : 0)
-    if (this.bytes + bytes > MAX_OUTPUT_BYTES) return false
+    if (this.bytes + bytes > this.maxBytes) return false
     this.bytes += bytes
     this.lines.push(line)
     return true
@@ -122,11 +130,22 @@ function readLineSegment(bytes: Buffer, from: number, offset: number) {
   return bytes.toString('utf8', from, end) + continuation(end)
 }
 
-async function read({ path, offset = 1, column = 1, limit }: ReadParams, { cwd, signal, recordFileOperation }: LocalToolContext): Promise<string | ToolResultMessage['content']> {
+async function isArchivedToolResult(root: string, path: string) {
+  const inRoot = (directory: string) => /^[a-f0-9]{64}[/\\][a-f0-9-]{36}\.txt$/.test(relative(directory, path))
+  return inRoot(root) || inRoot(await realpath(root).catch(() => root))
+}
+
+async function read({ path, offset = 1, column = 1, limit }: ReadParams, { cwd, signal, recordFileOperation }: LocalToolContext, toolResultsRoot?: string): Promise<string | ToolResultMessage['content']> {
   const start = integer(offset, 'offset') - 1
   const from = integer(column, 'column') - 1
   const count = limit === undefined ? Infinity : integer(limit, 'limit')
   const target = pathFrom(cwd, path)
+  if (toolResultsRoot && await isArchivedToolResult(toolResultsRoot, target)) {
+    const content = await readArchivedToolResult(target, offset, column, count, signal)
+    signal.throwIfAborted()
+    recordFileOperation?.(target)
+    return content
+  }
   const bytes = await readWithAbort(signal, () => readBytes(target, signal, true))
   signal.throwIfAborted()
   const mimeType = imageMimeType(bytes)
@@ -253,14 +272,15 @@ async function edit({ path, edits }: EditParams, { cwd, signal, recordFileOperat
   return `已在 ${target} 完成 ${edits.length} 处替换`
 }
 
-async function bash(runtime: ToolRuntime, sessionId: string | undefined, { command, timeout, background }: BashParams, { cwd, signal }: LocalToolContext) {
+async function bash(runtime: ToolRuntime, sessionId: string | undefined, { command, timeout, background }: BashParams,
+  { cwd, signal, recordOutputFile }: LocalToolContext) {
   nonEmpty(command, 'command')
   if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0)) throw new Error('timeout 必须是正数')
   if (background) {
     const job = await runtime.startBashJob(nonEmpty(sessionId ?? '', 'sessionId'), command, cwd, signal, timeout)
     return JSON.stringify({ ...job, message: '后台进程已启动。可用 process 查询状态或日志。' })
   }
-  return runtime.bash(command, cwd, signal, timeout, sessionId)
+  return runtime.bash(command, cwd, signal, timeout, sessionId, recordOutputFile)
 }
 
 async function manageProcess(runtime: ToolRuntime, owner: string | undefined, { action, jobId }: ProcessParams) {
@@ -305,40 +325,66 @@ async function find(runtime: ToolRuntime, { pattern, path = '.', limit = 1000 }:
     if (!pattern.startsWith('/') && !pattern.startsWith('**/')) pattern = '**/' + pattern
   }
   args.push('--', pattern)
-  const output = new OutputLines()
-  let notice: string | undefined
+  const paths: string[] = []
+  let exceededLimit = false
   const result = await runtime.run(command, args, {
     cwd: directory, signal,
     stdout: splitOutput('\0', entry => {
+      if (paths.length === limit) {
+        exceededLimit = true
+        return false
+      }
       const path = entry.replace(/^\.\//, '')
-      if (!output.append(path.includes('\n') || path.includes('\r') ? JSON.stringify(path) : path)) {
-        notice = '已达到 50 KiB 输出上限'
-        return false
-      }
-      if (output.lines.length === limit) {
-        notice = `已达到 ${limit} 条结果上限`
-        return false
-      }
+      paths.push(path.includes('\n') || path.includes('\r') ? JSON.stringify(path) : path)
     }),
   })
-  const text = output.text()
+  const text = paths.join('\n')
   const reachedLimit = result.stopped === '达到结果上限'
   if (result.stderr || (!reachedLimit && result.stopped) || (result.code !== 0 && (!reachedLimit || result.code !== null))) {
     const failure = result.stderr || (!reachedLimit && result.stopped) || `退出码 ${result.code ?? result.signal}`
     throw Object.assign(new Error([text && `部分结果（不完整）\n${text}`, `fd 执行失败：${failure}`].filter(Boolean).join('\n')), result.aborted ? { code: 'interrupted' } : {})
   }
-  return [text || '未找到匹配路径', notice && `[${notice}]`].filter(Boolean).join('\n')
+  return [text || '未找到匹配路径', exceededLimit && `[超过 ${limit} 条结果上限，已省略其余路径]`].filter(Boolean).join('\n')
 }
 
 type RgValue = { text?: string; bytes?: string }
-type RgEvent = { type: string; data: { path: RgValue; lines: RgValue; line_number: number } }
-type Match = { path: string; line: number; text: string }
+type RgEvent = { type: string; data: {
+  path: RgValue; lines: RgValue; line_number: number; absolute_offset?: number; submatches?: { start: number }[]
+} }
+type Match = { path: string; line: number; text: string; byteOffset?: number; column?: number }
 
 function rgText(value: RgValue) {
   return value.text ?? Buffer.from(value.bytes ?? '', 'base64').toString('utf8')
 }
 
-async function grep(runtime: ToolRuntime, params: GrepParams, { cwd, signal }: LocalToolContext) {
+const GREP_PREVIEW_CHARACTERS = 500
+
+function grepHitPreview(text: string, byteStart: number) {
+  const bytes = Buffer.from(text)
+  let start = Math.min(byteStart, bytes.length - 1)
+  if (start < 0) return undefined
+  while (utf8ContinuationByte(bytes[start]!)) start--
+  const previousCR = start > 0 ? bytes.lastIndexOf(13, start - 1) : -1
+  const nextCR = bytes.indexOf(13, start)
+  const lineEnd = nextCR < 0 ? bytes.length : nextCR
+  const lineStart = previousCR + 1
+
+  const leftLimit = 180
+  let windowStart = Math.max(lineStart, start - leftLimit * 4)
+  while (utf8ContinuationByte(bytes[windowStart]!)) windowStart++
+  const leftChars = Array.from(bytes.toString('utf8', windowStart, start)).slice(-leftLimit)
+  const left = leftChars.join('')
+  const leftEllipsis = Buffer.byteLength(left) < start - lineStart ? '…' : ''
+  const rightLimit = GREP_PREVIEW_CHARACTERS - leftChars.length - leftEllipsis.length
+  let windowEnd = Math.min(lineEnd, start + rightLimit * 4)
+  while (utf8ContinuationByte(bytes[windowEnd]!)) windowEnd--
+  const rightChars = Array.from(bytes.toString('utf8', start, windowEnd))
+  const cutRight = windowEnd < lineEnd || rightChars.length > rightLimit
+  const right = rightChars.slice(0, rightLimit - Number(cutRight)).join('') + (cutRight ? '…' : '')
+  return { text: leftEllipsis + left + right, byteStart: start }
+}
+
+async function grep(runtime: ToolRuntime, params: GrepParams, { cwd, signal }: LocalToolContext, toolResultsRoot?: string) {
   const { pattern, path = '.', glob, ignoreCase, literal, context = 0, limit = 100 } = params
   nonEmpty(pattern, 'pattern')
   integer(context, 'context', 0)
@@ -360,11 +406,11 @@ async function grep(runtime: ToolRuntime, params: GrepParams, { cwd, signal }: L
   let limitReached = false
   let bytesReached = false
   const shorten = (text: string) => {
-    if (text.length <= 500) return text
+    if (text.length <= GREP_PREVIEW_CHARACTERS) return text
     let index = 0
     let count = 0
     for (const character of text) {
-      if (++count === 500) {
+      if (++count === GREP_PREVIEW_CHARACTERS) {
         if (index + character.length === text.length) break
         longLine = true
         return text.slice(0, index) + '…'
@@ -380,10 +426,17 @@ async function grep(runtime: ToolRuntime, params: GrepParams, { cwd, signal }: L
       if (event.type !== 'match') return
       const path = rgText(event.data.path)
       const line = event.data.line_number
-      const text = shorten(rgText(event.data.lines).replace(/\r?\n$/, ''))
+      const rawLine = rgText(event.data.lines).replace(/\r?\n$/, '')
+      const shortened = shorten(rawLine)
+      const first = event.data.submatches?.[0]
+      const rowStart = event.data.absolute_offset
+      const preview = shortened !== rawLine && event.data.lines.text !== undefined && first && rowStart !== undefined
+        ? grepHitPreview(rawLine, first.start) : undefined
+      const match: Match = preview && rowStart !== undefined
+        ? { path, line, text: preview.text, byteOffset: rowStart + preview.byteStart } : { path, line, text: shortened }
       const label = stats.isDirectory() ? relative(search, path) : basename(path)
-      matchBytes += Buffer.byteLength(`${label}:${line}: ${text}\n`)
-      matches.push({ path, line, text })
+      matchBytes += Buffer.byteLength(`${label}:${line}: ${match.text}\n`)
+      matches.push(match)
       if (matches.length === limit) limitReached = true
       if (matchBytes > MAX_OUTPUT_BYTES) bytesReached = true
       if (limitReached || bytesReached) return false
@@ -396,6 +449,27 @@ async function grep(runtime: ToolRuntime, params: GrepParams, { cwd, signal }: L
     throw Object.assign(new Error([partial && `部分结果（不完整）\n${partial}`, `rg 执行失败：${result.stopped ?? (result.stderr || `退出码 ${result.code}`)}`].filter(Boolean).join('\n')), result.aborted ? { code: 'interrupted' } : {})
   }
   if (!matches.length) return '未找到匹配项'
+
+  const longMatches = new Map<string, Match[]>()
+  for (const match of matches) {
+    if (match.byteOffset === undefined) continue
+    const sameFile = longMatches.get(match.path)
+    if (sameFile) sameFile.push(match)
+    else longMatches.set(match.path, [match])
+  }
+  for (const [path, hits] of longMatches) {
+    try {
+      const archived = toolResultsRoot !== undefined && await isArchivedToolResult(toolResultsRoot, path)
+      const positions = await locateTextMatchPositions(path, hits.map(hit => hit.byteOffset!), archived, signal)
+      for (const hit of hits) {
+        const position = positions.get(hit.byteOffset!)
+        if (position) {
+          hit.line = position.offset
+          hit.column = position.column
+        }
+      }
+    } catch { signal.throwIfAborted() }
+  }
 
   const output = new OutputLines()
   let contextPath: string | undefined
@@ -414,9 +488,11 @@ async function grep(runtime: ToolRuntime, params: GrepParams, { cwd, signal }: L
     }
     const start = lines.length ? Math.max(1, match.line - context) : match.line
     const end = lines.length ? Math.max(match.line, Math.min(lines.length, match.line + context)) : match.line
+    const locator = match.column === undefined ? ''
+      : ` [read ${JSON.stringify({ path: match.path, offset: match.line, column: match.column })}]`
     let full = false
     for (let line = start; line <= end; line++) {
-      const row = line === match.line ? `${label}:${line}: ${match.text}` : `${label}-${line}- ${shorten(lines[line - 1]!)}`
+      const row = line === match.line ? `${label}:${line}: ${match.text}${locator}` : `${label}-${line}- ${shorten(lines[line - 1]!)}`
       if (!output.append(row)) {
         full = true
         break
@@ -432,11 +508,11 @@ async function grep(runtime: ToolRuntime, params: GrepParams, { cwd, signal }: L
     output.text(),
     limitReached && `[已达到 ${limit} 条命中上限]`,
     bytesReached && '[已达到 50 KiB 输出上限]',
-    longLine && '[部分行已截断至 500 字符]',
+    longLine && '[部分行已截断至 500 字符，可用 read 按显示的位置读取]',
   ].filter(Boolean).join('\n')
 }
 
-async function ls({ path, limit = 500 }: LsParams, { cwd, signal }: LocalToolContext) {
+async function ls({ path, limit = 500 }: LsParams, { cwd, signal }: LocalToolContext, retainOutput: boolean) {
   const directory = pathFrom(cwd, path || '.')
   const maxEntries = Math.max(1, Math.floor(limit))
   return readWithAbort(signal, async () => {
@@ -448,7 +524,7 @@ async function ls({ path, limit = 500 }: LsParams, { cwd, signal }: LocalToolCon
     signal.throwIfAborted()
     const entries = await readdir(directory).catch(error => { throw new Error(`无法读取目录：${directory}`, { cause: error }) })
     entries.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))
-    const output = new OutputLines()
+    const output = new OutputLines(retainOutput ? Infinity : MAX_OUTPUT_BYTES)
     let count = 0
     let bytesReached = false
     const notices: string[] = []
@@ -468,15 +544,15 @@ async function ls({ path, limit = 500 }: LsParams, { cwd, signal }: LocalToolCon
   })
 }
 
-export function createLocalTools(runtime: ToolRuntime, sessionId?: string) {
+export function createLocalTools(runtime: ToolRuntime, sessionId?: string, toolResultsRoot?: string) {
   return {
-    read,
-    ls,
+    read: (params: ReadParams, context: LocalToolContext) => read(params, context, toolResultsRoot),
+    ls: (params: LsParams, context: LocalToolContext) => ls(params, context, toolResultsRoot !== undefined),
     write,
     edit,
     bash: (params: BashParams, context: LocalToolContext) => bash(runtime, sessionId, params, context),
     process: (params: ProcessParams) => manageProcess(runtime, sessionId, params),
     find: (params: FindParams, context: LocalToolContext) => find(runtime, params, context),
-    grep: (params: GrepParams, context: LocalToolContext) => grep(runtime, params, context),
+    grep: (params: GrepParams, context: LocalToolContext) => grep(runtime, params, context, toolResultsRoot),
   }
 }

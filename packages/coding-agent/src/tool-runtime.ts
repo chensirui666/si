@@ -4,10 +4,38 @@ import { chmod, mkdtemp, open, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { readToolOutputRange } from './tool-result-retention.js'
 
 export const MAX_OUTPUT_BYTES = 50 * 1024
 export const MAX_OUTPUT_LINES = 2000
 const MAX_FINISHED_JOBS = 100
+// UTF-8 needs at most three bytes per UTF-16 code unit. Beyond this size the text
+// cannot fit the 12,500-token estimate at four code units per token.
+const MAX_INLINE_BASH_BYTES = 150_000
+export const MAX_BASH_EXTENSION_BYTES = 4 * 1024 * 1024
+
+export type ToolOutputFile = { path: string; size: number }
+export type BashCapture = {
+  status: string
+  nested?: true
+  source?: ToolOutputFile
+  overflow?: true
+  legacyNestedContent?: string
+}
+export type BashOutputMode = { nested?: boolean; record(capture: BashCapture): void }
+const bashCapture = Symbol('Bash capture')
+
+export function markBashCapture(capture: BashCapture) {
+  return { [bashCapture]: capture }
+}
+
+export function getBashCapture(details: readonly unknown[]) {
+  for (const detail of details) {
+    if (detail && typeof detail === 'object' && bashCapture in detail) {
+      return (detail as ReturnType<typeof markBashCapture>)[bashCapture]
+    }
+  }
+}
 
 export type RunningBashJob = { jobId: string; command: string; status: 'running' }
 export type FinishedBashJob = {
@@ -272,11 +300,11 @@ export class ToolRuntime {
     }))
   }
 
-  bash(command: string, cwd: string, signal: AbortSignal, timeout = 240, sessionId?: string): Promise<string> {
-    return this.runWithSavedOutput('/bin/bash', ['-c', command], cwd, signal, timeout, undefined, sessionId)
+  bash(command: string, cwd: string, signal: AbortSignal, timeout = 240, sessionId?: string, outputMode?: BashOutputMode): Promise<string> {
+    return this.runWithSavedOutput('/bin/bash', ['-c', command], cwd, signal, timeout, undefined, sessionId, outputMode)
   }
 
-  async gitReadOnly([verb, ...options]: string[], cwd: string, signal: AbortSignal, timeout = 30, sessionId?: string): Promise<string> {
+  async gitReadOnly([verb, ...options]: string[], cwd: string, signal: AbortSignal, timeout = 30, sessionId?: string, outputMode?: BashOutputMode): Promise<string> {
     const deadline = performance.now() + timeout * 1000
     const env = {
       PATH: '/usr/bin:/bin',
@@ -307,12 +335,15 @@ export class ToolRuntime {
     const flags = verb === 'diff' ? ['--no-ext-diff', '--no-textconv', '--ignore-submodules=all'] : ['--ignore-submodules=all']
     const remaining = (deadline - performance.now()) / 1000
     if (remaining <= 0) throw new Error(`执行超时（${timeout} 秒）`)
-    return this.runWithSavedOutput('git', [...config, ...filters, verb!, ...flags, ...options], cwd, signal, remaining, env, sessionId)
+    return this.runWithSavedOutput('git', [...config, ...filters, verb!, ...flags, ...options], cwd, signal, remaining, env, sessionId, outputMode)
   }
 
-  private runWithSavedOutput(command: string, args: string[], cwd: string, signal: AbortSignal, timeout?: number, env?: NodeJS.ProcessEnv, sessionId?: string): Promise<string> {
+  private runWithSavedOutput(command: string, args: string[], cwd: string, signal: AbortSignal, timeout?: number,
+    env?: NodeJS.ProcessEnv, sessionId?: string, outputMode?: BashOutputMode): Promise<string> {
     return this.active(signal, async activeSignal => {
-      const path = join(await this.temporaryDirectory(sessionId), `bash-${randomUUID()}.txt`)
+      const nested = outputMode?.nested
+      // Top-level captures are consumed while a session may already be closing.
+      const path = join(await this.temporaryDirectory(outputMode && !nested ? undefined : sessionId), `bash-${randomUUID()}.txt`)
       const file = await open(path, 'wx+', 0o600)
       let keep = false
       try {
@@ -320,8 +351,39 @@ export class ToolRuntime {
           cwd, signal: activeSignal, outputFd: file.fd, processGroup: true, timeout, env,
         })
         const size = (await file.stat()).size
-        const bytes = Buffer.alloc(Math.min(size, MAX_OUTPUT_BYTES))
-        await file.read({ buffer: bytes, position: size - bytes.length })
+        const status = result.stopped ?? (result.code === null ? `进程因 ${result.signal} 结束` : `退出码 ${result.code}`)
+        const trailer = [result.stderr, status].filter(Boolean).join('\n')
+        const record = (value: Omit<BashCapture, 'status' | 'nested'> = {}) =>
+          outputMode?.record({ ...value, status, ...(nested && { nested: true }) })
+        const finish = (text: string) => {
+          if (result.code !== 0 || result.stopped) throw Object.assign(new Error(text), result.aborted ? { code: 'interrupted' } : {})
+          return text
+        }
+        if (outputMode && size <= (nested ? MAX_BASH_EXTENSION_BYTES : MAX_INLINE_BASH_BYTES)) {
+          const bytes = await readToolOutputRange(file, 0, size)
+          record()
+          return finish([bytes.toString('utf8'), trailer].filter(Boolean).join('\n'))
+        }
+        if (outputMode && !nested) {
+          const head = await readToolOutputRange(file, 0, 1_500 * 4)
+          const tail = await readToolOutputRange(file, size - 500 * 4, 500 * 4)
+          const prefix = Array.from(head.toString('utf8')).slice(0, 1_500).join('')
+          const suffix = Array.from(`${decodeTail(tail)}\n${trailer}`).slice(-500).join('')
+          let notice = '[工具结果中间已省略]'
+          try {
+            const end = Buffer.from('\n' + trailer)
+            const { bytesWritten } = await file.write(end, 0, end.length, size)
+            if (bytesWritten !== end.length) throw new Error('未完整写入退出状态')
+            record({ source: { path, size: size + bytesWritten }, overflow: true })
+            keep = true
+          } catch {
+            record({ overflow: true })
+            notice = '[工具结果中间已省略，原文未保存。]'
+          }
+          return finish([prefix, notice, suffix].join('\n'))
+        }
+        const length = Math.min(size, MAX_OUTPUT_BYTES)
+        const bytes = await readToolOutputRange(file, size - length, length)
         let output = decodeTail(bytes)
         const lines = output.split('\n')
         const trailingNewline = lines.at(-1) === '' ? 1 : 0
@@ -330,11 +392,12 @@ export class ToolRuntime {
           output += `\n[输出已截断] 完整输出已保存到 ${path}`
           keep = true
         }
-        if (result.stderr) output = [output, result.stderr].filter(Boolean).join('\n')
-        const status = result.stopped ?? (result.code === null ? `进程因 ${result.signal} 结束` : `退出码 ${result.code}`)
-        const text = [output, status].filter(Boolean).join('\n')
-        if (result.code !== 0 || result.stopped) throw Object.assign(new Error(text), result.aborted ? { code: 'interrupted' } : {})
-        return text
+        const text = [output, trailer].filter(Boolean).join('\n')
+        if (outputMode) {
+          record({ source: { path, size }, overflow: true, legacyNestedContent: text })
+          return finish(status)
+        }
+        return finish(text)
       } finally {
         await file.close()
         if (!keep) await rm(path, { force: true })

@@ -117,6 +117,7 @@ export class ExtensionRuntime {
     private readonly report: (message: string, error: unknown) => void = console.error) {}
 
   has(type: Hook) { return !!this.hooks.get(type)?.length }
+  snapshot(type: Hook) { return [...this.hooks.get(type) ?? []] }
   tools() { return [...this.registeredTools.values()].map(item => item.tool) }
 
   async initialize(ctx: ExtensionContext, reserved: readonly string[]) {
@@ -182,9 +183,9 @@ export class ExtensionRuntime {
 
   async chain<K extends Hook, S>(type: K, ctx: ExtensionContext, initial: S,
     eventFor: (state: S) => ExtensionEvents[K], apply: (state: S, event: Event<K>, result: Result<K>) => S,
-    options: { runId?: string; stop?: (state: S) => boolean; onError?: (state: S) => S; observe?: boolean } = {}): Promise<S> {
+    options: { runId?: string; stop?: (state: S) => boolean; onError?: (state: S) => S; observe?: boolean; handlers?: readonly Registration[] } = {}): Promise<S> {
     let state = initial
-    for (const { owner: { path }, fn } of [...this.hooks.get(type) ?? []]) {
+    for (const { owner: { path }, fn } of options.handlers ?? this.snapshot(type)) {
       if (!terminalHooks.has(type) && ctx.signal?.aborted) break
       const data = eventFor(state)
       try {

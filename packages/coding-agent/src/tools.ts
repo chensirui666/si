@@ -4,10 +4,10 @@ import type { ExecutableTool } from '@agent-learning/agent'
 import type { Tool, ToolResultMessage } from '@agent-learning/model'
 import { realpath } from 'node:fs/promises'
 import { createLocalTools, pathFrom, type LocalToolContext } from './local-tools.js'
+import { markBashCapture, type ToolRuntime } from './tool-runtime.js'
 import type { MemoryProject, MemoryStore } from './memory-store.js'
 import type { McpToolBinding } from './mcp/manager.js'
 import type { WebTools } from './web-tools.js'
-import type { ToolRuntime } from './tool-runtime.js'
 import { planBashDescription, planGitArgs } from './plan-mode.js'
 
 const readParameters = Type.Object({
@@ -109,7 +109,7 @@ const promptSnippets: Record<string, string> = {
   bash: '在当前工作目录执行 Bash 命令，默认前台限时 240 秒。传入 background: true 可在后台运行。',
   process: '列出当前会话的后台 Bash 任务，按编号查状态、读日志或停止。',
   edit: '通过精确匹配原文来修改文件，一次调用可修改同一文件中多处互不重叠的内容。',
-  grep: '搜索文件内容，返回文件路径、行号、命中文本及可选的上下文。',
+  grep: '搜索文件内容，返回文件路径、行号、命中文本及可选的上下文。长行返回命中附近的片段和可直接交给 read 的参数。',
   web_search: '搜索网页，返回标题、链接和相关片段。',
   web_fetch: '获取指定公网网页的正文。',
 }
@@ -129,19 +129,24 @@ export type WebFetchParams = Static<typeof webFetchParameters>
 
 function executable<Schema extends TSchema>(
   declaration: Tool<Schema>,
-  execute: (params: Static<Schema>, context: LocalToolContext) => Promise<string | ToolResultMessage['content']>,
+  execute: (params: Static<Schema>, context: LocalToolContext & { recordDetails: (details: unknown) => void }) => Promise<string | ToolResultMessage['content']>,
   cwd: string,
   fileKind?: 'read' | 'modified',
+  retainOutput = false,
 ): CodingTool {
   return {
     ...declaration,
     promptSnippet: promptSnippets[declaration.name],
-    async execute(args, { signal, recordDetails }) {
+    async execute(args, { signal, recordDetails, nestedToolCallId }) {
       try {
         signal.throwIfAborted()
         if (!Check(declaration.parameters, args)) throw new Error(`${declaration.name} 工具参数不符合声明`)
-        return await execute(args, { cwd, signal,
+        return await execute(args, { cwd, signal, recordDetails,
           ...(fileKind && { recordFileOperation: path => recordDetails({ kind: fileKind, path }) }),
+          ...(retainOutput && { recordOutputFile: {
+            nested: nestedToolCallId !== undefined,
+            record: capture => recordDetails(markBashCapture(capture)),
+          } }),
         })
       } catch (error) {
         if (signal.aborted && (error === signal.reason || (error instanceof Error && error.name === 'AbortError' && error.cause === signal.reason))) {
@@ -153,18 +158,19 @@ function executable<Schema extends TSchema>(
   }
 }
 
-export function createTools(runtime: ToolRuntime, web: WebTools, cwd: string, sessionId?: string): CodingTool[] {
-  const local = createLocalTools(runtime, sessionId)
-  const planBash = executable({ ...declarations.bash, description: planBashDescription }, async ({ command, timeout }, { cwd, signal }) => {
+export function createTools(runtime: ToolRuntime, web: WebTools, cwd: string, sessionId?: string, toolResultsRoot?: string): CodingTool[] {
+  const local = createLocalTools(runtime, sessionId, toolResultsRoot)
+  const retainOutput = toolResultsRoot !== undefined
+  const planBash = executable({ ...declarations.bash, description: planBashDescription }, async ({ command, timeout }, { cwd, signal, recordOutputFile }) => {
     const args = planGitArgs(command)
     if (!args) throw new Error(planBashDescription)
     if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0)) throw new Error('timeout 必须是正数')
-    return runtime.gitReadOnly(args, cwd, signal, timeout, sessionId)
-  }, cwd)
+    return runtime.gitReadOnly(args, cwd, signal, timeout, sessionId, recordOutputFile)
+  }, cwd, undefined, retainOutput)
   planBash.promptSnippet = planBashDescription
   return [
     executable(declarations.read, local.read, cwd, 'read'),
-    { ...executable(declarations.bash, local.bash, cwd), planVersion: planBash },
+    { ...executable(declarations.bash, local.bash, cwd, undefined, retainOutput), planVersion: planBash },
     executable(declarations.process, local.process, cwd),
     executable(declarations.edit, local.edit, cwd, 'modified'),
     executable(declarations.write, local.write, cwd, 'modified'),

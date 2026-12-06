@@ -7,7 +7,10 @@ import { resolve } from 'node:path'
 import { Agent } from '@agent-learning/agent'
 import type { AgentEvent, AgentRunInput } from '@agent-learning/agent'
 import { IMAGE_BUDGET_BYTES, defaultSelection, estimateContextTokens, findModel, omittedToolImageIndexes, sameSelection, stream } from '@agent-learning/model'
-import type { AssistantMessage, ContextEstimate, JsonObject, ModelContext, ModelDiscovery, ModelEvent, ModelInfo, ModelSelection, ModelStreamOptions, ReasoningEffort } from '@agent-learning/model'
+import type { AssistantMessage, ContextEstimate, JsonObject, ModelContext, ModelDiscovery, ModelEvent, ModelInfo, ModelSelection, ModelStreamOptions, ReasoningEffort, ToolResultMessage } from '@agent-learning/model'
+import { ToolResultRetention } from './tool-result-retention.js'
+import { getBashCapture } from './tool-runtime.js'
+import { getFetchPresentation } from './web-tools.js'
 import { buildModelHistory, createSummaryContext, prepareCompaction } from './compaction.js'
 import { loadProjectContextFiles, ProjectContextOverflow, type ProjectContextFile } from './project-context.js'
 import { SessionWriteError, runSelection, submissionReceipt, type ContextMeterState, type SessionPersistence, type StoredRun } from './session-store.js'
@@ -25,7 +28,7 @@ import { projectMemoryLines, type MemoryProject, type MemoryStore, type ProjectM
 import { beforeStart, requestMessages, toolHooks } from './extensions/dispatch.js'
 import { ExtensionRuntime, extensionMessage, object, type ExtensionContext, type ExtensionEntry, type ExtensionEvents, type ExtensionMessage } from './extensions/runtime.js'
 import { isPermissionMode, type PermissionMode } from './permissions.js'
-import { access } from 'node:fs/promises'
+import { access, rm } from 'node:fs/promises'
 import { ATTACHMENT_TTL_MS, type AttachmentScope, type SessionAttachments } from './session-attachments.js'
 import { ReferenceInputError, prepareSessionReferences, removeReferenceSnapshots } from './session-references.js'
 import { generateSessionTitle, temporarySessionTitle } from './session-title.js'
@@ -113,6 +116,7 @@ export class AgentSession {
   private closing?: Promise<void>
   private readonly runtime?: ExtensionRuntime
   private readonly sessionId: string
+  private readonly toolResultRetention: ToolResultRetention
   private cwd?: string
   private readonly handled = new Map<string, { input: SubmissionInput; result: SubmissionHandled }>()
   private readonly approvedPlans = new Map<string, SubmissionAccepted>()
@@ -160,6 +164,7 @@ export class AgentSession {
     questionWait?: () => Promise<QuestionWaitSettings>
     attachments?: SessionAttachments
     referenceDirectory?: string
+    toolResultsRoot?: string
     isWorkspaceRegistered?: (id: string) => Promise<boolean>
     resolveWorkspaceDirectory?: (id: string) => Promise<string>
     tools?: (cwd: string) => CodingTool[]
@@ -174,6 +179,7 @@ export class AgentSession {
     memory?: { store: MemoryStore; settings: () => Promise<MemorySettings> }
   }) {
     this.sessionId = options.persistence?.summary.id ?? options.sessionId ?? randomUUID()
+    this.toolResultRetention = new ToolResultRetention(options.toolResultsRoot)
     if (options.extensions?.length) this.runtime = new ExtensionRuntime(options.extensions, options.reportExtensionError)
     const history = options.persistence?.history
     this.state.permissionMode = history?.permissionMode ?? options.permissionMode ?? 'normal'
@@ -2034,6 +2040,7 @@ export class AgentSession {
       this.updateTask({ ...running, assistantMessageId: messageId, phase: 'model', activeTools: [],
         retry: { ...retry, ...(incomplete && { incomplete: true }) } })
     }) })
+    const uncommittedArchives = new Map<ToolResultMessage, string>()
     const unsubscribe = agent.subscribe(event => {
       if (event.type === 'model') {
         const frame = this.frame(event.event)
@@ -2092,6 +2099,7 @@ export class AgentSession {
 
       activeTools = activeTools.filter(item => item.contentIndex !== event.contentIndex)
       if (!this.options.persistence) {
+        uncommittedArchives.delete(event.result)
         for (const tool of this.mcpSearchLoads(event, signal) ?? []) this.loadedMcpTools.set(mcpToolKey(tool), tool)
       }
       const assistantIndex = this.state.messages.findIndex(entry => entry.id === messageId)
@@ -2117,6 +2125,7 @@ export class AgentSession {
         try {
           this.save({ messages: [result], mcpToolLoads: this.mcpSearchLoads(checkpoint, signal),
             ...(waiter?.outcome && { questions: [waiter.outcome] }) })
+          uncommittedArchives.delete(checkpoint.result)
           if (waiter?.outcome) {
             this.questions.set(waiter.batch.id, waiter.outcome)
             this.questionWaiters.delete(waiter.batch.id)
@@ -2124,6 +2133,10 @@ export class AgentSession {
             waiter.confirm(true)
           }
         } catch (error) {
+          // An ambiguous COMMIT may already reference this file. Other tools in the batch still have uncommitted files.
+          if (error instanceof SessionWriteError && error.reason === 'unconfirmed' && error.writeAttempted) {
+            uncommittedArchives.delete(checkpoint.result)
+          }
           waiter?.confirm(false)
           this.noteFailure(error, 'tool-result', checkpoint.executed ? result.toolCall : undefined)
           throw error
@@ -2156,16 +2169,37 @@ export class AgentSession {
         if (this.options.persistence && project) memorySourceTool = createMemorySourceTool({ store: memoryStore, project,
           readSession: id => this.readMemorySession(memoryStore, project, id) })
       }
-      const hooks = runtime && toolHooks(runtime, ctx, runId, tool => Boolean((tool as CodingTool | undefined)?.preserveFailure))
+      const hooks = toolHooks(runtime, ctx, runId, tool => Boolean((tool as CodingTool | undefined)?.preserveFailure),
+        (_call, details) => getFetchPresentation(details) !== undefined)
       const options: Omit<AgentRunInput, 'context'> = {
         model, reasoningEffort, tools, signal, prepareContext, finalizeContext, afterStep: scheduled || !this.options.persistence ? undefined : afterStep, beforeToolCall,
         resolveNestedTools, discoverNestedTools, saveNestedToolCheckpoint,
-        prepareToolCall: hooks?.prepareToolCall ?? (async (call, tool, nested) => ({
+        prepareToolCall: runtime ? hooks.prepareToolCall : (async (call, tool, nested) => ({
           arguments: call.arguments,
           ...(nested && !(tool.validateArguments?.(call.arguments) ?? Check(tool.parameters, call.arguments))
             && { denial: '工具参数不符合声明。' }),
         })),
-        rewriteToolResult: hooks?.rewriteToolResult,
+        rewriteToolResult: hooks.rewriteToolResult,
+        finalizeToolResult: async (result, details, sourceHandled, contentRewritten) => {
+          const source = getBashCapture(details)?.source
+          const web = getFetchPresentation(details)
+          const previewText = !contentRewritten ? web?.previewText : undefined
+          const notice = previewText === undefined ? web?.notice : [web?.notice, ...result.content.slice(1).flatMap(
+            block => block.type === 'text' ? [block.text] : [],
+          )].filter(Boolean).join('\n')
+          let archive: string | undefined
+          try {
+            const finalized = await this.toolResultRetention.retain(result, this.sessionId, sourceHandled ? undefined : source, {
+              recordArchive: path => { archive = path },
+              ...(web && { archiveLabel: contentRewritten ? '扩展处理后的结果' : '本次取得的正文和获取状态', notice }),
+              ...(web?.previewText !== undefined && !sourceHandled && { previewText, forceArchive: true }),
+            })
+            if (archive) uncommittedArchives.set(finalized, archive)
+            return finalized
+          } finally {
+            if (source) await rm(source.path, { force: true }).catch(() => {})
+          }
+        },
         resolveTools: () => roundTools, saveToolCheckpoint: this.options.persistence ? saveToolCheckpoint : undefined,
         ...(runtime && {
           observe: <K extends keyof ExtensionEvents>(type: K, event: ExtensionEvents[K]) =>
@@ -2232,6 +2266,9 @@ export class AgentSession {
       terminalEntry = this.fail(model, messageId, signal.aborted ? '本次生成已取消' : '模型调用意外中断，请重新发送', signal.aborted)
     } finally {
       unsubscribe()
+      for (const path of uncommittedArchives.values()) {
+        await rm(path, { force: true }).catch(error => console.error('未能清理未提交的工具结果归档', error))
+      }
       if (stagedSteering.length && this.failure?.reason !== 'unconfirmed') {
         await removeReferenceSnapshots(stagedSteering.flatMap(({ entry }) => entry.references ?? []))
       }

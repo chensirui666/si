@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Credentials } from '@agent-learning/credentials'
 import { createTavilyProvider } from '../src/web-providers.js'
-import { createWebTools } from '../../coding-agent/src/web-tools.js'
+import { createWebTools, getFetchPresentation } from '../../coding-agent/src/web-tools.js'
 import { WebSettings } from '../src/web-settings.js'
 import { ToolRuntime } from '../../coding-agent/src/tool-runtime.js'
 
@@ -104,6 +104,24 @@ it('returns mixed URL statuses in input order and caches oversize content within
     await runtime.close()
     await expect(readFile(path!, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
   } finally { await runtime.close() }
+})
+
+it('offers the full fetched page to session processing and supplies a separate page preview', async () => {
+  const context = await setup()
+  const url = 'https://8.8.8.8/'
+  const content = '首' + '中'.repeat(2_000_001) + '尾'
+  const details: unknown[] = []
+  const saveTemporary = vi.fn()
+  const tools = createWebTools({
+    provider: async () => ({ id: 'test', name: 'Test', fetch: async () => [{ url, content }] }),
+  }, { saveTemporary })
+  const result = await tools.web_fetch({ urls: [url], char_limit: 2_000 }, { ...context, recordDetails: detail => details.push(detail) })
+  expect(result).toBe(url + '\n\n成功\n' + content)
+  const preview = getFetchPresentation(details)?.previewText
+  expect(preview).toContain('首')
+  expect(preview).toContain('尾')
+  expect(preview!.length).toBeLessThan(2_600)
+  expect(saveTemporary).not.toHaveBeenCalled()
 })
 
 it('传输普通失败与取消同时到达时，Tavily 仍报告网络失败', async () => {

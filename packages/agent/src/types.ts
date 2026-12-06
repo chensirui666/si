@@ -64,7 +64,9 @@ export type AgentRunInput = {
   afterStep?(reply: AssistantMessage, hasTools: boolean): boolean | Promise<boolean>
   beforeToolCall?(call: ToolCall, tool?: ExecutableTool, nested?: boolean): { code: string; message: string } | undefined
   prepareToolCall?(call: ToolCall, tool: ExecutableTool, nested?: boolean, signal?: AbortSignal): Promise<{ arguments: JsonObject; denial?: string }>
-  rewriteToolResult?(call: ToolCall, result: ToolResultMessage, tool?: ExecutableTool, signal?: AbortSignal): Promise<ToolResultMessage>
+  rewriteToolResult?(call: ToolCall, result: ToolResultMessage, tool: ExecutableTool | undefined, signal: AbortSignal,
+    details: readonly unknown[]): Promise<{ result: ToolResultMessage; sourceHandled?: boolean }>
+  finalizeToolResult?(result: ToolResultMessage, details: readonly unknown[], sourceHandled: boolean, contentRewritten: boolean): Promise<ToolResultMessage>
   observe?<K extends keyof AgentObservations>(type: K, event: AgentObservations[K]): void | Promise<void>
   userMessage?: ModelMessage
   streamOptions?(): Pick<ModelStreamOptions, 'onProviderStreamEvent' | 'onProviderResponse' | 'snapshotPartials'> | undefined

@@ -32,6 +32,7 @@ export async function startModelServer({ deferTitles = false } = {}) {
   let nextFailure: { status: number; retryAfter?: string; code?: string } | undefined
   let rejectNext = false
   const server = createServer(async (request, response) => {
+    request.setEncoding('utf8')
     let body = ''
     for await (const chunk of request) body += String(chunk)
     const parsed = JSON.parse(body) as RequestBody

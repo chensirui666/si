@@ -266,6 +266,7 @@ it('提交状态不明时保留待核对状态，重启后读取实际已提交�
     try {
       expect(() => store.save(summary.id, { summary, run, messages: [user] })).toThrow(/保存状态未确认/)
       expect(() => store.loadSession(summary.id)).toThrow(/无法读取完整会话历史/)
+      expect(() => store.save(summary.id, {})).toThrow(expect.objectContaining({ reason: 'unconfirmed', writeAttempted: false }))
     } finally { interrupted.mockRestore(); store.close() }
     const reopened = SessionStore.open(path)
     try { expect(reopened.loadSession(summary.id)?.messages).toEqual([user]) }
