@@ -1,4 +1,4 @@
-import type { ModelSelection } from '@agent-learning/model'
+import type { ContextEstimate, ModelSelection } from '@agent-learning/model'
 import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
@@ -23,6 +23,13 @@ export type StoredRun = Omit<RunRecord, 'restored'> & {
   text: string; finalText?: string; acceptedSeq: number; firstPermissionMode?: PermissionMode; approvedPlanId?: string
   attachmentIds?: string[]; referenceSessionIds?: string[]; firstTitle?: string; mode?: SubmissionInput['mode']; goal?: GoalRun
 }
+export type ContextMeterState = {
+  selection: ModelSelection
+  compactionId?: string
+  lastMessageId?: string
+  usage: { tokens: number; contextWindow: number; breakdown: ContextEstimate }
+  anchor?: { input: number; estimate: number; configFingerprint: string; messagesFingerprint: string; messageCount: number }
+}
 export type SessionHistory = {
   summary: SessionSummary
   runs: StoredRun[]
@@ -35,6 +42,7 @@ export type SessionHistory = {
   pending?: PendingSubmission[]
   questions?: UserQuestionBatch[]
   modelSelection?: ModelSelection
+  contextMeterState?: ContextMeterState
   goal?: GoalRecord
   goalWork?: GoalWork
 }
@@ -61,6 +69,7 @@ type SessionWrite = {
   nestedToolCall?: NestedToolCallRecord
   mcpToolLoads?: readonly McpToolIdentity[]
   compaction?: CompactionRecord
+  contextMeterState?: ContextMeterState | null
   modelSelection?: ModelSelection
   permissionMode?: PermissionMode
   plan?: PlanState | null
@@ -106,6 +115,7 @@ function transcriptMessages(messages: ConversationMessage[]): SessionTranscript[
   })
 }
 
+const contextMeterColumn = 'context_meter_state TEXT CHECK(json_valid(context_meter_state))'
 const schema = `
   CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY, staged_session TEXT, workspace_id TEXT, draft_id TEXT, uploaded_at INTEGER NOT NULL,
@@ -116,7 +126,8 @@ const schema = `
     FOREIGN KEY (bound_session, bound_message) REFERENCES messages(session_id, id)
   ) STRICT;
   CREATE TABLE IF NOT EXISTS sessions (
-    id TEXT PRIMARY KEY, workspaceId TEXT NOT NULL, name TEXT NOT NULL, createdAt TEXT NOT NULL
+    id TEXT PRIMARY KEY, workspaceId TEXT NOT NULL, name TEXT NOT NULL, createdAt TEXT NOT NULL,
+    ${contextMeterColumn}
   ) STRICT;
   CREATE TABLE IF NOT EXISTS model_selections (
     scope TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id), data TEXT NOT NULL CHECK(json_valid(data)),
@@ -239,7 +250,33 @@ function summaryFrom(row: Row): SessionSummary {
 
 function hasText(value: unknown): value is string { return typeof value === 'string' && Boolean(value.trim()) }
 
-function isCount(value: number): boolean { return Number.isSafeInteger(value) && value >= 0 }
+function isCount(value: unknown): value is number { return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 }
+
+function validModelSelection(value: unknown): value is ModelSelection {
+  return object(value) && typeof value.provider === 'string' && !!value.provider && typeof value.modelId === 'string' && !!value.modelId
+    && (value.reasoningEffort === undefined || typeof value.reasoningEffort === 'string')
+}
+
+const sha256Hex = /^[a-f0-9]{64}$/
+
+function parseContextMeterState(raw: SQLOutputValue | undefined): ContextMeterState | undefined {
+  if (typeof raw !== 'string') return
+  let state: ContextMeterState
+  try { state = JSON.parse(raw) }
+  catch { return }
+  if (!object(state) || !validModelSelection(state.selection)
+    || (state.compactionId !== undefined && !hasText(state.compactionId))
+    || (state.lastMessageId !== undefined && !hasText(state.lastMessageId))) return
+  const { usage } = state
+  if (!object(usage) || !isCount(usage.tokens) || !isCount(usage.contextWindow) || usage.contextWindow === 0) return
+  const { breakdown } = usage
+  if (!object(breakdown) || !isCount(breakdown.systemTokens) || !isCount(breakdown.toolsTokens) || !isCount(breakdown.messageTokens)) return
+  const { anchor } = state
+  if (anchor !== undefined && (!object(anchor) || !isCount(anchor.input) || !isCount(anchor.estimate) || !isCount(anchor.messageCount)
+    || typeof anchor.configFingerprint !== 'string' || !sha256Hex.test(anchor.configFingerprint)
+    || typeof anchor.messagesFingerprint !== 'string' || !sha256Hex.test(anchor.messagesFingerprint))) delete state.anchor
+  return state
+}
 
 function validGoal(goal: GoalRecord, sessionId: string, id: SQLOutputValue): boolean {
   return goal?.sessionId === sessionId && goal.id === id && hasText(goal.id) && hasText(goal.objective)
@@ -346,7 +383,8 @@ export class SessionStore {
       db = new DatabaseSync(path)
       db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; BEGIN EXCLUSIVE;')
       db.exec(schema)
-      if (db.prepare('PRAGMA user_version').get()?.user_version === 0) {
+      const version = Number(db.prepare('PRAGMA user_version').get()?.user_version)
+      if (version === 0) {
         const legacy = db.prepare(`SELECT id, name, (SELECT json_extract(data, '$.text') FROM runs
           WHERE session_id = sessions.id AND json_extract(data, '$.kind') = 'task' ORDER BY seq LIMIT 1) AS first
           FROM sessions WHERE name GLOB '会话 [0-9]*'`).all()
@@ -354,7 +392,12 @@ export class SessionStore {
         for (const { id, name, first } of legacy) if (typeof name === 'string' && numberedSessionTitle.test(name)) {
           update.run((typeof first === 'string' && temporarySessionTitle(first)) || '新会话', id!)
         }
-        db.exec('PRAGMA user_version=1')
+      }
+      if (version < 2) {
+        if (!db.prepare('PRAGMA table_info(sessions)').all().some(column => column.name === 'context_meter_state')) {
+          db.exec(`ALTER TABLE sessions ADD COLUMN ${contextMeterColumn}`)
+        }
+        db.exec('PRAGMA user_version=2')
       }
       db.exec('COMMIT')
       return new SessionStore(db)
@@ -390,7 +433,7 @@ export class SessionStore {
       WHERE session_id = ? AND assistant_message_id = ? AND content_index = ? AND id = ?`).run(encoded, ...key)
   }
 
-  save(sessionId: string, { summary, name, attachments, run, runId = run?.id, messages, nestedToolCall, pending, questions, mcpToolLoads, compaction, modelSelection, defaultSelection, permissionMode, plan, planCommand, scheduledSubmission, delegatedItem, goal, goalWork }: SessionWrite) {
+  save(sessionId: string, { summary, name, attachments, run, runId = run?.id, messages, nestedToolCall, pending, questions, mcpToolLoads, compaction, contextMeterState, modelSelection, defaultSelection, permissionMode, plan, planCommand, scheduledSubmission, delegatedItem, goal, goalWork }: SessionWrite) {
     return this.write(() => {
       if (summary) {
         this.db.prepare('INSERT INTO sessions (id, workspaceId, name, createdAt) VALUES (?, ?, ?, ?)')
@@ -469,6 +512,10 @@ export class SessionStore {
         this.db.prepare(`INSERT INTO compactions (session_id, run_id, id, data) VALUES (?, ?, ?, ?)
           ON CONFLICT(session_id, id) DO UPDATE SET data = excluded.data`)
           .run(sessionId, runId!, compaction.id, JSON.stringify(compaction))
+      }
+      if (contextMeterState !== undefined) {
+        this.db.prepare('UPDATE sessions SET context_meter_state = ? WHERE id = ?')
+          .run(contextMeterState === null ? null : JSON.stringify(contextMeterState), sessionId)
       }
       if (modelSelection || defaultSelection) {
         const upsert = this.db.prepare(`INSERT INTO model_selections (scope, session_id, data) VALUES (?, ?, ?)
@@ -643,11 +690,8 @@ export class SessionStore {
   private readSelection(scope: string): ModelSelection | undefined {
     const row = this.db.prepare('SELECT data FROM model_selections WHERE scope = ?').get(scope)
     if (!row) return
-    const selection = JSON.parse(String(row.data)) as ModelSelection
-    if (!selection || typeof selection.provider !== 'string' || !selection.provider || typeof selection.modelId !== 'string'
-      || !selection.modelId || (selection.reasoningEffort !== undefined && typeof selection.reasoningEffort !== 'string')) {
-      throw new Error('Invalid model selection')
-    }
+    const selection: unknown = JSON.parse(String(row.data))
+    if (!validModelSelection(selection)) throw new Error('Invalid model selection')
     return selection
   }
 
@@ -957,6 +1001,7 @@ export class SessionStore {
     const compactionIds = new Set(compactions.map(item => item.id))
     if (runs.some(run => run.kind === 'task' ? !seen.has(run.id) : !compactionIds.has(run.id))) throw new Error('Missing submitted record')
     const modelSelection = this.readSelection(summary.id)
+    const contextMeterState = parseContextMeterState(this.db.prepare('SELECT context_meter_state FROM sessions WHERE id = ?').get(summary.id)?.context_meter_state)
     const permission = this.db.prepare('SELECT mode FROM session_permissions WHERE session_id = ?').get(summary.id)
     const permissionMode = permission ? permission.mode : 'normal'
     if (!isPermissionMode(permissionMode)) throw new Error('Invalid session permission mode')
@@ -1006,7 +1051,8 @@ export class SessionStore {
         return batch
       })
     return { summary, runs, messages, compactions, permissionMode, ...(nestedToolCalls.length && { nestedToolCalls }), ...(planCommands.length && { planCommands }),
-      ...(modelSelection && { modelSelection }), ...(plan && { plan }), ...(pending.length && { pending }), ...(questions.length && { questions }),
+      ...(modelSelection && { modelSelection }), ...(contextMeterState && { contextMeterState }),
+      ...(plan && { plan }), ...(pending.length && { pending }), ...(questions.length && { questions }),
       ...(goal && { goal }), ...(goalWork && { goalWork }) }
   }
 }

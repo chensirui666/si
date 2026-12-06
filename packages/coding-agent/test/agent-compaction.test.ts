@@ -146,6 +146,62 @@ describe('AgentSession compaction', () => {
     expect(JSON.stringify(contexts.at(-1)!.messages)).not.toContain('u'.repeat(1600))
   })
 
+  it('从已保存的有效历史恢复圆环，压缩后不用旧模型用量', async () => {
+    const store = SessionStore.open(':memory:')
+    const summary = { id: 'meter', workspaceId: 'project', name: '会话', createdAt: new Date().toISOString() }
+    const upstream = vi.fn<NonNullable<ConstructorParameters<typeof AgentSession>[0]['stream']>>((_model, context) =>
+      output(context.tools ? reply(undefined, { usage: { input: 10_000, output: 40 } }) : reply('项目青禾。')))
+    const load = () => createSession({ tools: [tool], stream: upstream,
+      compaction: { triggerTokens: 100_000, keepRecentTokens: 100 },
+      persistence: { store, summary, history: store.loadSession(summary.id) } })
+    store.save(summary.id, { summary })
+    const active = load()
+    let reopened: AgentSession | undefined
+    try {
+      await seed(active)
+      const before = (await state(active)).contextUsage
+      expect(before?.tokens).toBeGreaterThanOrEqual(10_000)
+      expect(store.loadSession(summary.id)?.contextMeterState?.anchor?.input).toBe(10_000)
+      reopened = load()
+      expect((await state(reopened)).contextUsage).toEqual(before)
+      await reopened.close()
+
+      active.selectModel({ provider: 'moonshotai-cn', modelId: 'kimi-k3', reasoningEffort: 'low' })
+      const switched = (await state(active)).contextUsage
+      expect(switched?.breakdown).toEqual({ messageTokens: expect.any(Number) })
+      reopened = load()
+      expect((await state(reopened)).contextUsage).toEqual(switched)
+      await reopened.close()
+      active.selectModel({ provider: 'deepseek', modelId: 'deepseek-flash', reasoningEffort: 'high' })
+      await active.submit({ ...input, clientMessageId: 'compact', text: '/compact' }); await idle(active)
+      const compacted = await state(active)
+      const record = compacted.compactions.at(-1)
+      expect(record?.status).toBe('success')
+      await active.close()
+      upstream.mockClear()
+      reopened = load()
+      const restored = await state(reopened)
+      expect(restored.contextUsage).toEqual(compacted.contextUsage)
+      expect(restored.contextUsage?.breakdown).toMatchObject({
+        systemTokens: before?.breakdown.systemTokens, toolsTokens: before?.breakdown.toolsTokens,
+      })
+      expect(restored.contextUsage?.tokens).toBe(Object.values(restored.contextUsage!.breakdown).reduce((sum, count) => sum + (count ?? 0), 0))
+      expect(store.loadSession(summary.id)?.contextMeterState?.anchor).toBeUndefined()
+
+      await reopened.close()
+      store.save(summary.id, { contextMeterState: null })
+      reopened = load()
+      const legacy = (await state(reopened)).contextUsage
+      expect(legacy?.breakdown).toEqual({ messageTokens: expect.any(Number) })
+      expect(legacy?.tokens).toBeGreaterThan(0)
+      expect(upstream).not.toHaveBeenCalled()
+    } finally {
+      await active.close()
+      await reopened?.close()
+      store.close()
+    }
+  })
+
   it('compressing A leaves B’s history, context statistics and later model input independent', async () => {
     const { agent: a, contexts: aContexts } = setup()
     const bContexts: ModelContext[] = []

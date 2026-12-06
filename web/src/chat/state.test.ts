@@ -246,10 +246,19 @@ it('独立压缩记录与容量按序更新，成功收尾仍忙碌，重复帧�
   expect(result.state.snapshot?.running).toBeNull()
 })
 
+it('恢复快照接收只计算了对话消息的容量', () => {
+  const capacity = { tokens: 400, contextWindow: 10000, breakdown: { messageTokens: 400 } }
+  const result = applyFrame({ ...ready(), connection: 'connecting' }, {
+    type: 'snapshot', sessionId, subscriptionId: 'current', snapshot: { ...empty, contextUsage: capacity },
+  }, 'current')
+  expect(result.state.snapshot?.contextUsage).toEqual(capacity)
+})
+
 it.each([
   { tokens: -1, breakdown: { systemTokens: 0, toolsTokens: 0, messageTokens: 0 } },
   { tokens: 0, contextWindow: 0, breakdown: { systemTokens: 0, toolsTokens: 0, messageTokens: 0 } },
   { tokens: 10, breakdown: { systemTokens: 0, toolsTokens: '10', messageTokens: 0 } },
+  { tokens: 10, breakdown: { systemTokens: 0 } },
 ])('无效容量更新请求重新同步，不污染已确认快照 %j', contextUsage => {
   const state = ready()
   const result = applyFrame(state, { type: 'update', sessionId, subscriptionId: 'current', update: { seq: 1, change: { type: 'task', running: null }, contextUsage } }, 'current')

@@ -87,7 +87,7 @@ export type CompactionRecord = {
 export type ContextUsage = {
   tokens?: number
   contextWindow?: number
-  breakdown: ContextEstimate
+  breakdown: Partial<ContextEstimate> & Pick<ContextEstimate, 'messageTokens'>
 }
 
 export type PlanState = { state: 'planning' } | { state: 'review'; assistantMessageId: string; steps: string[] }

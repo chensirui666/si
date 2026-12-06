@@ -2,15 +2,15 @@ import { applyGoalVerdict, goalArgument, goalCheck, goalConclusionText, goalView
 import { Check } from 'typebox/value'
 import { CODEMODE_TOOL, createCodeModeTool } from './codemode.js'
 import { summarizeNestedTool } from './nested-tool-record.js'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { Agent } from '@agent-learning/agent'
 import type { AgentEvent, AgentRunInput } from '@agent-learning/agent'
 import { IMAGE_BUDGET_BYTES, defaultSelection, estimateContextTokens, findModel, omittedToolImageIndexes, sameSelection, stream } from '@agent-learning/model'
-import type { AssistantMessage, JsonObject, ModelContext, ModelDiscovery, ModelEvent, ModelInfo, ModelSelection, ModelStreamOptions, ReasoningEffort } from '@agent-learning/model'
+import type { AssistantMessage, ContextEstimate, JsonObject, ModelContext, ModelDiscovery, ModelEvent, ModelInfo, ModelSelection, ModelStreamOptions, ReasoningEffort } from '@agent-learning/model'
 import { buildModelHistory, createSummaryContext, prepareCompaction } from './compaction.js'
 import { loadProjectContextFiles, ProjectContextOverflow, type ProjectContextFile } from './project-context.js'
-import { SessionWriteError, runSelection, submissionReceipt, type SessionPersistence, type StoredRun } from './session-store.js'
+import { SessionWriteError, runSelection, submissionReceipt, type ContextMeterState, type SessionPersistence, type StoredRun } from './session-store.js'
 import { discoverSkills, loadSkill, skillCommand, type SkillSummary } from './skills.js'
 import type { PluginManager } from './plugins/manager.js'
 import { withModelRetry } from './model-retry.js'
@@ -57,6 +57,16 @@ function assistantOutcome(entry: ConversationMessage | undefined) {
 type SubmissionResult = SubmissionAccepted | SubmissionHandled
 type AvailableTools = { local: CodingTool[]; remote?: CodingTool[]; servers?: ReturnType<McpToolSource['listDiscoveryServers']> }
 type MemorySettings = { enabled: boolean; generation: number }
+type UsageAnchor = NonNullable<ContextMeterState['anchor']>
+type UsageSample = UsageAnchor & { key: string; estimated?: true }
+
+function estimateTotal({ systemTokens, toolsTokens, messageTokens }: ContextEstimate) {
+  return systemTokens + toolsTokens + messageTokens
+}
+
+function fingerprint(value: unknown) {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex')
+}
 
 type QuestionWaiter = {
   batch: UserQuestionBatch
@@ -121,8 +131,9 @@ export class AgentSession {
   private projectContext?: { cwd: string; files: ProjectContextFile[] }
   private memoryEnabled = false
   private memoryUser?: { generation: number; document: UserMemory }
-  private sample?: { key: string; config: string; messages: string[]; input: number; estimate: number }
-  private gateSample?: typeof this.sample
+  private sample?: UsageSample
+  private gateSample?: UsageSample
+  private meterHeader?: Pick<ContextEstimate, 'systemTokens' | 'toolsTokens'> & { key: string }
   private readonly storedRuns = new Map<string, StoredRun>()
   private readonly savedMessages = new Set<string>()
   private readonly loadedMcpTools = new Map<string, McpToolIdentity>()
@@ -175,6 +186,7 @@ export class AgentSession {
       this.state.compactions = history.compactions.map(record => record.status === 'running'
         ? { ...record, status: 'interrupted', finishedAt: Date.now(), reason: '服务中断，压缩未完成。' } : record)
       for (const entry of history.messages) this.savedMessages.add(entry.id)
+      this.restoreContextUsage(history.contextMeterState)
       for (const input of history.planCommands ?? []) {
         this.handled.set(input.clientMessageId, { input, result: { kind: 'handled', clientMessageId: input.clientMessageId, notices: [] } })
       }
@@ -260,6 +272,7 @@ export class AgentSession {
     const storage = this.options.persistence
     storage?.store.saveModelSelection(selection, storage.summary.id)
     this.state.modelSelection = selection
+    if (!this.model) this.restoreContextUsage(storage?.history?.contextMeterState)
     this.publish({ type: 'selection', selection })
     const initializing = this.initialize()
     if (initializing && !sameSelection(previous, selection)) {
@@ -730,12 +743,13 @@ export class AgentSession {
         } }
       }
       const checkedRun = { ...run, goalCheck: goalCheck(current, verdict) }
-      this.save({ run: checkedRun, goal: current, goalWork: next ?? null, ...(conclusion && { messages: [conclusion] }) })
+      this.save({ run: checkedRun, goal: current, goalWork: next ?? null, ...(conclusion && { messages: [conclusion] }) }, boundary)
       this.goal = current
       this.goalWork = next
       if (conclusion) {
         const index = boundary ? this.state.messages.findIndex(entry => entry.id === boundary) : -1
         this.state.messages.splice(index < 0 ? this.state.messages.length : index, 0, conclusion)
+        if (!this.model) this.restoreContextUsage()
       }
       this.publishGoal(conclusion, this.publicRun(checkedRun), boundary)
     }).catch(error => {
@@ -976,6 +990,10 @@ export class AgentSession {
     const directory = await this.options.discoverModels?.()
     this.checkPreparing(signal)
     this.checkModelSelection(input, selection, directory, Boolean(agentSource))
+    if (!this.model && this.sample && this.options.memory) {
+      await this.loadMemorySettings()
+      this.checkPreparing(signal)
+    }
     model.defaultReasoningEffort = selection.reasoningEffort
     this.model = model
     if (this.options.persistence?.first && !this.storedRuns.size && input.permissionMode !== undefined) {
@@ -1353,10 +1371,27 @@ export class AgentSession {
     return run
   }
 
-  private save(data: Parameters<SessionPersistence['store']['save']>[1]) {
+  private save(data: Parameters<SessionPersistence['store']['save']>[1], beforeMessageId?: string) {
     const storage = this.options.persistence
     if (!storage) return
-    storage.store.save(storage.summary.id, { runId: data.run?.id ?? this.state.running?.runId, ...data })
+    const previous = this.latestCompaction()
+    const compaction = data.compaction?.status === 'success' ? data.compaction : previous
+    const contextChanged = compaction?.id !== previous?.id
+    const model = this.model
+    let contextMeterState: ContextMeterState | null | undefined
+    if (contextChanged || data.messages?.length) {
+      contextMeterState = null
+      if (model) {
+        const history = this.historyMessages()
+        const before = beforeMessageId ? history.findIndex(entry => entry.id === beforeMessageId) : -1
+        if (data.messages) history.splice(before < 0 ? history.length : before, 0, ...data.messages)
+        contextMeterState = {
+          selection: defaultSelection(model), compactionId: compaction?.id, lastMessageId: history.at(-1)?.id,
+          ...this.measureContext(this.contextFromHistory(history, compaction), model, contextChanged),
+        }
+      }
+    }
+    storage.store.save(storage.summary.id, { runId: data.run?.id ?? this.state.running?.runId, contextMeterState, ...data })
     if (data.run) this.storedRuns.set(data.run.clientMessageId, data.run)
     for (const message of data.messages ?? []) this.savedMessages.add(message.id)
   }
@@ -1403,16 +1438,19 @@ export class AgentSession {
   }
 
   private context(compaction = this.latestCompaction(), extra: ConversationMessage[] = []): ModelContext {
+    return this.contextFromHistory([...this.historyMessages(), ...extra], compaction)
+  }
+
+  private contextFromHistory(history: ConversationMessage[], compaction: ReturnType<typeof this.latestCompaction>): ModelContext {
     return {
-      ...this.configuration, messages: buildModelHistory([...this.historyMessages(), ...extra], compaction, !!this.options.persistence, this.options.attachments, this.hiddenMemoryPath(), this.state.nestedToolCalls),
+      ...this.configuration, messages: buildModelHistory(history, compaction, !!this.options.persistence, this.options.attachments, this.hiddenMemoryPath(), this.state.nestedToolCalls),
       ...(this.state.running?.kind === 'task' && { currentUserMessageId: this.state.running.runId }),
       omittedToolImageResults: this.omittedToolImageResults,
     }
   }
 
   private estimate(context: ModelContext, model = this.model) {
-    const estimate = estimateContextTokens(context, model)
-    return estimate.systemTokens + estimate.toolsTokens + estimate.messageTokens
+    return estimateTotal(estimateContextTokens(context, model))
   }
 
   private configKey() { return this.configurationKeyBeforeMemory ?? JSON.stringify([this.memoryEnabled, this.configuration]) }
@@ -1420,22 +1458,79 @@ export class AgentSession {
 
   private pressure(context: ModelContext, model: ModelInfo) {
     const estimate = this.estimate(context), sample = this.gateSample
-    if (sample && sample.key === this.modelKey(model) && sample.config === this.configKey()
-      && sample.messages.length <= context.messages.length
-      && sample.messages.every((message, index) => message === JSON.stringify(context.messages[index]))) {
-      return Math.max(0, sample.input + estimate - sample.estimate)
+    return this.matchesUsagePrefix(context, model, sample) && sample.configFingerprint === fingerprint(this.configKey())
+      ? Math.max(0, sample.input + estimate - sample.estimate) : estimate
+  }
+
+  private matchesUsagePrefix(context: ModelContext, model: ModelInfo, sample?: UsageSample): sample is UsageSample {
+    return !!sample && sample.key === this.modelKey(model) && sample.messageCount <= context.messages.length
+      && fingerprint(context.messages.slice(0, sample.messageCount)) === sample.messagesFingerprint
+  }
+
+  private usageAnchor(context: ModelContext, input: number, estimate: number): UsageAnchor {
+    return { input, estimate, configFingerprint: fingerprint(this.configKey()),
+      messageCount: context.messages.length, messagesFingerprint: fingerprint(context.messages) }
+  }
+
+  private rememberMeterHeader(model: ModelInfo, { systemTokens, toolsTokens }: ContextEstimate) {
+    this.meterHeader = { key: this.modelKey(model), systemTokens, toolsTokens }
+  }
+
+  private measureContext(context: ModelContext, model: ModelInfo, compacted = false): Pick<ContextMeterState, 'usage' | 'anchor'> {
+    const breakdown = estimateContextTokens(context, model)
+    // Admission assembles a provisional prompt and tool list. Keep the last complete header until a main request settles.
+    const header = this.meterHeader
+    if (header?.key === this.modelKey(model)) {
+      breakdown.systemTokens = header.systemTokens
+      breakdown.toolsTokens = header.toolsTokens
     }
-    return estimate
+    const estimate = estimateTotal(breakdown)
+    const sample = this.sample
+    if (compacted || !this.matchesUsagePrefix(context, model, sample)) return {
+      usage: { tokens: estimate, contextWindow: model.contextWindow, breakdown },
+    }
+    const { key: _key, estimated, ...anchor } = sample
+    return { usage: { tokens: Math.max(0, anchor.input + estimate - anchor.estimate), contextWindow: model.contextWindow, breakdown },
+      ...(!estimated && { anchor }) }
+  }
+
+  private meterModel() {
+    const selection = this.state.modelSelection
+    if (!selection || this.model && sameSelection(defaultSelection(this.model), selection)) return this.model
+    const model = findModel(selection.modelId, selection.provider)
+    if (model) model.defaultReasoningEffort = selection.reasoningEffort
+    return model
+  }
+
+  private restoreContextUsage(saved?: ContextMeterState) {
+    this.state.contextUsage = null
+    const model = this.meterModel()
+    const lastMessageId = this.historyMessages().at(-1)?.id
+    if (!model || !lastMessageId) return
+    if (saved && sameSelection(saved.selection, this.state.modelSelection)
+      && saved.lastMessageId === lastMessageId && saved.compactionId === this.latestCompaction()?.id) {
+      this.state.contextUsage = { ...saved.usage, contextWindow: model.contextWindow }
+      this.rememberMeterHeader(model, saved.usage.breakdown)
+      const key = this.modelKey(model)
+      if (saved.anchor) {
+        // Request preparation applies the current memory policy before checking the saved prefix.
+        this.sample = { ...saved.anchor, key }
+      } else {
+        // Older complete snapshots can still carry an estimate forward until the next model report.
+        this.sample = { ...this.usageAnchor(this.context(), saved.usage.tokens, estimateTotal(saved.usage.breakdown)), key, estimated: true }
+      }
+      return
+    }
+    // Older sessions can recover the effective messages, but have no saved prompt or tool estimates.
+    const { messageTokens } = estimateContextTokens({ messages: this.context().messages }, model)
+    this.state.contextUsage = { tokens: messageTokens, contextWindow: model.contextWindow, breakdown: { messageTokens } }
   }
 
   private refreshUsage() {
     if (!this.model) return
-    const context = this.context(), estimate = this.estimate(context), sample = this.sample
-    this.state.contextUsage = {
-      tokens: sample?.key === this.modelKey(this.model) && sample.config === this.configKey()
-        ? Math.max(0, sample.input + estimate - sample.estimate) : estimate,
-      contextWindow: this.model.contextWindow, breakdown: estimateContextTokens(context, this.model),
-    }
+    const selection = this.state.modelSelection
+    if (selection && !sameSelection(defaultSelection(this.model), selection)) this.restoreContextUsage()
+    else this.state.contextUsage = this.measureContext(this.context(), this.model).usage
   }
 
   private newCompaction(trigger: CompactionRecord['trigger'], clientMessageId?: string): CompactionRecord {
@@ -1524,7 +1619,8 @@ export class AgentSession {
       throw error
     }
     if (final.status === 'success') {
-      this.gateSample = undefined
+      this.sample = this.gateSample = undefined
+      if (this.meterHeader?.key !== this.modelKey(model)) this.rememberMeterHeader(model, estimateContextTokens(this.context(final), model))
       this.memoryUser = undefined
     }
     this.state.compactions[index] = final
@@ -1952,12 +2048,12 @@ export class AgentSession {
         } else {
           this.apply(messageId, frame)
         }
-        if (terminal?.usage?.input !== undefined) {
-          const context = event.context
-          this.sample = this.gateSample = {
-            key: this.modelKey(model), config: this.configKey(),
-            messages: context.messages.map(message => JSON.stringify(message)),
-            input: terminal.usage.input, estimate: this.estimate(context),
+        if (terminal) {
+          const breakdown = estimateContextTokens(event.context, model)
+          this.rememberMeterHeader(model, breakdown)
+          const input = terminal.usage?.input
+          if (input !== undefined && input > 0) this.sample = this.gateSample = {
+            ...this.usageAnchor(event.context, input, estimateTotal(breakdown)), key: this.modelKey(model),
           }
         }
         this.publish({ type: 'model', messageId, event: published })

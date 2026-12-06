@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it, vi } from 'vitest'
 import { AgentSession } from '../src/agent-session.js'
-import { SessionStore } from '../src/session-store.js'
+import { SessionStore, type ContextMeterState } from '../src/session-store.js'
 import { buildModelHistory } from '../src/compaction.js'
 import type { ConversationMessage } from '../src/types.js'
 
@@ -14,6 +14,73 @@ const run = {
   text: '原文', kind: 'task', status: 'running', startedAt: 1, acceptedSeq: 1,
 } as const
 const user = { id: run.id, clientMessageId: run.clientMessageId, message: { role: 'user', content: run.text, timestamp: 1 } } as const
+const contextMeterState: ContextMeterState = {
+  selection: { provider: 'deepseek', modelId: 'deepseek-flash', reasoningEffort: 'high' },
+  lastMessageId: user.id,
+  usage: { tokens: 104, contextWindow: 1000, breakdown: { systemTokens: 40, toolsTokens: 20, messageTokens: 42 } },
+}
+
+it('旧会话库升级后可保存和重开读取容量指示器', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'agent-store-context-v1-'))
+  const path = join(directory, 'sessions.sqlite')
+  try {
+    const legacy = new DatabaseSync(path)
+    try {
+      legacy.exec(`CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, workspaceId TEXT NOT NULL, name TEXT NOT NULL, createdAt TEXT NOT NULL
+      ) STRICT; PRAGMA user_version=1`)
+      legacy.prepare('INSERT INTO sessions (id, workspaceId, name, createdAt) VALUES (?, ?, ?, ?)')
+        .run(summary.id, summary.workspaceId, summary.name, summary.createdAt)
+    } finally { legacy.close() }
+    const upgraded = SessionStore.open(path)
+    try {
+      expect(upgraded.loadSession(summary.id)?.contextMeterState).toBeUndefined()
+      upgraded.save(summary.id, { run, messages: [user], contextMeterState })
+      upgraded.save(summary.id, { name: { expected: summary.name, value: '新标题' } })
+    } finally { upgraded.close() }
+    const reopened = SessionStore.open(path)
+    try {
+      expect(reopened.loadSession(summary.id)).toMatchObject({
+        summary: { ...summary, name: '新标题' }, messages: [user], contextMeterState,
+      })
+      reopened.save(summary.id, { contextMeterState: null })
+      expect(reopened.loadSession(summary.id)?.contextMeterState).toBeUndefined()
+    } finally { reopened.close() }
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+it('无效容量指示器数据不会妨碍读取会话历史', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'agent-store-context-invalid-'))
+  const path = join(directory, 'sessions.sqlite')
+  try {
+    const store = SessionStore.open(path)
+    try { store.save(summary.id, { summary, run, messages: [user], contextMeterState }) }
+    finally { store.close() }
+    const database = new DatabaseSync(path)
+    try {
+      database.prepare("UPDATE sessions SET context_meter_state = json_set(context_meter_state, '$.usage.contextWindow', 0) WHERE id = ?")
+        .run(summary.id)
+    } finally { database.close() }
+    const reopened = SessionStore.open(path)
+    try {
+      expect(reopened.loadSession(summary.id)).toEqual({ summary, runs: [run], messages: [user], compactions: [], permissionMode: 'normal' })
+    } finally { reopened.close() }
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+it('容量指示器恢复有效用量校准，忽略无效校准时保留读数', () => {
+  const store = SessionStore.open(':memory:')
+  const anchor = { input: 100, estimate: 98, configFingerprint: 'a'.repeat(64), messagesFingerprint: 'b'.repeat(64), messageCount: 1 }
+  try {
+    const withAnchor = { ...contextMeterState, anchor }
+    store.save(summary.id, { summary, run, messages: [user], contextMeterState: withAnchor })
+    expect(store.loadSession(summary.id)?.contextMeterState).toEqual(withAnchor)
+    for (const invalid of [{ configFingerprint: 'not a hash' }, { messageCount: -1 }]) {
+      store.save(summary.id, { contextMeterState: { ...withAnchor, anchor: { ...anchor, ...invalid } } })
+      expect(store.loadSession(summary.id)?.contextMeterState).toEqual(contextMeterState)
+    }
+  } finally { store.close() }
+})
 
 it('stores image reads as text and restores legacy image rows without replaying their bytes', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'agent-store-image-'))

@@ -11,9 +11,11 @@ test('悬停查看三类估算，压缩后立即下降，移出后关闭且不�
   const meter = component.getByRole('button', { name: '对话容量 3%' })
   await meter.hover()
   const tooltip = page.locator('.context-meter-panel')
+  await expect(tooltip).toContainText('下次主模型输入约占 3%')
   await expect(tooltip).toContainText('~27,300 / 1,048,576 token')
   for (const name of ['系统提示词', '工具定义', '对话消息']) await expect(tooltip).toContainText(name)
   await expect(tooltip).toContainText('~6,500')
+  await expect(tooltip).toContainText('总量会根据模型返回的用量校准，可能与本地估算的分项合计不同。')
   await expect(editor).toBeFocused()
   await tooltip.hover()
   await expect(tooltip).toBeVisible()
@@ -46,6 +48,18 @@ test('真实零值显示 0% 且无已用色段，超量仍显示完整 token', a
   await button.hover()
   await expect(button).toHaveAccessibleName('对话容量 100%')
   await expect(page.locator('.context-meter-panel')).toContainText('~1,100,000 / 1,048,576 token')
+})
+
+test('旧会话的部分估算只展示已知项目并说明计算范围', async ({ mount, page }) => {
+  await mount(<ContextMeter usage={{ tokens: 800, contextWindow: 10000, breakdown: { messageTokens: 800 } }} />)
+  const meter = page.getByRole('button', { name: '已知上下文约占 8%' })
+  await expect(meter).toHaveText('~8%')
+  await meter.hover()
+  const tooltip = page.locator('.context-meter-panel')
+  await expect(tooltip).toContainText('当前估算仅包含上方列出的项目。')
+  await expect(tooltip).toContainText('对话消息')
+  await expect(tooltip).not.toContainText('系统提示词')
+  await expect(tooltip).not.toContainText('工具定义')
 })
 
 test('390px 视口内完整显示分布且发送按钮不被遮挡', async ({ mount, page }) => {

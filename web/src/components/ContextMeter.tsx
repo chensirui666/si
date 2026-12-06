@@ -16,16 +16,18 @@ function KnownContextMeter({ usage, tokens, capacity }: { usage: ContextUsage; t
   const nextTouchOpen = useRef<boolean | null>(null)
   const percentage = Math.min(100, Math.round(tokens / capacity * 100))
   const fraction = Math.min(1, tokens / capacity)
+  const partial = usage.breakdown.systemTokens === undefined || usage.breakdown.toolsTokens === undefined
+  const label = t(partial ? 'context.knownUsed' : 'context.capacity', { percentage })
   const items = [
     [t('context.system'), usage.breakdown.systemTokens],
     [t('context.tools'), usage.breakdown.toolsTokens],
     [t('context.messages'), usage.breakdown.messageTokens],
   ] as const
-  const total = items.reduce((sum, item) => sum + item[1], 0)
+  const total = items.reduce((sum, [, value]) => sum + (value ?? 0), 0)
   return <TooltipProvider delayDuration={0}>
     <Tooltip open={open} onOpenChange={setOpen}>
       <TooltipTrigger asChild>
-        <Button variant="ghost" size="sm" className="context-meter-trigger" type="button" aria-label={t('context.capacity', { percentage })}
+        <Button variant="ghost" size="sm" className="context-meter-trigger" type="button" aria-label={label}
           onPointerDown={event => {
             // Radix can dismiss on pointer down, so decide the tap's result first.
             nextTouchOpen.current = event.pointerType === 'touch' ? !open : null
@@ -41,17 +43,21 @@ function KnownContextMeter({ usage, tokens, capacity }: { usage: ContextUsage; t
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <circle className="context-ring-track" cx="12" cy="12" r="9" fill="none" strokeWidth="2" />
             {tokens > 0 && <circle className="context-ring-used" cx="12" cy="12" r="9" fill="none" strokeWidth="2" pathLength="100" strokeDasharray={`${fraction * 100} 100`} transform="rotate(-90 12 12)" />}
-          </svg><span>{percentage}%</span>
+          </svg><span>{partial ? '~' : ''}{percentage}%</span>
         </Button>
       </TooltipTrigger>
       <TooltipContent className="context-meter-panel" side="top" align="end" sideOffset={6} collisionPadding={8}>
-        <strong>{t('context.used', { percentage })}</strong>
+        <strong>{partial ? label : t('context.used', { percentage })}</strong>
         <p>~{tokens.toLocaleString(i18n.language)} / {capacity.toLocaleString(i18n.language)} token</p>
         <div className="context-bar"><div className="context-bar-used" style={{ width: `${fraction * 100}%` }}>
-          {items.map(([name, value], index) => <span key={name} className={`context-color-${index}`} style={{ width: total ? `${value / total * 100}%` : '0%' }} />)}
+          {items.map(([name, value], index) => value !== undefined && (
+            <span key={name} className={`context-color-${index}`} style={{ width: total ? `${value / total * 100}%` : '0%' }} />
+          ))}
         </div></div>
-        <dl>{items.map(([name, value], index) => <div key={name}><dt><i className={`context-color-${index}`} />{name}</dt><dd>~{value.toLocaleString(i18n.language)}</dd></div>)}</dl>
-        <p className="context-meter-note">{t('context.estimate')}</p>
+        <dl>{items.map(([name, value], index) => value !== undefined && (
+          <div key={name}><dt><i className={`context-color-${index}`} />{name}</dt><dd>~{value.toLocaleString(i18n.language)}</dd></div>
+        ))}</dl>
+        <p className="context-meter-note">{t(partial ? 'context.partialEstimate' : 'context.estimate')}</p>
       </TooltipContent>
     </Tooltip>
   </TooltipProvider>
