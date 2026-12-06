@@ -75,11 +75,17 @@ it('only exposes Qwen models through the standard Bailian Key', async () => {
 })
 
 it('limits MiniMax and Moonshot to the selected models and omits subscription routes', async () => {
+  expect((await discoverModels(credentials)).models.some(model => model.id === 'MiniMax-M4')).toBe(false)
   for (const provider of ['minimax-cn', 'moonshotai-cn', 'qwen-token-plan-cn', 'zai-coding-cn']) {
     await credentials.saveApiKey(provider, 'test-key')
   }
   const { models, providers } = await discoverModels(credentials)
-  expect(models.filter(model => model.provider === 'minimax-cn').map(model => model.id)).toEqual(['MiniMax-M3', 'MiniMax-M3.1-Flash'])
+  expect(models.filter(model => model.provider === 'minimax-cn').map(model => model.id)).toEqual(['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M4'])
+  expect(models).toContainEqual(expect.objectContaining({
+    provider: 'minimax-cn', id: 'MiniMax-M4', api: 'anthropic-messages',
+    contextWindow: 1_000_000, maxTokens: 65_536, supportsImages: true,
+    reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultReasoningEffort: 'medium',
+  }))
   expect(models.filter(model => model.provider === 'moonshotai-cn').map(model => model.id)).toEqual(['kimi-k3', 'kimi-k3.1-pro'])
   for (const provider of ['qwen-token-plan-cn', 'zai-coding-cn']) {
     expect(providers.some(item => item.id === provider)).toBe(false)

@@ -20,6 +20,21 @@ const glm = zaiCodingCnProvider()
 const moonshot = moonshotaiCnProvider()
 const minimax = minimaxCnProvider()
 const google = googleProvider()
+
+const minimaxModelIds = ['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M4']
+const minimaxModels = minimax.getModels().filter(model => minimaxModelIds.includes(model.id))
+// The pinned Pi catalog predates https://pi.dev/models/minimax-cn/minimax-m4.
+if (!minimaxModels.some(model => model.id === 'MiniMax-M4')) {
+  minimaxModels.push({
+    id: 'MiniMax-M4', name: 'MiniMax-M4', provider: minimax.id, api: 'anthropic-messages',
+    baseUrl: 'https://api.minimaxi.com/anthropic', input: ['text', 'image'], reasoning: true,
+    contextWindow: 1_000_000, maxTokens: 262_144,
+    cost: { input: 0.7491, output: 2.9963, cacheRead: 0.0449, cacheWrite: 0 },
+    thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    compat: { forceAdaptiveThinking: true },
+  })
+}
+
 // Gemini 3.7 Flash (2026-08-13) is the release cutoff. Use fixed model IDs.
 const googleModelIds = new Set([
   'gemini-3.7-flash', 'gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-carbon', 'gemini-4-hydrogen',
@@ -49,9 +64,7 @@ const providers = [
       ...model, provider: 'qwen', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     })),
   }),
-  createProvider({ ...minimax, api: anthropicMessagesApi(),
-    models: minimax.getModels().filter(model => ['MiniMax-M3', 'MiniMax-M3.1-Flash'].includes(model.id)),
-  }),
+  createProvider({ ...minimax, api: anthropicMessagesApi(), models: minimaxModels }),
   deepseekProvider(),
   createProvider({
     id: 'zai', name: '智谱 GLM（开放平台）', auth: glm.auth, api: openAICompletionsApi(),

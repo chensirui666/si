@@ -111,3 +111,20 @@ Moonshot 中国区提供 Kimi K3 和 K3.1 Pro。MiniMax 中国区提供 M3 和 M
 受控 HTTP 验证确认设置 Google Key 后只返回这 5 款。浏览器从旧 Gemini 3.5 Flash-Lite 会话验证历史仍可读，重选可用型号后能继续。3001 服务重启后恢复原有 4 个会话。
 
 全量 `npm test` 通过 603 项，含 26 项浏览器端到端测试。
+
+## 2026-12-05 MiniMax M4 接入
+
+接入与实跑记录对应基于 `e04499b` 的本地未提交修改。该主干提交的 MiniMax 中国区目录包含 M3 和 M3.1 Flash。
+
+沿用 `@earendil-works/pi-ai@1.5.2` 和现有 MiniMax 中国区 API Key。Chromium 从聊天页选用 `MiniMax-M4`，真实请求发往 `api.minimaxi.com`，上游返回 HTTP 200 和型号 `MiniMax-M4`。 [M4 需求卡](./feature1-MiniMax-M4需求卡.md)
+
+| 网页场景 | 真实结果 |
+| --- | --- |
+| 普通聊天 | 用户能看到正文逐段出现，最终回复完整显示。 |
+| 多轮工具 | 根据第一份文件里的路径读取第二份文件。三次模型请求成功，两组调用与结果 ID 一一对应，网页可展开工具结果，最终编号与源文件一致。后续请求包含带签名的历史思考。 |
+| 图片输入 | 粘贴 PNG 后，M4 正确抄出图片中的随机八位编号。 |
+| 切换模型 | 在同一会话从 DeepSeek Flash 切到 M4，M4 正确复述历史中的随机编号。 |
+
+模型包受控测试 114 项通过。逐型号真实脚本针对 `minimax-cn/MiniMax-M4` 通过，覆盖 07 无效 Key、17 流式与多轮工具、18 中止、19 压缩后续做。 [模型流测试](../../../packages/model/test/model-stream.test.ts#L704) · [逐型号验收入口](../../../docs/development.md#L96)
+
+全仓构建通过，模型选择网页回归 2 项通过。全仓 `npm test` 的各包与网页组件测试全部通过。网页端到端回归 94 项通过、32 项跳过、1 项超时。超时用例使用受控 DeepSeek，点击「下载并安装」时按钮随插件连接状态更新而消失。 [超时位置](../../../web/tests/e2e/mcp-test-utils.ts#L143)

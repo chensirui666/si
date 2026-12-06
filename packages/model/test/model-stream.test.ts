@@ -701,6 +701,58 @@ it('keeps the advertised reply cap after an Anthropic-compatible adapter adds re
   expect(outputBudget).toBeLessThanOrEqual(model.maxTokens)
 })
 
+it('sends the selected MiniMax M4 effort and replays signed thinking with the matching tool result', async () => {
+  const model = modelApi.findModel('MiniMax-M4', 'minimax-cn')!
+  expect(model).toBeDefined()
+  const thinking = { type: 'thinking', thinking: 'Read the note first.', signature: 'minimax-signature' }
+  const call = { type: 'tool_use', id: 'toolu_m4_read', name: 'read', input: { path: 'note.txt' } }
+  const requests: { url: URL; body: Record<string, unknown> }[] = []
+  const run = modelApi.createModelStream(credentials, { fetch: async (url, init) => {
+    requests.push({ url: new URL(String(url)), body: JSON.parse(String(init?.body)) })
+    const toolTurn = requests.length === 1
+    const content = toolTurn ? [
+      { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: thinking.thinking } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: thinking.signature } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'content_block_start', index: 1, content_block: { ...call, input: {} } },
+      { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify(call.input) } },
+      { type: 'content_block_stop', index: 1 },
+    ] : [
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Read the fixture.' } },
+      { type: 'content_block_stop', index: 0 },
+    ]
+    const events = [{
+      type: 'message_start',
+      message: { id: 'msg_m4', type: 'message', role: 'assistant', model: model.id, content: [], usage: { input_tokens: 25, output_tokens: 0 } },
+    }, ...content, {
+      type: 'message_delta', delta: { stop_reason: toolTurn ? 'tool_use' : 'end_turn' }, usage: { output_tokens: 20 },
+    }, { type: 'message_stop' }]
+    return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), {
+      headers: { 'content-type': 'text/event-stream' },
+    })
+  } })
+  const tools = [{ name: 'read', description: 'Read a file', parameters: Type.Object({ path: Type.String() }) }]
+  const first = await run(model, { ...context, tools }, { reasoningEffort: 'xhigh' }).result()
+  expect(first).toMatchObject({ model: 'MiniMax-M4', stopReason: 'toolUse' })
+  const second = await run(model, { tools, messages: [...context.messages, first, {
+    role: 'toolResult', toolCallId: call.id, toolName: call.name, content: [{ type: 'text', text: 'fixture' }],
+    isError: false, timestamp: 2,
+  }] }, { reasoningEffort: 'medium' }).result()
+  expect(second).toMatchObject({ stopReason: 'stop', content: [{ type: 'text', text: 'Read the fixture.' }] })
+  expect(requests).toHaveLength(2)
+  expect(requests[0].url).toMatchObject({ protocol: 'https:', hostname: 'api.minimaxi.com', pathname: '/anthropic/v1/messages' })
+  expect(requests[0].body).toMatchObject({
+    model: 'MiniMax-M4', stream: true, max_tokens: 65_536, thinking: { type: 'adaptive' }, output_config: { effort: 'xhigh' },
+  })
+  expect(requests[1].body).toMatchObject({ model: 'MiniMax-M4', output_config: { effort: 'medium' } })
+  expect(requests[1].body.messages).toEqual(expect.arrayContaining([
+    { role: 'assistant', content: [thinking, call] },
+    expect.objectContaining({ role: 'user', content: [expect.objectContaining({ type: 'tool_result', tool_use_id: call.id, content: 'fixture' })] }),
+  ]))
+})
+
 it('keeps a native effort boundary in same-model history without changing tool IDs', async () => {
   const model = modelApi.findModel('claude-sonnet-5-5', 'anthropic')!
   const content = [{ type: 'toolCall' as const, id: 'toolu_test', name: 'read', arguments: { path: 'note.txt' } }]
