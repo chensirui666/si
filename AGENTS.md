@@ -11,9 +11,11 @@
 
 - `packages/model/` 适配模型接口，负责单次请求与流式输出。
 - `packages/agent/` 组织多轮模型调用、工具执行和结果回填。
-- `packages/coding-agent/` 管理会话、工作区上下文、上下文压缩和工具实现。
+- `packages/mcp/` 负责 MCP 协议连接、授权和参数校验。
+- `packages/coding-agent/` 管理会话、工作区上下文、上下文压缩、工具、插件安装及第三方应用连接。
 - `packages/credentials/` 管理本机凭据。
 - `packages/server/` 通过 HTTP 和 WebSocket 接收网页请求、同步会话状态。
+- `packages/scheduler/` 保存定时计划和触发记录，计算下一次运行时间，并向服务端交接到期任务。
 - `web/` 负责用户输入、草稿和聊天展示。
 
 ## 实现约定

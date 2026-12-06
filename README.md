@@ -12,6 +12,8 @@
 
 SI works in your browser with the model provider you choose. Point it at a project to inspect and edit code, run commands and tests, and follow tool calls and results in real time.
 
+Ask SI to explore an unfamiliar repository and write down how to run it, or to investigate a failing test, edit the code, and rerun the test. With the Browser control plugin installed, SI can reproduce a UI problem in Chromium and check the affected workflow after a fix. For work you repeat, such as summarizing the week's code changes, you can schedule it to run while SI's local server is running.
+
 ## Evaluation
 
 **DeepSWE v1.1.** As of December 1, 2026, SI passed **25 of 50 graded tasks (50.0%)** using GLM-5.3-Flash at high reasoning effort. The remaining 63 of 113 tasks are pending. The chart uses the 49 tasks shared with Harness Leaderboard.
@@ -44,11 +46,19 @@ Switch between English and Simplified Chinese in **Settings → General → Lang
 
 - **Work on a project.** SI reads instructions such as `AGENTS.md`. Open **Activity** to see its tool calls and results. Choose normal or read-only permissions, or use `/plan` to investigate and review a plan before approving it.
 - **Pick up where you left off.** Switch between project chats while tasks run, or reopen saved chats after a restart. SI can compact older messages automatically or when you send `/compact`. The original messages remain available. Manage long-term memory in **Settings → Personalization**.
-- **Extend what SI can do.** Choose a Skill from the slash menu to apply a reusable workflow. Open **Plugins** in the sidebar to connect MCP tools, or install **Browser control** to verify web pages in an isolated Chromium session. Add a Tavily API key in **Settings → Web Tools** for web search and page reading.
+- **Export a conversation.** Open a saved chat and use the download button in its header to export the saved text as Markdown, HTML, or JSON.
+- **Extend what SI can do.** Choose a Skill from the slash menu to apply a reusable workflow. Open **Plugins** in the sidebar to connect MCP tools, or install **Browser control** to verify web pages in an isolated Chromium session. Add a Tavily API key under **Settings → Configuration → Providers** for web search and page reading.
+- **Connect third-party apps.** In **Plugins → Third-party app connections**, connect accounts such as Gmail through Composio. SI uses enabled connections as MCP tools. [Connection guide](docs/development.md#第三方应用连接)
 - **Collaborate while a task runs.** Queue a follow-up, send guidance for the current task, or answer a question from SI in the chat.
 - **Delegate and combine work.** Ask SI to assign work to subagents and report back. With Code Mode, SI can also combine allowed tools in a single script. [Subagent guide](docs/subagents.md)
 - **Schedule recurring work.** Set a time and review past runs in **Scheduled tasks**.
 - **Set a goal for a longer task.** Send `/goal` with the objective and how to verify it. SI keeps working in the same chat and checks its progress between rounds. You can pause or resume the goal above the message box.
+
+## Architecture
+
+[![SI architecture showing the browser, server, session layer, Agent loop, model providers, and supporting local services and tools](docs/assets/si-architecture.png)](docs/assets/si-architecture.png)
+
+The browser submits tasks over HTTP and subscribes to session updates over WebSocket. `coding-agent` prepares the workspace context and available tools. `agent` requests streamed responses through `model`, runs the requested tools, and feeds their results into the next model call. `coding-agent` turns run events into session updates, which `server` sends to the browser. Scheduled tasks enter the same session layer through `server`.
 
 ## Repository layout
 
@@ -59,7 +69,7 @@ Switch between English and Simplified Chinese in **Settings → General → Lang
 | [`packages/coding-agent/`](packages/coding-agent/) | Manages sessions, project instructions, context compaction, tools, and MCP integration |
 | [`packages/mcp/`](packages/mcp/) | Connects to MCP servers, handles authorization, and validates tool arguments |
 | [`packages/credentials/`](packages/credentials/) | Manages local credentials |
-| [`packages/scheduler/`](packages/scheduler/) | Stores and runs scheduled tasks |
+| [`packages/scheduler/`](packages/scheduler/) | Stores schedules and trigger records, calculates the next run time, and hands due tasks to the server |
 | [`packages/server/`](packages/server/) | Handles browser requests and syncs session and task state |
 | [`web/`](web/) | Provides the chat interface, drafts, and settings |
 

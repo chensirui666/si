@@ -1,4 +1,4 @@
-# Feature 14 SI 插件目录与一键安装改造验收记录
+# Feature 1：SI 插件目录与一键安装改造验收记录
 
 验收日期为 2026-12-03。分支为 `codex/feature14-plugin-directory`，基线为本地 `main` 的 `2bd3682`。真实模型使用 `~/Downloads/.env` 的 DeepSeek 配置，测试账号数据保留在隔离的临时目录。
 

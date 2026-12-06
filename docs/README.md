@@ -10,9 +10,15 @@
 - [视觉设计规范](design.md)
 - [设计妥协记录](设计妥协记录.md)
 - [systemPrompt（普通任务）](prompts/systemPrompt.md)
+- [持续目标提示词](prompts/systemPrompt.md#持续目标提示词)
 - [Multi-Agent 提示词与工具说明](prompts/subagents/systemPrompt.md)
 - [systemPrompt（生成压缩摘要）](prompts/compaction/systemPrompt.md)
 - [content（压缩后续接任务）](prompts/compaction/content.md)
+
+## 里程碑 3
+
+- [个人 Agent 规划](../planning/里程碑3/README.md)
+- [第三方应用连接验收](../planning/里程碑3/feature1/feature1-Gmail应用连接验收记录.md)
 
 ## 里程碑 2
 
