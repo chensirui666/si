@@ -1,5 +1,5 @@
 import { estimateMessageTokens } from '@agent-learning/model'
-import type { ImageContent, ModelContext, ModelInfo, ModelMessage, TextContent } from '@agent-learning/model'
+import type { ImageContent, JsonObject, ModelContext, ModelInfo, ModelMessage, TextContent, ToolResultMessage } from '@agent-learning/model'
 import { skillCommand } from './skills.js'
 import { escapePromptAttribute } from './system-prompt.js'
 import type { CompactionRecord, ConversationMessage, NestedToolCallRecord } from './types.js'
@@ -29,17 +29,123 @@ function effectiveEntries(entries: ConversationMessage[], latest?: LatestCompact
 type AttachmentReader = Pick<SessionAttachments, 'path'> & Partial<Pick<SessionAttachments, 'image'>>
 type HiddenMemoryPath = (path: string) => boolean
 const isMemoryTool = (name: string) => name === 'memory' || name === 'memory_source'
+const legacyEditPreviewMarker = '\n原文片段（→ 表示 Tab，· 表示空格）\n'
+const omittedMemoryResult = '已关闭长期记忆，本条工具结果中的记忆内容已省略。'
+const omittedAssistantText = '已关闭长期记忆，来源未确认的历史助手内容已省略。'
 
-function omitMemory(entries: ConversationMessage[], hiddenPath: HiddenMemoryPath | undefined) {
-  if (!hiddenPath) return entries
-  return entries.map(entry => {
-    const { message, fileOperation } = entry
-    if (message.role === 'toolResult' && (isMemoryTool(message.toolName) || (fileOperation && hiddenPath(fileOperation.path)))) {
-      return { ...entry, message: { ...message, content: [{ type: 'text' as const, text: '已关闭长期记忆，本条工具结果中的记忆内容已省略。' }] } }
+function toolPosition({ assistantMessageId, contentIndex }: NestedToolCallRecord['parent']) {
+  return `${assistantMessageId}:${contentIndex}`
+}
+
+function memorySensitiveChild(record: NestedToolCallRecord, hiddenPath: HiddenMemoryPath) {
+  if (isMemoryTool(record.name)) return true
+  if (record.name === 'edit') return record.resultPreview?.includes(legacyEditPreviewMarker)
+  if (record.name !== 'read') return false
+  const paths = [record.fileOperation?.path, record.argumentsPreview.path]
+  return paths.some(path => typeof path === 'string' && hiddenPath(path))
+}
+
+const archiveFooter = /(?:^|\n\n)\[(?:[^\n]+已保存到 [^\n]+。可用 read 按 offset\/column 分段读取，或用 grep 搜索。|原文未保存。)\](?=$|\n\n)/g
+const archiveOmission = '\n[工具结果中间已省略]\n'
+const omittedArguments = '已关闭长期记忆，旧工具实参及含有实参的原文路径已省略。'
+
+function withoutFinalEcho(text: string, echo: string, clipped = false) {
+  if (text === echo || (clipped && echo.endsWith(text))) return ''
+  return text.endsWith('\n' + echo) ? text.slice(0, -echo.length - 1) : text
+}
+
+function withoutArchivedEcho(text: string, echo: string) {
+  const footer = [...text.matchAll(archiveFooter)].at(-1)
+  if (!footer) return text
+  const display = text.slice(0, footer.index)
+  const notice = text.slice(footer.index + footer[0].length)
+  const omitted = display.lastIndexOf(archiveOmission)
+  let safeDisplay = withoutFinalEcho(display, echo)
+  if (omitted >= 0) {
+    const head = display.slice(0, omitted)
+    const tail = display.slice(omitted + archiveOmission.length)
+    const safeTail = withoutFinalEcho(tail, echo, true)
+    if (safeTail !== tail) {
+      // A large echo can also reach into the first 1,500 characters of the preview.
+      const start = head.lastIndexOf('\n') + 1
+      const fragment = head.slice(start)
+      const safeHead = fragment && echo.startsWith(fragment) ? head.slice(0, Math.max(0, start - 1)) : head
+      safeDisplay = safeTail ? safeHead + archiveOmission + safeTail : safeHead
     }
-    if (message.role !== 'assistant' || !message.content.some(block => block.type === 'toolCall' && isMemoryTool(block.name))) return entry
+  }
+  const safeNotice = withoutFinalEcho(notice, echo)
+  if (safeDisplay === display && safeNotice === notice) return text
+  return [safeDisplay, omittedArguments + safeNotice].filter(Boolean).join('\n\n')
+}
+
+function withoutActualArgumentsEcho(result: ToolResultMessage, args: JsonObject): ToolResultMessage {
+  const echo = `实际工具参数：${JSON.stringify(args)}。最终状态：${result.isError ? '失败' : '成功'}。`
+  const last = result.content.length - 1
+  const notice = result.content[last]
+  const tail = notice?.type === 'text' && notice.text.startsWith('\n\n') ? last - 1 : last
+  const content = result.content.flatMap<TextContent | ImageContent>((block, index) => {
+    if (block.type !== 'text') return [block]
+    const archived = withoutArchivedEcho(block.text, echo)
+    const text = archived === block.text && index === tail ? withoutFinalEcho(block.text, echo) : archived
+    if (text === block.text) return [block]
+    return text ? [{ ...block, text }] : []
+  })
+  return { ...result, content: content.length ? content : [{ type: 'text', text: omittedArguments }] }
+}
+
+export function omitMemory(entries: ConversationMessage[], hiddenPath: HiddenMemoryPath | undefined,
+  nested: readonly NestedToolCallRecord[] = []): ConversationMessage[] {
+  if (!hiddenPath) return entries
+  // Code Mode can transform child output before returning it in the parent result.
+  const memoryParents = new Set(nested.filter(record => memorySensitiveChild(record, hiddenPath))
+    .map(({ parent }) => toolPosition(parent)))
+  const safeCalls = new Set(entries.filter(entry => entry.message.role === 'assistant' && entry.memoryExcluded === true).map(entry => entry.id))
+  return entries.map(entry => {
+    const { message, fileOperation, toolCall } = entry
+    if (message.role === 'toolResult') {
+      let result = message
+      let visible = entry
+      if (toolCall?.actualArguments && !safeCalls.has(toolCall.assistantMessageId)) {
+        const { actualArguments, ...location } = toolCall
+        result = withoutActualArgumentsEcho(message, actualArguments)
+        visible = { ...entry, toolCall: location, message: result }
+      }
+      if (isMemoryTool(message.toolName) || (fileOperation && hiddenPath(fileOperation.path))
+        || (message.toolName === 'codemode' && toolCall && memoryParents.has(toolPosition(toolCall)))) {
+        return { ...visible, message: { ...message, content: [{ type: 'text', text: omittedMemoryResult }] } }
+      }
+      if (message.toolName === 'edit') {
+        const preview = result.content.find(block => block.type === 'text' && block.text.includes(legacyEditPreviewMarker))
+        if (preview?.type === 'text') {
+          const diagnostic = preview.text.slice(0, preview.text.indexOf(legacyEditPreviewMarker))
+          return { ...visible, message: { ...message, content: [{ type: 'text', text: `${diagnostic}\n${omittedMemoryResult}` }] } }
+        }
+      }
+      return visible
+    }
+    if (message.role === 'user') {
+      if (entry.goalContinuation && entry.memoryExcluded !== true) {
+        return { ...entry, message: { ...message, content: omittedAssistantText } }
+      }
+      if (entry.references?.length) {
+        return { ...entry, references: entry.references.map(({ snapshot: _snapshot, ...reference }) => ({
+          ...reference, excerpt: reference.excerpt.filter(excerpt => excerpt.role === 'user'),
+        })) }
+      }
+    }
+    const verified = entry.memoryExcluded === true
+    if (message.role !== 'assistant' || (verified
+      && !message.content.some(block => block.type === 'toolCall' && isMemoryTool(block.name)))) return entry
+    let placeholder = omittedAssistantText
     return { ...entry, message: { ...message, content: message.content.map(block => {
-      if (block.type !== 'toolCall' || !isMemoryTool(block.name)) return block
+      // Keep positions stable so persisted tool results still pair with their original calls.
+      if (block.type !== 'toolCall') {
+        if (verified) return block
+        const text = placeholder
+        placeholder = ''
+        return { type: 'text', text }
+      }
+      if (verified && !isMemoryTool(block.name)) return block
       const { argumentsError: _error, ...call } = block
       return { ...call, arguments: {} }
     }) } }
@@ -105,6 +211,7 @@ function modelMessages(entries: ConversationMessage[], recoverTools: boolean, fi
       return [{ ...message, content: message.content.filter(block => block.type !== 'toolCall') }]
     }
     const batch = results.get(id)
+    const visibleRecoveryTargets = !hiddenPath || entry.memoryExcluded === true
     const recoveryHint = (index: number) => {
       const related = nested.filter(record => record.parent.assistantMessageId === id && record.parent.contentIndex === index)
         .filter(record => !isMemoryTool(record.name))
@@ -114,8 +221,10 @@ function modelMessages(entries: ConversationMessage[], recoverTools: boolean, fi
         .slice(0, 8)
       return related.length ? '\n已保存的脚本子调用：' + JSON.stringify(related.map(record => ({
         tool: record.name, status: record.status === 'running' ? 'unknown' : record.status,
-        target: record.fileOperation?.path ?? record.argumentsPreview.path ?? record.argumentsPreview.command
-          ?? record.argumentsPreview.pattern,
+        ...(visibleRecoveryTargets && {
+          target: record.fileOperation?.path ?? record.argumentsPreview.path ?? record.argumentsPreview.command
+            ?? record.argumentsPreview.pattern,
+        }),
       }))) : ''
     }
     return [message, ...calls.map(({ call, index }): ModelMessage => batch?.get(index) ?? {
@@ -129,21 +238,30 @@ function priority(record: NestedToolCallRecord) {
   return record.status === 'unknown' || record.status === 'running' ? 0 : record.fileOperation?.kind === 'modified' ? 1 : 2
 }
 
+export function replayableCompaction(latest: LatestCompaction | undefined, hiddenPath?: HiddenMemoryPath): LatestCompaction | undefined {
+  return !hiddenPath || latest?.memoryExcluded === true ? latest : undefined
+}
+
 export function buildModelHistory(entries: ConversationMessage[], latest?: LatestCompaction, recoverTools = false, files?: AttachmentReader,
-  hiddenPath?: HiddenMemoryPath, nested?: readonly NestedToolCallRecord[]): ModelMessage[] {
-  const messages = modelMessages(omitMemory(effectiveEntries(entries, latest), hiddenPath), recoverTools, files, nested, hiddenPath)
-  if (latest) {
-    const operations = latest.fileOperations
+  hiddenPath?: HiddenMemoryPath, nested?: readonly NestedToolCallRecord[], retainBoundary = false): ModelMessage[] {
+  const previous = replayableCompaction(latest, hiddenPath)
+  const boundary = previous ?? (retainBoundary ? latest : undefined)
+  const messages = modelMessages(omitMemory(effectiveEntries(entries, boundary), hiddenPath, nested), recoverTools, files, nested, hiddenPath)
+  if (previous) {
+    const operations = previous.fileOperations
     const visible = operations && hiddenPath ? {
       readFiles: operations.readFiles.filter(path => !hiddenPath(path)), modifiedFiles: operations.modifiedFiles.filter(path => !hiddenPath(path)),
     } : operations
     const files = visible && (visible.readFiles.length || visible.modifiedFiles.length)
       ? `\n\n工具确认的文件操作（readFiles 仅读，modifiedFiles 已改）：${JSON.stringify(visible)}` : ''
-    const summary = latest.summary + files
+    const summary = previous.summary + files
     messages.unshift({
-      role: 'user', timestamp: latest.finishedAt,
+      role: 'user', timestamp: previous.finishedAt,
       content: `此处之前的对话历史已压缩为以下摘要：\n\n<summary>\n${summary}\n</summary>`,
     })
+  } else if (boundary) {
+    messages.unshift({ role: 'user', timestamp: boundary.finishedAt,
+      content: '长期记忆已关闭。旧摘要已省略，较早的历史超出当前模型容量，从上次压缩保留的位置继续。' })
   }
   return structuredClone(messages)
 }
@@ -151,11 +269,13 @@ export function buildModelHistory(entries: ConversationMessage[], latest?: Lates
 export function prepareCompaction(
   entries: ConversationMessage[], latest: LatestCompaction | undefined,
   keepRecentTokens: number, includeThinking: boolean, recoverTools = false, model?: ModelInfo, files?: Pick<SessionAttachments, 'path'>,
-  hiddenPath?: HiddenMemoryPath, nested: readonly NestedToolCallRecord[] = [],
+  hiddenPath?: HiddenMemoryPath, nested: readonly NestedToolCallRecord[] = [], retainBoundary = false,
 ): CompactionPreparation {
-  const effective = omitMemory(effectiveEntries(entries, latest), hiddenPath)
+  const previous = replayableCompaction(latest, hiddenPath)
+  const boundary = previous ?? (retainBoundary ? latest : undefined)
+  const effective = omitMemory(effectiveEntries(entries, boundary), hiddenPath, nested)
   const last = effective.at(-1)
-  if (latest && last?.id === latest.contextLastMessageId) return { status: 'skipped', reason: 'already_compacted' }
+  if (previous && last?.id === previous.contextLastMessageId) return { status: 'skipped', reason: 'already_compacted' }
   let tokens = 0
   let firstKept = 0
   for (let index = effective.length - 1; index >= 0; index--) {
@@ -196,7 +316,7 @@ export function prepareCompaction(
   const readFiles = [...read].filter(path => !modified.has(path)).sort()
   const modifiedFiles = [...modified].sort()
   return {
-    status: 'ready', ...(latest && { previousSummary: latest.summary }),
+    status: 'ready', ...(previous && { previousSummary: previous.summary }),
     messagesToSummarize: structuredClone(modelMessages(effective.slice(0, firstKept), recoverTools, files, nested, hiddenPath)),
     firstKeptMessageId, contextLastMessageId: last.id,
     ...(readFiles.length || modifiedFiles.length ? { fileOperations: { readFiles, modifiedFiles } } : {}),

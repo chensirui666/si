@@ -26,6 +26,7 @@ type ToolLocation = {
 
 export type ConversationMessage = {
   id: string
+  memoryExcluded?: true // Assistant output generated with the memory-disabled model view.
   clientMessageId?: string
   steering?: true
   goalContinuation?: true
@@ -77,6 +78,7 @@ export type CompactionRecord = {
   | { status: 'failed' | 'aborted' | 'skipped' | 'interrupted'; finishedAt: number; reason: string }
   | {
     status: 'success'; finishedAt: number; summary: string
+    memoryExcluded?: true
     firstKeptMessageId: string; contextLastMessageId: string
     estimatedBefore: number; estimatedAfter: number
     fileOperations?: { readFiles: string[]; modifiedFiles: string[] }

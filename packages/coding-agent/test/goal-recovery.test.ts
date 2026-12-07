@@ -7,6 +7,7 @@ import { Type } from 'typebox'
 import { AgentSession } from '../src/agent-session.js'
 import type { PendingSubmission } from '../src/collaboration.js'
 import type { GoalRecord, GoalWork } from '../src/goals.js'
+import { MemoryStore } from '../src/memory-store.js'
 import { SessionStore, SessionWriteError, type StoredRun } from '../src/session-store.js'
 import type { ConversationMessage } from '../src/types.js'
 
@@ -46,10 +47,11 @@ const text = (value: string): AssistantMessage => ({ role: 'assistant', api: 'op
 const verdict = (decision: 'done' | 'continue', evidence: string[] = []) =>
   text(JSON.stringify({ verdict: decision, reason: '已核对搜索测试', evidence }))
 
-async function fixture({ goal = initialGoal, run = ended, goalWork, extra = [], pending, following, autoJudge }: {
+async function fixture({ goal = initialGoal, run = ended, goalWork, extra = [], pending, following, autoJudge, memoryEnabled, memorySettings }: {
   goal?: GoalRecord; run?: StoredRun; goalWork?: GoalWork; extra?: ConversationMessage[]; pending?: PendingSubmission[]
   following?: { run: StoredRun; messages: ConversationMessage[] }
-  autoJudge?: 'continue' | 'done'
+  autoJudge?: 'continue' | 'done'; memoryEnabled?: boolean
+  memorySettings?: () => Promise<{ enabled: boolean; generation: number }>
 } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'si-goal-recovery-'))
   const path = join(cwd, 'sessions.sqlite')
@@ -69,6 +71,10 @@ async function fixture({ goal = initialGoal, run = ended, goalWork, extra = [], 
   })
   const session = new AgentSession({
     resolveDirectory: async () => cwd, skillHome: cwd,
+    ...((memorySettings || memoryEnabled !== undefined) && { memory: {
+      store: new MemoryStore(join(cwd, 'memory')),
+      settings: memorySettings ?? (async () => ({ enabled: memoryEnabled!, generation: 1 })),
+    } }),
     persistence: { summary, store, history: store.loadSession(summary.id) },
     tools: () => [{ name: 'write', description: '记录写入', parameters: Type.Object({ path: Type.String() }), execute: write }],
     stream: (_model, context, options): ModelEventStream => {
@@ -199,6 +205,147 @@ it('28 continues the interrupted judgement with the saved evidence and leaves th
     expect(f.store.loadSession(summary.id)?.runs).toEqual([{
       ...ended, goalCheck: { outcome: 'done', reason: '已核对搜索测试', evidence: [verificationResult.id] },
     }])
+  } finally { await f.close() }
+})
+
+it.each([false, true])('uses the current memory setting (%s) when replaying saved edit evidence for goal judgment', async enabled => {
+  const marker = 'previous-private-edit-preview'
+  const oldAnswer: ConversationMessage = { id: 'old-assistant-summary', message: text('legacy-paraphrase-for-goal-judge') }
+  const editCall: ConversationMessage = { ...verificationCall, message: {
+    ...verificationCall.message as AssistantMessage,
+    content: [{ type: 'toolCall', id: 'old-edit', name: 'edit', arguments: { path: 'old-alias.md' } }],
+  } }
+  const editResult: ConversationMessage = { ...verificationResult,
+    toolCall: { assistantMessageId: editCall.id, contentIndex: 0, actualArguments: {
+      path: 'old-alias.md', edits: [{ oldText: 'legacy-normalized-argument', newText: 'replacement' }],
+    } }, message: {
+      role: 'toolResult', toolName: 'edit', toolCallId: 'old-edit', isError: true, timestamp: 3,
+      content: [{ type: 'text', text: `第 1 项未找到 oldText。候选行号：2。
+原文片段（→ 表示 Tab，· 表示空格）
+2: ${marker}` }],
+    } }
+  const f = await fixture({ goal: { ...initialGoal, turnsUsed: 1 }, goalWork: work('judge'),
+    extra: [editCall, editResult, oldAnswer], memoryEnabled: enabled })
+  try {
+    const recovery = f.session.recoverGoalWork()
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1))
+    expect(f.requests[0].context.systemPrompt).toContain('GOAL_VERDICT')
+    const payload = JSON.stringify(f.requests[0].context.messages)
+    expect(payload).toContain(editResult.id)
+    expect(payload.includes(marker)).toBe(enabled)
+    expect(payload.includes('legacy-paraphrase-for-goal-judge')).toBe(enabled)
+    expect(payload.includes('legacy-normalized-argument')).toBe(enabled)
+    f.requests[0].reply(verdict('done', [editResult.id]))
+    await recovery
+    await vi.waitFor(() => expect(f.store.loadSession(summary.id)?.goal?.status).toBe('done'))
+    const messages = f.store.loadSession(summary.id)!.messages
+    expect(messages.find(entry => entry.id === editResult.id)?.message).toEqual(editResult.message)
+    expect(messages.find(entry => entry.id === oldAnswer.id)?.message).toEqual(oldAnswer.message)
+    expect(JSON.stringify(messages.at(-1)?.message.content).includes(marker)).toBe(enabled)
+    expect(messages.at(-1)?.memoryExcluded).toBe(enabled ? undefined : true)
+  } finally { await f.close() }
+})
+
+it.each([
+  { enabled: false, marked: false, forwarded: false },
+  { enabled: false, marked: true, forwarded: true },
+  { enabled: true, marked: false, forwarded: true },
+])('respects saved goal reason provenance on continuation ($enabled, $marked)', async ({ enabled, marked, forwarded }) => {
+  const reason = 'old-judgment-or-verified-safe-reason'
+  const goalWork = { ...work('continue'), reason, ...(marked && { memoryExcluded: true as const }) }
+  const f = await fixture({ goal: { ...initialGoal, turnsUsed: 1 }, goalWork,
+    memoryEnabled: enabled, autoJudge: 'done' })
+  try {
+    f.session.recoverGoalWork()
+    await vi.waitFor(() => expect(f.store.loadSession(summary.id)?.runs).toHaveLength(2))
+    expect(f.store.loadSession(summary.id)?.runs[1]?.text.includes(reason)).toBe(forwarded)
+    await vi.waitFor(() => expect(f.working()).toHaveLength(1))
+    expect(JSON.stringify(f.working()[0].context.messages).includes(reason)).toBe(forwarded)
+    f.working()[0].reply(text('继续轮结束'))
+    await vi.waitFor(() => expect(f.store.loadSession(summary.id)?.goal?.status).toBe('done'))
+  } finally { await f.close() }
+})
+
+it('keeps legacy evidence with unknown arguments distinct and still deduplicates known empty arguments', async () => {
+  const calls = [{ id: 'read-a', name: 'read', arguments: { path: 'first-legacy-path' } },
+    { id: 'read-b', name: 'read', arguments: { path: 'second-legacy-path' } },
+    { id: 'ls-a', name: 'ls', arguments: {} }, { id: 'ls-b', name: 'ls', arguments: {} }] as const
+  const extra = calls.flatMap((tool, index): ConversationMessage[] => {
+    const assistantId = `${tool.id}-assistant`
+    return [{ id: assistantId, ...(index >= 2 && { memoryExcluded: true }), message: {
+      ...text(''), stopReason: 'toolUse', content: [{ type: 'toolCall', ...tool }],
+    } }, { id: tool.id, toolCall: { assistantMessageId: assistantId, contentIndex: 0 },
+      message: { role: 'toolResult', toolCallId: tool.id, toolName: tool.name, isError: false, timestamp: 3,
+        content: [{ type: 'text', text: `evidence ${tool.id}` }] },
+    }]
+  })
+  const f = await fixture({ goal: { ...initialGoal, turnsUsed: 1 }, goalWork: work('judge'), extra, memoryEnabled: false })
+  try {
+    f.session.recoverGoalWork()
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1))
+    const [message] = f.requests[0].context.messages
+    if (message.role !== 'user' || typeof message.content !== 'string') throw new Error('Expected a goal judge request')
+    const { results } = JSON.parse(message.content)
+    expect(results.map(({ id }: { id: string }) => id)).toEqual(['read-a', 'read-b', 'ls-b'])
+    expect(results[0]).not.toHaveProperty('arguments')
+    expect(results[1]).not.toHaveProperty('arguments')
+    expect(results[2].arguments).toEqual({})
+    expect(message.content).not.toMatch(/first-legacy-path|second-legacy-path/)
+    f.requests[0].reply(verdict('done', ['read-a', 'read-b', 'ls-b']))
+    await vi.waitFor(() => expect(f.store.loadSession(summary.id)?.goal?.evidence).toEqual(['read-a', 'read-b', 'ls-b']))
+    expect(f.store.loadSession(summary.id)?.messages.find(entry => entry.id === extra[0].id)?.message).toEqual(extra[0].message)
+  } finally { await f.close() }
+})
+
+it.each([true, false])('continues pending goal work when concurrent compaction is still active=%s', async compactionActive => {
+  const enteredContinuation = Promise.withResolvers<void>()
+  const enteredCompaction = Promise.withResolvers<void>()
+  const settings = { enabled: false, generation: 1 }
+  const continuationSettings = Promise.withResolvers<typeof settings>()
+  const compactionSettings = Promise.withResolvers<typeof settings>()
+  const memorySettings = vi.fn<() => Promise<typeof settings>>()
+    .mockImplementationOnce(() => { enteredContinuation.resolve(); return continuationSettings.promise })
+    .mockImplementationOnce(() => { enteredCompaction.resolve(); return compactionSettings.promise })
+    .mockResolvedValue(settings)
+  const goalWork = { ...work('continue'), reason: '旧续做理由' }
+  const f = await fixture({ goal: { ...initialGoal, turnsUsed: 1 }, goalWork, memorySettings, autoJudge: 'done' })
+  try {
+    f.session.recoverGoalWork()
+    await enteredContinuation.promise
+    expect(await f.session.submit({ ...input('compact'), text: '/compact' })).toMatchObject({ kind: 'compaction' })
+    await enteredCompaction.promise
+    if (!compactionActive) {
+      compactionSettings.resolve(settings)
+      await vi.waitFor(() => expect(f.session.activeRunId).toBeUndefined())
+    }
+    continuationSettings.resolve(settings)
+    if (compactionActive) {
+      await new Promise<void>(done => setImmediate(done))
+      expect(f.store.loadSession(summary.id)?.goalWork).toEqual(goalWork)
+      expect(f.working()).toHaveLength(0)
+      compactionSettings.resolve(settings)
+    }
+    await vi.waitFor(() => expect(f.working()).toHaveLength(1))
+    expect(f.store.loadSession(summary.id)?.runs.map(run => run.kind)).toEqual(['task', 'compaction', 'task'])
+    f.working()[0].reply(text('目标已续做'))
+    await vi.waitFor(() => expect(f.store.loadSession(summary.id)?.goal?.status).toBe('done'))
+    expect(f.working()).toHaveLength(1)
+  } finally {
+    continuationSettings.resolve(settings)
+    compactionSettings.resolve(settings)
+    await f.close()
+  }
+})
+
+it('marks a new goal judgment reason after judging the memory-disabled view', async () => {
+  const pending: PendingSubmission[] = [{ input: input('C'), text: 'C', status: 'queued', acceptedSeq: 2 }]
+  const f = await fixture({ goal: { ...initialGoal, turnsUsed: 1 }, goalWork: work('judge'), pending, memoryEnabled: false })
+  try {
+    f.session.recoverGoalWork()
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1))
+    f.requests[0].reply(verdict('continue'))
+    await vi.waitFor(() => expect(f.store.loadSession(summary.id)?.goalWork)
+      .toMatchObject({ kind: 'continue', reason: '已核对搜索测试', memoryExcluded: true }))
   } finally { await f.close() }
 })
 

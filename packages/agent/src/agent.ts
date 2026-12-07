@@ -112,6 +112,7 @@ export class Agent {
           const details: unknown[] = []
           let executed = false
           let actualArguments: ToolCall['arguments'] | undefined
+          let normalizedArguments = call.arguments
           let prepared = call
           const identity = { toolCallId: call.id, toolName: call.name }
           const nestedRunner = tool?.nestedExecution && !nested && resolveNestedTools
@@ -133,12 +134,18 @@ export class Agent {
               if (denied) throw Object.assign(new Error(denied.message), { code: denied.code })
               throw new Error(`未知工具：${call.name}`)
             }
+            if (tool.prepareArguments) {
+              normalizedArguments = tool.prepareArguments(call.arguments)
+              if (normalizedArguments !== call.arguments) prepared = { ...call, arguments: normalizedArguments }
+            }
             if (prepareToolCall) {
-              const decision = await prepareToolCall(call, tool, nested, toolSignal)
+              const decision = await prepareToolCall(prepared, tool, nested, toolSignal)
               if (toolSignal.aborted) throw Object.assign(new Error('任务已取消，工具未执行。'), { code: 'interrupted' })
               if (nested || decision.denial === undefined) prepared = { ...call, arguments: decision.arguments }
               if (decision.denial !== undefined) throw Object.assign(new Error(decision.denial), { code: 'hook_blocked' })
-              if (JSON.stringify(call.arguments) !== JSON.stringify(prepared.arguments)) actualArguments = prepared.arguments
+            }
+            if (call.arguments !== prepared.arguments && JSON.stringify(call.arguments) !== JSON.stringify(prepared.arguments)) {
+              actualArguments = prepared.arguments
             }
             const denial = beforeToolCall?.(prepared, tool, nested)
             if (denial) throw Object.assign(new Error(denial.message), { code: denial.code })
@@ -151,7 +158,8 @@ export class Agent {
               if (latestDenial) throw Object.assign(new Error(latestDenial.message), { code: latestDenial.code })
             } else this.emit({ type: 'tool_start', contentIndex, ...(actualArguments && { actualArguments }) })
             executed = true
-            const toolOutput = await tool.execute(prepareToolCall ? structuredClone(prepared.arguments) : prepared.arguments,
+            const args = prepareToolCall || tool.prepareArguments ? structuredClone(prepared.arguments) : prepared.arguments
+            const toolOutput = await tool.execute(args,
               { signal: nestedRunner ? AbortSignal.any([toolSignal, nestedRunner.signal]) : toolSignal, toolCallId: call.id, contentIndex, recordDetails: detail => { details.push(detail) },
                 ...(nested && { nestedToolCallId: call.id }), ...nestedRunner?.context })
             if (typeof toolOutput === 'string' || Array.isArray(toolOutput)) output = toolOutput
@@ -177,9 +185,11 @@ export class Agent {
           }
           const contentAfterRewrite = result.content
           const rewritten = nested && result !== rawResult && !isDeepStrictEqual(result, rawResult)
-          if (executed && (actualArguments || result.isError !== isError)) {
+          const argumentsToEcho = actualArguments && (!tool?.prepareArguments || !isDeepStrictEqual(normalizedArguments, actualArguments))
+            ? actualArguments : undefined
+          if (executed && (argumentsToEcho || result.isError !== isError)) {
             result = { ...result, content: [...result.content, { type: 'text', text:
-              (actualArguments ? `实际工具参数：${JSON.stringify(actualArguments)}。` : '') + `最终状态：${result.isError ? '失败' : '成功'}。` }] }
+              (argumentsToEcho ? `实际工具参数：${JSON.stringify(argumentsToEcho)}。` : '') + `最终状态：${result.isError ? '失败' : '成功'}。` }] }
           }
           if (!nested && finalizeToolResult) {
             const contentRewritten = !isDeepStrictEqual(rawResult.content, contentAfterRewrite)

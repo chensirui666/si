@@ -84,6 +84,66 @@ async function turn(agent: AgentSession, id: string, text = '请检查测试环�
 
 function latestTools(context: ModelContext) { return context.tools?.map(tool => tool.name) ?? [] }
 
+it('keeps tool calls and a newly compacted summary usable with long-term memory disabled', async () => {
+  settings = { enabled: false, generation: 1 }
+  await writeFile(join(cwd, 'note.txt'), '公开的工作区内容')
+  const read = call('read', { path: 'note.txt' })
+  const compacted = '关闭记忆后生成的新任务摘要。'
+  const { agent, contexts } = session((context, index) => {
+    if (index === 0) return read
+    if (context.systemPrompt?.includes('上下文摘要助手')) return compacted
+    return '正常工作进度。'.repeat(120)
+  }, { compaction: { keepRecentTokens: 30, triggerTokens: 100_000 } })
+
+  await turn(agent, 'read')
+  expect(contexts[1]?.messages).toContainEqual(expect.objectContaining({ role: 'assistant', content: [read] }))
+  expect(contexts[1]?.messages).toContainEqual(expect.objectContaining({ role: 'toolResult', toolCallId: read.id }))
+  await turn(agent, 'second', '继续处理普通文件。')
+  const { state } = await turn(agent, 'compact', '/compact')
+  expect(state.compactions.at(-1)).toMatchObject({ status: 'success', summary: compacted, memoryExcluded: true })
+  await turn(agent, 'after-compact')
+  expect(JSON.stringify(contexts.at(-1)?.messages)).toContain(compacted)
+})
+
+it.each(['continue', 'compact'] as const)('uses the retained boundary to %s when removing an old summary would exceed the window', async action => {
+  const models = await import('@agent-learning/model')
+  const findModel = models.findModel
+  const lookup = vi.spyOn(models, 'findModel').mockImplementation((...args) => {
+    const model = findModel(...args)
+    return model && !settings.enabled ? { ...model, contextWindow: 3_500, maxTokens: 128 } : model
+  })
+  const oldUser = 'VERY-LARGE-OLD-PREFIX'
+  const unsafeSummary = 'OLD-MEMORY-SUMMARY'
+  const recent = 'RECENT-SAFE-USER-TASK'
+  const { agent, contexts } = session(context => context.systemPrompt?.includes('上下文摘要助手')
+    ? settings.enabled ? unsafeSummary : '只根据近期材料生成的新摘要。'
+    : '正常完成本轮。', { tools: () => [], compaction: { keepRecentTokens: 160, triggerTokens: 100_000 } })
+
+  try {
+    await turn(agent, 'oversized', oldUser + '早期背景说明。'.repeat(5_000))
+    await turn(agent, 'kept', recent + '近期用户要求。'.repeat(120))
+    await turn(agent, 'old-compact', '/compact')
+    expect((await snapshot(agent)).compactions.at(-1)).toMatchObject({ status: 'success', summary: unsafeSummary })
+    await turn(agent, 'tail', '后续用户要求。'.repeat(120))
+    settings = { enabled: false, generation: 1 }
+
+    const requests = contexts.length
+    const { state } = await turn(agent, 'off', action === 'continue' ? '请继续任务。' : '/compact')
+    expect(contexts).toHaveLength(requests + 1)
+    const request = JSON.stringify(contexts.at(-1)?.messages)
+    expect(request).toContain(recent)
+    expect(request).not.toContain(oldUser)
+    expect(request).not.toContain(unsafeSummary)
+    if (action === 'compact') {
+      expect(state.compactions.at(-1)).toMatchObject({ status: 'success', memoryExcluded: true })
+    } else {
+      expect(state.messages.at(-1)?.message).toMatchObject({ stopReason: 'stop' })
+    }
+    expect(state.messages[0]?.message.content).toContain(oldUser)
+    expect(state.compactions[0]).toMatchObject({ summary: unsafeSummary })
+  } finally { lookup.mockRestore() }
+})
+
 async function seedProject() {
   const project = await store.resolveProject(cwd)
   await store.apply('project', project, [{ operation: 'write', title: '测试库约定', summary: '集成测试使用测试库',

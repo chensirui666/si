@@ -22,6 +22,7 @@ export type GoalWork = {
   kind: 'start' | 'continue' | 'resume' | 'recover' | 'judge' | 'running'
   sourceRunId?: string
   reason?: string
+  memoryExcluded?: true
 }
 
 export type GoalRun = {
@@ -113,18 +114,24 @@ const toolText = (entry: ConversationMessage) => entry.message.role === 'toolRes
   ? entry.message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n') : ''
 
 export async function judgeGoal(call: typeof stream, model: ModelInfo, goal: GoalRecord, summary: string,
-  messages: ConversationMessage[], signal: AbortSignal): Promise<Judgement> {
+  messages: ConversationMessage[], signal: AbortSignal, memoryExcluded = false): Promise<Judgement> {
   const byId = new Map(messages.map(entry => [entry.id, entry]))
   const latest = new Map<string, { id: string; tool: string; arguments?: unknown; failed: boolean; output: string }>()
   for (const entry of messages) {
     if (entry.message.role !== 'toolResult' || !entry.toolCall) continue
-    const assistant = byId.get(entry.toolCall.assistantMessageId)?.message
-    const block = assistant?.role === 'assistant' && assistant.content[entry.toolCall.contentIndex]
-    const args = entry.toolCall.actualArguments ?? (block && block.type === 'toolCall' ? block.arguments : undefined)
-    const key = JSON.stringify([entry.message.toolName, args])
+    const assistant = byId.get(entry.toolCall.assistantMessageId)
+    const message = assistant?.message
+    const block = message?.role === 'assistant' && message.content[entry.toolCall.contentIndex]
+    const toolName = entry.message.toolName
+    const argumentsVisible = !memoryExcluded
+      || (assistant?.memoryExcluded === true && toolName !== 'memory' && toolName !== 'memory_source')
+    const args = argumentsVisible
+      ? entry.toolCall.actualArguments ?? (block && block.type === 'toolCall' ? block.arguments : undefined)
+      : undefined
+    const key = args === undefined ? `evidence:${entry.id}` : JSON.stringify([toolName, args])
     latest.delete(key)
     const output = toolText(entry)
-    latest.set(key, { id: entry.id, tool: entry.message.toolName, arguments: args,
+    latest.set(key, { id: entry.id, tool: toolName, arguments: args,
       failed: entry.message.isError, output: output.length <= 2_000 ? output : output.slice(0, 700) + '\n…\n' + output.slice(-1_300) })
   }
   const results = [...latest.values()].slice(-24)

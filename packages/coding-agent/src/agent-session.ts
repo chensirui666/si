@@ -11,7 +11,7 @@ import type { AssistantMessage, ContextEstimate, JsonObject, ModelContext, Model
 import { ToolResultRetention } from './tool-result-retention.js'
 import { getBashCapture } from './tool-runtime.js'
 import { getFetchPresentation } from './web-tools.js'
-import { buildModelHistory, createSummaryContext, prepareCompaction } from './compaction.js'
+import { buildModelHistory, createSummaryContext, omitMemory, prepareCompaction, replayableCompaction } from './compaction.js'
 import { loadProjectContextFiles, ProjectContextOverflow, type ProjectContextFile } from './project-context.js'
 import { SessionWriteError, runSelection, submissionReceipt, type ContextMeterState, type SessionPersistence, type StoredRun } from './session-store.js'
 import type { SessionSummary } from './sessions.js'
@@ -684,13 +684,22 @@ export class AgentSession {
     const selection = this.state.modelSelection
     if (!selection) return
     const recovery = '服务之前中断。先核对磁盘、运行记录和此前工具的实际结果。已有调用但结果未知时先核对状态，避免重复写入或产生重复外部操作。关键结果无法确认时请使用提问工具等待用户。'
-    const text = work.kind === 'recover' ? recovery : work.reason
-      ? '根据已保存的本轮判断继续目标：' + work.reason
-      : '根据现有会话和工作区状态继续目标，先核对已有进展。'
     this.startingPendingId = work.id
     try {
-      await this.submitMessage({ ...selection, clientMessageId: 'goal:' + work.id, text },
-        undefined, false, undefined, undefined, undefined, work)
+      const memory = this.options.memory
+      const settings = memory && work.reason && work.memoryExcluded !== true && work.kind !== 'recover'
+        ? await memory.settings().catch(() => undefined) : undefined
+      const reason = work.kind !== 'recover' && (!memory || work.memoryExcluded === true || settings?.enabled)
+        ? work.reason : undefined
+      const text = work.kind === 'recover' ? recovery : reason
+        ? '根据已保存的本轮判断继续目标：' + reason
+        : '根据现有会话和工作区状态继续目标，先核对已有进展。'
+      const submissionWork: GoalWork = memory && !reason ? { ...work, memoryExcluded: true } : work
+      if (!this.closed && !this.queueFrozen && !this.groupStopping && !this.runAdmissionBusy
+        && this.state.plan?.state !== 'review' && !this.queuePaused && this.matchesGoalWork(work) && !this.queued().length) {
+        await this.submitMessage({ ...selection, clientMessageId: 'goal:' + work.id, text },
+          undefined, false, undefined, undefined, undefined, submissionWork)
+      }
     } catch (error) {
       if (!this.closed && !this.queueFrozen && this.matchesGoalWork(work) && !this.queued().length) {
         const reason = error instanceof Error ? error.message : '未能启动目标工作。'
@@ -721,7 +730,7 @@ export class AgentSession {
       const history: ConversationMessage[] = []
       let owner: StoredRun | undefined
       let boundary: string | undefined
-      let summary = ''
+      let summaryMessageId: string | undefined
       for (const entry of this.historyMessages()) {
         const userRun = entry.message.role === 'user' && !entry.extension && runs.get(entry.runId ?? entry.id)
         if (userRun) {
@@ -732,21 +741,25 @@ export class AgentSession {
           owner = userRun
         }
         if (owner?.goal?.id === goal.id) history.push(entry)
-        if (owner?.id === run.id && entry.message.role === 'assistant' && ['stop', 'length'].includes(entry.message.stopReason)) {
-          summary = assistantOutcome(entry).output ?? summary
-        }
+        if (owner?.id === run.id && entry.message.role === 'assistant' && ['stop', 'length'].includes(entry.message.stopReason)
+          && assistantOutcome(entry).output) summaryMessageId = entry.id
       }
-      const verdict = await judgeGoal(this.options.stream ?? stream, model, goal, summary, history, controller.signal)
+      const settings = this.options.memory && await this.options.memory.settings().catch(() => undefined)
+      if (controller.signal.aborted || this.closed || this.queueFrozen || !this.matchesGoalWork(work)) return
+      const hiddenPath = this.hiddenMemoryPath(settings?.enabled ?? false)
+      const visibleHistory = omitMemory(history, hiddenPath, this.state.nestedToolCalls)
+      const summary = assistantOutcome(visibleHistory.find(({ id }) => id === summaryMessageId)).output ?? ''
+      const verdict = await judgeGoal(this.options.stream ?? stream, model, goal, summary, visibleHistory, controller.signal, Boolean(hiddenPath))
       if (controller.signal.aborted || this.closed || this.queueFrozen || !this.matchesGoalWork(work)) return
       const current = applyGoalVerdict(this.goal!, verdict)
       const next: GoalWork | undefined = current.status === 'active' ? {
         id: randomUUID(), goalId: current.id, goalRevision: current.revision, kind: 'continue',
-        sourceRunId: run.id, reason: current.reason,
+        sourceRunId: run.id, reason: current.reason, ...(hiddenPath && { memoryExcluded: true }),
       } : undefined
       let conclusion: ConversationMessage | undefined
       if (current.status === 'done') {
-        const text = goalConclusionText(current.reason, current.evidence ?? [], history)
-        conclusion = { id: randomUUID(), runId: run.id, message: {
+        const text = goalConclusionText(current.reason, current.evidence ?? [], visibleHistory)
+        conclusion = { id: randomUUID(), runId: run.id, ...(hiddenPath && { memoryExcluded: true }), message: {
           role: 'assistant', api: model.api, provider: model.provider, model: model.id,
           content: [{ type: 'text', text }], stopReason: 'stop', timestamp: Date.now(),
         } }
@@ -1092,7 +1105,7 @@ export class AgentSession {
     const user: ConversationMessage = {
       id: userId, clientMessageId: input.clientMessageId,
       ...(agentSource && { agentSource }),
-      ...(goalWork && { goalContinuation: true as const }),
+      ...(goalWork && { goalContinuation: true as const, ...(goalWork.memoryExcluded === true && { memoryExcluded: true as const }) }),
       message: { role: 'user', content: text, timestamp: Date.now() },
       ...(skillInvocation && { skillInvocation }),
       ...(prepared.attachments.length && { attachments: prepared.attachments }),
@@ -1109,7 +1122,12 @@ export class AgentSession {
     let carried: Awaited<ReturnType<AgentSession['prepareSteering']>> = []
     try {
       if (this.runtime?.has('before_agent_start')) {
-        const prompt = buildModelHistory([user], undefined, false, this.options.attachments && { path: id => this.options.attachments!.path(id) })[0]?.content
+        const settings = user.references?.length && this.options.memory
+          ? await this.options.memory.settings().catch(() => undefined) : undefined
+        this.checkPreparing(signal)
+        const hiddenPath = user.references?.length ? this.hiddenMemoryPath(settings?.enabled ?? false) : undefined
+        const prompt = buildModelHistory([user], undefined, false,
+          this.options.attachments && { path: id => this.options.attachments!.path(id) }, hiddenPath)[0]?.content
         const start = await beforeStart(this.runtime, this.extensionContext(cwd, model, signal), this.configuration.systemPrompt ?? '',
           typeof prompt === 'string' ? prompt : text, user.id)
         if (start.overridden) systemPrompt = start.systemPrompt
@@ -1427,9 +1445,9 @@ export class AgentSession {
     return current
   }
 
-  private hiddenMemoryPath() {
+  private hiddenMemoryPath(enabled = this.memoryEnabled) {
     const store = this.options.memory?.store
-    return store && !this.memoryEnabled ? (path: string) => store.isManagedPath(resolve(this.cwd ?? '', path)) : undefined
+    return store && !enabled ? (path: string) => store.isManagedPath(resolve(this.cwd ?? '', path)) : undefined
   }
 
   private async readMemorySession(memory: MemoryStore, project: MemoryProject, id: string) {
@@ -1451,11 +1469,18 @@ export class AgentSession {
   }
 
   private contextFromHistory(history: ConversationMessage[], compaction: ReturnType<typeof this.latestCompaction>): ModelContext {
-    return {
-      ...this.configuration, messages: buildModelHistory(history, compaction, !!this.options.persistence, this.options.attachments, this.hiddenMemoryPath(), this.state.nestedToolCalls),
+    const hiddenPath = this.hiddenMemoryPath()
+    const messages = (retainBoundary = false) => buildModelHistory(history, compaction, !!this.options.persistence,
+      this.options.attachments, hiddenPath, this.state.nestedToolCalls, retainBoundary)
+    const context: ModelContext = {
+      ...this.configuration, messages: messages(),
       ...(this.state.running?.kind === 'task' && { currentUserMessageId: this.state.running.runId }),
       omittedToolImageResults: this.omittedToolImageResults,
     }
+    const model = this.model
+    if (model && compaction && !replayableCompaction(compaction, hiddenPath)
+      && this.estimate(context, model) + model.maxTokens > model.contextWindow) context.messages = messages(true)
+    return context
   }
 
   private estimate(context: ModelContext, model = this.model) {
@@ -1574,8 +1599,14 @@ export class AgentSession {
     let summaryUsage: AssistantMessage['usage']
     try {
       signal.throwIfAborted()
-      const preparation = prepareCompaction(this.historyMessages(), this.latestCompaction(), this.options.compaction?.keepRecentTokens ?? 20_000,
-        Boolean(this.configuration.tools?.length), !!this.options.persistence, model, this.options.attachments, this.hiddenMemoryPath(), this.state.nestedToolCalls)
+      const hiddenPath = this.hiddenMemoryPath()
+      const history = this.historyMessages()
+      const latest = this.latestCompaction()
+      const prepare = (retainBoundary = false) => prepareCompaction(history, latest, this.options.compaction?.keepRecentTokens ?? 20_000,
+        Boolean(this.configuration.tools?.length), !!this.options.persistence, model, this.options.attachments, hiddenPath, this.state.nestedToolCalls, retainBoundary)
+      let preparation = prepare()
+      if (preparation.status === 'ready' && latest && !replayableCompaction(latest, hiddenPath)
+        && this.estimate(createSummaryContext(preparation), model) + model.maxTokens > model.contextWindow) preparation = prepare(true)
       if (preparation.status === 'skipped') {
         final = { ...record, status: 'skipped', finishedAt: Date.now(), reason: preparation.reason === 'already_compacted' ? '刚压缩完成，尚无新内容。' : '没有可压缩的较早内容。' }
       } else {
@@ -1597,6 +1628,7 @@ export class AgentSession {
           ...record, status: 'success', finishedAt: Date.now(), summary,
           firstKeptMessageId: preparation.firstKeptMessageId, contextLastMessageId: preparation.contextLastMessageId,
           estimatedBefore: this.estimate(this.context()), estimatedAfter: 0,
+          ...(hiddenPath && { memoryExcluded: true }),
           ...(summaryUsage && { summaryUsage }),
           ...(preparation.fileOperations && { fileOperations: preparation.fileOperations }),
         }
@@ -1814,8 +1846,19 @@ export class AgentSession {
     let memoryTool: CodingTool | undefined
     let memorySourceTool: CodingTool | undefined
     const canWriteMemory = () => this.memoryEnabled && !this.toolDenial(MEMORY_TOOL_NAME, {}, Boolean(this.state.plan), false)
-    const turnTools = memoryStore ? tools.map(tool => tool.name === 'read' ? protectMemoryRead(tool, cwd, memoryStore,
-      () => ({ enabled: this.memoryEnabled, project: memoryProject })) : tool) : tools
+    let roundTools = tools
+    const memoryReadAccess = () => ({ enabled: this.memoryEnabled, project: memoryProject })
+    const turnTools = tools.map(tool => {
+      if (tool.name === 'read' && memoryStore) return protectMemoryRead(tool, cwd, memoryStore, memoryReadAccess)
+      return tool.withEditPreview?.(async (target, actual, signal) => {
+        // A preview has no separate read call for extensions to review.
+        if (!roundTools.some(candidate => candidate.name === 'read') || this.toolDenial('read', {}, Boolean(this.state.plan), false)
+          || runtime?.has('tool_call') || runtime?.has('tool_result')) return false
+        // An edit preview can be replayed from history after memory is disabled, including inside Code Mode output.
+        if (memoryStore?.isManagedPath(target) || memoryStore?.isManagedPath(actual)) return false
+        return !signal.aborted
+      }) ?? tool
+    })
     const mcp = this.options.mcp
     const discover = mcp && ((bindings: readonly CodingTool[]) => {
       const policy = this.effectiveToolPolicy(Boolean(this.state.plan))
@@ -1825,7 +1868,6 @@ export class AgentSession {
         ? [{ binding, namespace: servers.get(binding.serverId) }] : [])
     })
     const available = [...turnTools, createCodeModeTool(discover)]
-    let roundTools = tools
     let roundPlanning = this.effectiveToolPolicy(Boolean(this.state.plan)).planning
     let leftPlan = false
     const configure = (files: ProjectContextFile[], memoryTools: CodingTool[] = []) => {
@@ -1941,7 +1983,7 @@ export class AgentSession {
         this.configurationKeyBeforeMemory = baseKey
         this.configuration.systemPrompt = context.systemPrompt
       }
-      usedCompaction = this.latestCompaction()
+      usedCompaction = replayableCompaction(this.latestCompaction(), this.hiddenMemoryPath())
       for (const index of omittedToolImageIndexes(context)) {
         const result = context.messages[index]
         if (result.role === 'toolResult' && result.imageResultId !== undefined) this.omittedToolImageResults.add(result.imageResultId)
@@ -2041,6 +2083,9 @@ export class AgentSession {
         retry: { ...retry, ...(incomplete && { incomplete: true }) } })
     }) })
     const uncommittedArchives = new Map<ToolResultMessage, string>()
+    const assistantEntry = (message: AssistantMessage): ConversationMessage => ({
+      id: messageId, message, ...(memoryStore && !this.memoryEnabled && { memoryExcluded: true }),
+    })
     const unsubscribe = agent.subscribe(event => {
       if (event.type === 'model') {
         const frame = this.frame(event.event)
@@ -2076,7 +2121,9 @@ export class AgentSession {
         }
         this.publish({ type: 'model', messageId, event: published })
         if (terminal) {
-          terminalEntry = { id: messageId, message: terminal }
+          terminalEntry = assistantEntry(terminal)
+          const saved = this.state.messages.find(entry => entry.id === messageId)
+          if (saved && terminalEntry.memoryExcluded) saved.memoryExcluded = true
           if (!this.options.persistence) {
             const followup = this.followup(usedCompaction, terminalEntry)
             if (followup) this.applyFollowup(followup)
@@ -2116,7 +2163,7 @@ export class AgentSession {
     }
     const saveToolCheckpoint: AgentRunInput['saveToolCheckpoint'] = checkpoint => {
       if (checkpoint.type === 'assistant') {
-        try { saveReply({ id: messageId, message: checkpoint.message }) }
+        try { saveReply(assistantEntry(checkpoint.message)) }
         catch (error) { this.noteFailure(error, 'tool-call'); throw error }
       } else {
         const result = this.toolResult(messageId, checkpoint)
@@ -2176,7 +2223,7 @@ export class AgentSession {
         resolveNestedTools, discoverNestedTools, saveNestedToolCheckpoint,
         prepareToolCall: runtime ? hooks.prepareToolCall : (async (call, tool, nested) => ({
           arguments: call.arguments,
-          ...(nested && !(tool.validateArguments?.(call.arguments) ?? Check(tool.parameters, call.arguments))
+          ...((nested || tool.prepareArguments) && !(tool.validateArguments?.(call.arguments) ?? Check(tool.parameters, call.arguments))
             && { denial: '工具参数不符合声明。' }),
         })),
         rewriteToolResult: hooks.rewriteToolResult,

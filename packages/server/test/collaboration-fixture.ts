@@ -35,10 +35,11 @@ export async function fixture() {
     await vi.waitFor(() => expect(provider.exchanges).toHaveLength(number), { timeout: 4000 })
     return provider.exchanges[number - 1]!
   }
-  const start = async () => {
+  const start = async (importModule?: string) => {
     const child = fork(fixturePath, ['0', join(directory, 'browser-auth.json')], {
       env: { ...process.env, AGENT_LEARNING_E2E_MODEL_BASE_URL: provider.baseURL, AGENT_LEARNING_E2E_MODEL_CLOCK: '' },
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      ...(importModule && { execArgv: [...process.execArgv, '--import', importModule] }),
     })
     cleanup.push(() => stop(child, 'SIGKILL'))
     const [startup] = await once(child, 'message', { signal: AbortSignal.timeout(6000) }) as [{ type: string; result: { url: string; authUrl: string } }]

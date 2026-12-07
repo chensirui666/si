@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
 import { createTools } from '../src/tools.js'
+import { createLocalTools } from '../src/local-tools.js'
 import { ToolRuntime } from '../src/tool-runtime.js'
 import { ToolResultRetention } from '../src/tool-result-retention.js'
 
@@ -175,13 +176,80 @@ it('uses an exact edit candidate before considering space-only fallback candidat
   expect(await readFile(path, 'utf8')).toBe('标题  \n正文\n替换\n')
 })
 
+it('uses the unique tab-trimmed candidate while preserving mixed line endings and BOM', async () => {
+  const path = join(cwd, 'note.txt')
+  await writeFile(path, '\uFEFF保留\n标题\t\r\n正文\r不动\r尾行')
+  const result = await tool('edit')({ path, edits: [
+    { oldText: '尾行', newText: '尾行\n末尾' },
+    { oldText: '标题\n正文', newText: '新标题\n新正文' },
+  ] }, context())
+  expect(result).toContain('完成 2 处替换')
+  expect(await readFile(path)).toEqual(Buffer.from('\uFEFF保留\n新标题\r\n新正文\r不动\r尾行\r末尾'))
+})
+
+it('reports the number and final line ranges for exact replaceAll and the original line of a deletion', async () => {
+  const path = join(cwd, 'note.txt')
+  await writeFile(path, 'xylophone x\nremove\nx\nx\nx\nx\n')
+  const result = await tool('edit')({ path, edits: [
+    { oldText: 'remove\n', newText: '' },
+    { oldText: 'x', newText: 'a\nb', replaceAll: true },
+  ] }, context())
+  expect(result).toContain('完成 7 处替换')
+  expect(result).toMatch(/1[–—-]2/)
+  expect(result).toMatch(/原(?:文)?第?\s*2\s*行/)
+  expect(result).toMatch(/省略|另有/)
+  expect(await readFile(path)).toEqual(Buffer.from('a\nbylophone a\nb\na\nb\na\nb\na\nb\na\nb\n'))
+})
+
+it.each([
+  { edits: [{ oldText: 'a', newText: 'X', replaceAll: 'true' }], reason: /不符合声明/ },
+  { edits: [{ oldText: 'a\n', newText: 'X', replaceAll: true }], reason: /未找到/ },
+  { edits: [{ oldText: 'a', newText: 'X', replaceAll: true }, { oldText: 'ab', newText: 'Y' }], reason: /重叠/ },
+])('leaves the original bytes intact when replaceAll fails with $reason', async ({ edits, reason }) => {
+  const path = join(cwd, 'note.txt')
+  const original = Buffer.from('\uFEFFa\t\r\nab\n')
+  await writeFile(path, original)
+  await expect(tool('edit')({ path, edits }, context())).rejects.toThrow(reason)
+  expect(await readFile(path)).toEqual(original)
+})
+
+it('reports the first five exact match lines and the total, with replaceAll guidance', async () => {
+  const path = join(cwd, 'note.txt')
+  const original = Buffer.from('abc\nabc\r\nabc\nabc\nabc\nabc\n')
+  await writeFile(path, original)
+  await expect(tool('edit')({ path, edits: [{ oldText: 'abc', newText: 'X' }] }, context()))
+    .rejects.toThrow(/6[\s\S]*1[、,， ]+2[、,， ]+3[、,， ]+4[、,， ]+5[\s\S]*replaceAll/)
+  expect(await readFile(path)).toEqual(original)
+})
+
+it('keeps missing-match hints bounded and attaches original text only when it is readable', async () => {
+  const path = join(cwd, 'note.txt')
+  const original = Buffer.from(Array.from({ length: 3 }, (_, index) => [
+    `before-${index}`, '\tx '.repeat(150) + 'hidden-tail', '\tfunction matchMe()', `secret-${index}`, `after-${index}`,
+  ].join('\n')).join('\n'))
+  await writeFile(path, original)
+  const args = { path, edits: [{ oldText: '    function matchMe()', newText: 'new' }] }
+  const edit = createLocalTools(runtime).edit
+  const cwdContext = { cwd, signal: new AbortController().signal }
+  await expect(edit(args, cwdContext)).rejects.toThrow(/候选行号[\s\S]*3[\s\S]*offset=1[\s\S]*limit=5/)
+  await expect(edit(args, cwdContext)).rejects.not.toThrow(/secret|before-|matchMe/)
+  const previewError = await edit(args, { ...cwdContext, canReadEditPreview: async () => true }).catch(error => error as Error)
+  expect(previewError).toBeInstanceOf(Error)
+  const message = (previewError as Error).message
+  expect(message).toContain('→function·matchMe()')
+  expect(message).toContain('secret-0')
+  expect(message).not.toMatch(/secret-2|hidden-tail/)
+  expect(Math.max(...message.split('\n').map(line => line.length))).toBeLessThanOrEqual(200)
+  expect(await readFile(path)).toEqual(original)
+})
+
 it.each([
   ['标题  \n正文\n标题   \n正文\n', [{ oldText: '标题\n正文', newText: '替换' }], /唯一/],
   ['“青禾”\n', [{ oldText: '"青禾"', newText: '替换' }], /未找到/],
-  ['标题\t\n正文\n', [{ oldText: '标题\n正文', newText: '替换' }], /未找到/],
+  ['foobar\n', [{ oldText: 'foo\t', newText: 'X' }], /未找到/],
   ['abc\n', [{ oldText: 'ab', newText: 'X' }, { oldText: 'bc', newText: 'Y' }], /重叠/],
   ['abc\n', [{ oldText: 'abc', newText: 'abc' }], /变化/],
-  ['abc\r\nabc\n', [{ oldText: 'abc', newText: 'X' }], /混合/],
+  ['abc\r\nabc\n', [{ oldText: 'abc', newText: 'X' }], /唯一/],
 ] as const)('protects the original bytes when an edit fails for %j', async (original, edits, error) => {
   const path = join(cwd, 'note.txt')
   await writeFile(path, original)

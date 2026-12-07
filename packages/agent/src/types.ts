@@ -3,6 +3,8 @@ import type { AssistantMessage, JsonObject, ModelContext, ModelEvent, ModelInfo,
 export type ExecutableTool = Tool & {
   executionMode?: 'parallel' | 'sequential'
   nestedExecution?: true
+  /** Normalize supported input shapes before tool hooks, preserving the original call. */
+  prepareArguments?(arguments_: JsonObject): JsonObject
   validateArguments?(arguments_: JsonObject): boolean
   execute(arguments_: JsonObject, context: ToolExecutionContext):
     Promise<string | ToolResultMessage['content'] | (Pick<ToolResultMessage, 'content' | 'isError'> & { errorCode?: string })>

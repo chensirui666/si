@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
+import { Agent } from '@agent-learning/agent'
+import { findModel, type AssistantMessage } from '@agent-learning/model'
 import { createTools } from '../src/tools.js'
 import { createLocalTools } from '../src/local-tools.js'
 import { ToolRuntime } from '../src/tool-runtime.js'
@@ -91,26 +93,39 @@ it.each(['mkdir', 'writeFile'] as const)('write waits for %s to settle and then 
   expect(paths).toEqual(stage === 'writeFile' ? [join(cwd, 'note.txt')] : [])
 })
 
-it.each(['readFile', 'writeFile'] as const)('edit waits for %s and never reports a cancelled operation as success', async stage => {
+it.each(['readFile', 'writeFile'] as const)('edit waits for %s and keeps the cancelled result paired with its call', async stage => {
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
   const controller = new AbortController()
-  const paths: string[] = []
+  const path = join(cwd, 'note.txt')
   if (stage === 'readFile') vi.mocked(fs.readFile).mockImplementationOnce(async () => { entered.resolve(); await release.promise; return Buffer.from('before') })
-  else vi.mocked(fs.writeFile).mockImplementationOnce(async () => { entered.resolve(); await release.promise; await real.writeFile(join(cwd, 'note.txt'), 'after') })
-  let settled = false
-  const output = createLocalTools(runtime, 'test-session').edit({ path: 'note.txt', edits: [{ oldText: 'before', newText: 'after' }] }, { cwd, signal: controller.signal, recordFileOperation: path => paths.push(path) })
-  void output.then(() => { settled = true }, () => { settled = true })
-  const rejected = expect(output).rejects.toThrow()
-  await entered.promise
-  controller.abort()
-  await Promise.resolve()
-  expect(settled).toBe(false)
-  release.resolve()
-  await rejected
-  expect(await real.readFile(join(cwd, 'note.txt'), 'utf8')).toBe(stage === 'readFile' ? 'before' : 'after')
-  expect(paths).toEqual(stage === 'writeFile' ? [join(cwd, 'note.txt')] : [])
+  else vi.mocked(fs.writeFile).mockImplementationOnce(async () => { entered.resolve(); await release.promise; await real.writeFile(path, 'after') })
+  const model = findModel('deepseek-flash')!
+  const message: AssistantMessage = {
+    role: 'assistant', api: model.api, provider: model.provider, model: model.id, timestamp: 1, stopReason: 'toolUse',
+    content: [{ type: 'toolCall', id: 'edit-cancelled', name: 'edit', arguments: { path: 'note.txt', oldText: 'before', newText: 'after' } }],
+  }
+  const agent = new Agent({ stream: () => ({
+    result: async () => message,
+    async *[Symbol.asyncIterator]() { yield { type: 'done', reason: 'toolUse', message } },
+  }) })
+  const saveToolCheckpoint = vi.fn()
+  const tools = createTools(runtime, { web_search: async () => '', web_fetch: async () => '' }, cwd)
+  const result = agent.run({ model, tools, context: { messages: [] }, signal: controller.signal, saveToolCheckpoint })
+  try {
+    await Promise.race([entered.promise, result])
+    controller.abort()
+    await Promise.resolve()
+    expect(saveToolCheckpoint).toHaveBeenCalledTimes(1)
+  } finally { release.resolve() }
+  expect(await result).toMatchObject({ type: 'failure', reason: 'aborted' })
+  expect(await real.readFile(path, 'utf8')).toBe(stage === 'readFile' ? 'before' : 'after')
+  expect(saveToolCheckpoint).toHaveBeenCalledTimes(2)
+  expect(saveToolCheckpoint).toHaveBeenLastCalledWith(expect.objectContaining({
+    type: 'tool_result', contentIndex: 0, errorCode: 'interrupted',
+    result: expect.objectContaining({ toolCallId: 'edit-cancelled', isError: true }),
+    details: stage === 'readFile' ? [] : [{ kind: 'modified', path }],
+  }))
 })
-
 
 it('T1.1 正式 read 工具返回明确的中止码，晚到文件结果不会变成成功', async () => {
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()

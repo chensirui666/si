@@ -5,16 +5,20 @@ import { homedir } from 'node:os'
 import { basename, dirname, relative, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { ToolResultMessage } from '@agent-learning/model'
+import { applyFileEdits } from './edit-file.js'
 import { imageMimeType, MAX_IMAGE_SOURCE_BYTES, prepareReadImage } from './read-image.js'
 import { locateTextMatchPositions, readArchivedToolResult } from './read-tool-result.js'
 import { MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, type BashOutputMode, type ToolRuntime } from './tool-runtime.js'
 import type { BashParams, EditParams, FindParams, GrepParams, LsParams, ProcessParams, ReadParams, WriteParams } from './tools.js'
+
+export type EditPreviewPermission = (target: string, actual: string, signal: AbortSignal) => Promise<boolean>
 
 export type LocalToolContext = {
   cwd: string
   signal: AbortSignal
   recordFileOperation?: (path: string) => void
   recordOutputFile?: BashOutputMode
+  canReadEditPreview?: EditPreviewPermission
 }
 
 function nonEmpty(value: string, name: string): string {
@@ -195,81 +199,23 @@ async function write({ path, content }: WriteParams, { cwd, signal, recordFileOp
   return `已写入 ${target}`
 }
 
-type Span = { start: number; end: number }
-
-function findSpans(text: string, fragment: string, accept: (end: number) => boolean = () => true): Span[] {
-  const spans: Span[] = []
-  for (let start = text.indexOf(fragment); start >= 0; start = text.indexOf(fragment, start + 1)) {
-    const end = start + fragment.length
-    if (accept(end)) spans.push({ start, end })
-    if (spans.length === 2) break
-  }
-  return spans
-}
-
-function trailingSpaces(text: string) {
-  return text.replace(/ +(?=\n|$)/g, '')
-}
-
-function withoutTrailingSpaces(text: string) {
-  const positions: number[] = []
-  const pieces: string[] = []
-  let start = 0
-  for (const line of text.split('\n')) {
-    const trimmed = trailingSpaces(line)
-    pieces.push(trimmed)
-    for (let i = 0; i < trimmed.length; i++) positions.push(start + i)
-    positions.push(start + line.length)
-    start += line.length + 1
-  }
-  return { text: pieces.join('\n'), positions }
-}
-
-async function edit({ path, edits }: EditParams, { cwd, signal, recordFileOperation }: LocalToolContext) {
+async function edit({ path, edits }: EditParams, { cwd, signal, recordFileOperation, canReadEditPreview }: LocalToolContext) {
   const target = pathFrom(cwd, path)
   if (!edits.length || edits.some(({ oldText }) => !oldText.length)) throw new Error('edits 至少需要一项，且 oldText 不能为空')
-  const original = await readText(target, signal, true)
-  const newlines = new Set(original.match(/\r\n|\n|\r/g))
-  if (newlines.size > 1) throw new Error('文件使用混合换行，无法安全修改')
-  const newline = newlines.values().next().value ?? '\n'
-  const bom = original.startsWith('\uFEFF') ? '\uFEFF' : ''
-  const text = original.slice(bom.length).replace(/\r\n|\r/g, '\n')
-  let fallback: ReturnType<typeof withoutTrailingSpaces> | undefined
-  const replacements = edits.map(({ oldText, newText }, index) => {
-    const needle = oldText.replace(/\r\n|\r/g, '\n')
-    let spans = findSpans(text, needle)
-    if (!spans.length) {
-      fallback ??= withoutTrailingSpaces(text)
-      const trimmed = trailingSpaces(needle)
-      if (trimmed) {
-        spans = findSpans(fallback.text, trimmed, end =>
-          !needle.endsWith(' ') || fallback!.text[end] === '\n' || end === fallback!.text.length,
-        ).map(({ start, end }) => ({
-          start: fallback!.positions[start]!,
-          end: fallback!.positions[end - 1]! + 1,
-        }))
-      }
-    }
-    if (!spans.length) throw new Error(`第 ${index + 1} 项未找到 oldText`)
-    if (spans.length !== 1) throw new Error(`第 ${index + 1} 项的 oldText 必须唯一`)
-    return { ...spans[0]!, newText: newText.replace(/\r\n|\r/g, '\n') }
-  }).sort((a, b) => a.start - b.start)
-
-  const parts: string[] = []
-  let cursor = 0
-  for (const { start, end, newText } of replacements) {
-    if (start < cursor) throw new Error('edits 的替换范围重叠')
-    parts.push(text.slice(cursor, start), newText)
-    cursor = end
-  }
-  parts.push(text.slice(cursor))
-  const updated = parts.join('')
-  if (updated === text) throw new Error('编辑后文件没有变化')
   signal.throwIfAborted()
-  await writeFile(target, bom + updated.replaceAll('\n', newline), 'utf8')
+  const actual = canReadEditPreview ? await realpath(target).catch(() => undefined) : undefined
+  const original = await readText(actual ?? target, signal, true)
+  const result = applyFileEdits(original, edits)
+  if (!result.ok) {
+    const readable = result.previews && actual && await canReadEditPreview?.(target, actual, signal)
+    signal.throwIfAborted()
+    throw new Error(readable ? `${result.message}\n${result.previews}` : result.message)
+  }
+  signal.throwIfAborted()
+  await writeFile(actual ?? target, result.content, 'utf8')
   recordFileOperation?.(target)
   signal.throwIfAborted()
-  return `已在 ${target} 完成 ${edits.length} 处替换`
+  return `已在 ${target} ${result.receipt}`
 }
 
 async function bash(runtime: ToolRuntime, sessionId: string | undefined, { command, timeout, background }: BashParams,

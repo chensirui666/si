@@ -1,9 +1,9 @@
 import { Type, type Static, type TSchema } from 'typebox'
 import { Check } from 'typebox/value'
 import type { ExecutableTool } from '@agent-learning/agent'
-import type { Tool, ToolResultMessage } from '@agent-learning/model'
+import type { JsonObject, Tool, ToolResultMessage } from '@agent-learning/model'
 import { realpath } from 'node:fs/promises'
-import { createLocalTools, pathFrom, type LocalToolContext } from './local-tools.js'
+import { createLocalTools, pathFrom, type EditPreviewPermission, type LocalToolContext } from './local-tools.js'
 import { markBashCapture, type ToolRuntime } from './tool-runtime.js'
 import type { MemoryProject, MemoryStore } from './memory-store.js'
 import type { McpToolBinding } from './mcp/manager.js'
@@ -33,10 +33,35 @@ const processParameters = Type.Object({
 const editParameters = Type.Object({
   path: Type.String({ description: '要修改的文本文件路径' }),
   edits: Type.Array(Type.Object({
-    oldText: Type.String({ description: '在原文件中唯一匹配的原文。先精确查找，未命中时仅忽略行尾普通空格。替换范围不得重叠' }),
+    oldText: Type.String({ description: '先在原文件中精确查找，默认要求唯一。未命中时仅忽略行尾普通空格和 Tab。替换范围不得重叠' }),
     newText: Type.String({ description: '替换后的文本' }),
+    replaceAll: Type.Optional(Type.Boolean({ description: '设为 true 时，从左到右替换原文件中所有互不重叠的精确字面命中，包括词内命中' })),
   }), { description: '对同一原文件提出的一处或多处替换，不按前一处替换后的内容匹配' }),
-})
+}, { additionalProperties: false })
+
+function prepareEditArguments(args: JsonObject): JsonObject {
+  if (Object.hasOwn(args, 'replaceAll')) {
+    throw new Error('edit 的 replaceAll 必须放在单条编辑中。请使用 edits[].replaceAll。')
+  }
+  const { edits, oldText, newText, ...rest } = args
+  const hasOldText = Object.hasOwn(args, 'oldText')
+  const hasNewText = Object.hasOwn(args, 'newText')
+  if (!Object.hasOwn(args, 'edits')) {
+    return hasOldText && hasNewText ? { ...rest, edits: [{ oldText, newText }] } : args
+  }
+  if (hasOldText || hasNewText) {
+    throw new Error('edit 参数冲突。请使用 edits 数组，移除顶层的 oldText 和 newText。')
+  }
+  if (typeof edits === 'string') {
+    let decoded: JsonObject[string]
+    try { decoded = JSON.parse(edits) }
+    catch { return args }
+    return Array.isArray(decoded) ? { ...args, edits: decoded } : args
+  }
+  if (edits && typeof edits === 'object' && !Array.isArray(edits)
+    && Object.hasOwn(edits, 'oldText') && Object.hasOwn(edits, 'newText')) return { ...args, edits: [edits] }
+  return args
+}
 
 const writeParameters = Type.Object({
   path: Type.String({ description: '要创建或覆盖的文本文件路径' }),
@@ -78,7 +103,7 @@ const declarations = {
   read: { name: 'read', description: '读取本地 UTF-8 文本或 PNG、JPEG、WebP 图片。文本可按行读取，图片超出发送大小时尝试等比缩小。', parameters: readParameters },
   bash: { name: 'bash', description: '在工作目录运行 Bash 命令。前台默认限时 240 秒，显式后台运行时返回任务编号。', parameters: bashParameters },
   process: { name: 'process', description: '列出当前会话的后台 Bash 任务，按编号查状态、读最近日志或停止任务。', parameters: processParameters },
-  edit: { name: 'edit', description: '对同一原文件进行一处或多处文本替换，先精确匹配，未命中时忽略行尾普通空格。', parameters: editParameters },
+  edit: { name: 'edit', description: '对同一原文件进行文本替换。每条编辑默认只允许一处匹配，显式设置 replaceAll: true 可替换所有不重叠的精确命中。', parameters: editParameters },
   write: { name: 'write', description: '创建或完整覆盖文本文件。', parameters: writeParameters },
   find: { name: 'find', description: '按通配规则查找文件或目录，返回相对于搜索目录的路径。', parameters: findParameters },
   grep: { name: 'grep', description: '在文件中搜索文本，返回文件路径、行号、命中文本及可选的上下文。', parameters: grepParameters },
@@ -87,7 +112,13 @@ const declarations = {
   web_fetch: { name: 'web_fetch', description: '获取指定网页的正文。', parameters: webFetchParameters },
 } satisfies Record<string, Tool>
 
-export type CodingTool = ExecutableTool & { promptSnippet?: string; planVersion?: CodingTool; preserveFailure?: true; mcpBinding?: McpToolBinding }
+export type CodingTool = ExecutableTool & {
+  promptSnippet?: string
+  planVersion?: CodingTool
+  preserveFailure?: true
+  mcpBinding?: McpToolBinding
+  withEditPreview?: (canRead: EditPreviewPermission) => CodingTool
+}
 
 export function protectMemoryRead(tool: CodingTool, cwd: string, store: MemoryStore, access: () => { enabled: boolean; project?: MemoryProject }): CodingTool {
   return { ...tool, async execute(args, context) {
@@ -160,6 +191,10 @@ function executable<Schema extends TSchema>(
 
 export function createTools(runtime: ToolRuntime, web: WebTools, cwd: string, sessionId?: string, toolResultsRoot?: string): CodingTool[] {
   const local = createLocalTools(runtime, sessionId, toolResultsRoot)
+  const bindEdit = (canReadEditPreview?: EditPreviewPermission): CodingTool => ({
+    ...executable(declarations.edit, (args, context) => local.edit(args, { ...context, canReadEditPreview }), cwd, 'modified'),
+    prepareArguments: prepareEditArguments,
+  })
   const retainOutput = toolResultsRoot !== undefined
   const planBash = executable({ ...declarations.bash, description: planBashDescription }, async ({ command, timeout }, { cwd, signal, recordOutputFile }) => {
     const args = planGitArgs(command)
@@ -172,7 +207,7 @@ export function createTools(runtime: ToolRuntime, web: WebTools, cwd: string, se
     executable(declarations.read, local.read, cwd, 'read'),
     { ...executable(declarations.bash, local.bash, cwd, undefined, retainOutput), planVersion: planBash },
     executable(declarations.process, local.process, cwd),
-    executable(declarations.edit, local.edit, cwd, 'modified'),
+    { ...bindEdit(), withEditPreview: bindEdit },
     executable(declarations.write, local.write, cwd, 'modified'),
     executable(declarations.find, local.find, cwd),
     executable(declarations.grep, local.grep, cwd),

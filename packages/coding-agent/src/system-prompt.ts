@@ -39,10 +39,10 @@ export function buildSystemPrompt(cwd: string, tools: readonly CodingTool[], doc
   const toolList = tools.map(({ name, description, promptSnippet }) => `- ${name}：${promptSnippet ?? description}`).join('\n')
   const rules = [
     names.has('read') && '- 使用 read 查看文件内容，避免使用 cat 或 sed。',
-    names.has('edit') && `- 使用 edit 做精确修改，edits[].oldText 必须与原文完全匹配。
+    names.has('edit') && `- 使用 edit 时优先提供精确原文。只有找不到精确原文时，才会忽略行尾空格和 Tab 再找一次。
 - 修改同一个文件的多处独立位置时，在一次 edit 调用的 edits[] 中提交多条修改。
 - 每条 edits[].oldText 都以原始文件为准进行匹配，不以前一处修改生效后的内容为准。不要提交重叠或嵌套的修改。相邻的改动合并为一条。
-- edits[].oldText 应尽量短，同时保证在文件中只匹配一处。不要带入大段未修改的内容。`,
+- 默认每条 edits[].oldText 只能匹配一处。只有确实要替换每个精确命中时，才在该条编辑传入 replaceAll: true。oldText 应尽量短。`,
     names.has('write') && '- 仅在创建新文件或完整重写文件时使用 write。',
     '- 根据实际工具结果决定继续使用工具或回答。',
     '- 有先后依赖的操作请分轮完成。同批工具可能同时执行，避免同批修改同一文件。',
