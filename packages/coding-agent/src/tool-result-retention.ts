@@ -36,7 +36,7 @@ function tailOf(text: string) {
 }
 
 function formatEnds(head: string, tail: string) {
-  return `${head}\n[工具结果中间已省略]\n${tail}`
+  return `${head}\n[Middle of tool result omitted]\n${tail}`
 }
 
 function boundedPreview(text: string) {
@@ -110,12 +110,12 @@ export class ToolResultRetention {
 
   async retain(result: ToolResultMessage, sessionId: string, source?: ToolOutputFile, options?: RetainOptions): Promise<ToolResultMessage> {
     if (result.toolName === 'read') return result
-    const { archiveLabel = '全文', recordArchive, notice, forceArchive, previewText } = options ?? {}
+    const { archiveLabel = 'Full result', recordArchive, notice, forceArchive, previewText } = options ?? {}
     const noticeBlock = notice ? { type: 'text' as const, text: '\n\n' + notice } : undefined
     const preview = (text: string, path?: string): ToolResultMessage => {
       const footer = path
-        ? `[${archiveLabel}已保存到 ${path}。可用 read 按 offset/column 分段读取，或用 grep 搜索。]`
-        : '[原文未保存。]'
+        ? `[${archiveLabel} saved to ${path}. Use read with offset/column or search with grep.]`
+        : '[Full result was not saved.]'
       return { ...result, content: [
         { type: 'text', text: (text ? text + '\n\n' : '') + footer + (noticeBlock?.text ?? '') },
         ...result.content.filter(block => block.type === 'image'),

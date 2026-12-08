@@ -2238,7 +2238,7 @@ export class AgentSession {
           try {
             const finalized = await this.toolResultRetention.retain(result, this.sessionId, sourceHandled ? undefined : source, {
               recordArchive: path => { archive = path },
-              ...(web && { archiveLabel: contentRewritten ? '扩展处理后的结果' : '本次取得的正文和获取状态', notice }),
+              ...(web && { archiveLabel: contentRewritten ? 'Extension-processed result' : 'Fetched text and status', notice }),
               ...(web?.previewText !== undefined && !sourceHandled && { previewText, forceArchive: true }),
             })
             if (archive) uncommittedArchives.set(finalized, archive)

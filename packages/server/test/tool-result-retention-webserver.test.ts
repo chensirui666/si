@@ -6,7 +6,7 @@ import { finish, fixture, stop, toolCall, type Exchange } from './collaboration-
 
 const marker = 'RETENTION-MIDDLE-7FD4'
 const json = JSON.stringify({ head: 'a'.repeat(10_000), marker, tail: ('汉😀'.repeat(2_000) + 'z"'.repeat(14_000)).repeat(3) })
-const bashResult = json + '\n退出码 0'
+const bashResult = json + '\nExit code 0'
 const bashId = 'call-bash'
 
 function resultText(exchange: Exchange, id: string) {
@@ -16,7 +16,7 @@ function resultText(exchange: Exchange, id: string) {
 }
 
 function archivePath(preview: string) {
-  const path = /\[全文已保存到 (.+?)。可用 read/.exec(preview)?.[1]
+  const path = /\[Full result saved to (.+?)\. Use read/.exec(preview)?.[1]
   expect(path).toEqual(expect.stringContaining('/sessions.sqlite.files/tool-results/'))
   return path!
 }
@@ -40,7 +40,7 @@ async function readPage(request: Exchange, requestNext: () => Promise<Exchange>,
   const nextRequest = await requestNext()
   const page = resultText(nextRequest, id)
   expect(serializedTokens(page)).toBeLessThanOrEqual(12_500)
-  expect(page).not.toContain('全文已保存到')
+  expect(page).not.toContain('Full result saved to')
 
   const resume = /\n\n\[[^\n]*offset=(\d+)(?: column=(\d+))?[^\n]*\]$/.exec(page)
   const next = resume ? { offset: Number(resume[1]), column: Number(resume[2] ?? 1) } : null
@@ -62,7 +62,7 @@ it('通过正式会话入口保存 Bash 原文，重启后用同一路径逐页�
   const before = resultText(firstResult, bashId)
   expect(before.slice(0, 120)).toMatch(/^\{"head":"a{100}/)
   expect(before).not.toContain(marker)
-  expect(before).toContain('退出码 0')
+  expect(before).toContain('Exit code 0')
   const path = archivePath(before)
   expect(await readFile(path, 'utf8')).toBe(bashResult)
   finish(firstResult)

@@ -88,8 +88,8 @@ it.each([true, false])('removes flattened archive echoes and the unsafe archive 
 
     const original = structuredClone(result)
     const stored = JSON.stringify(result)
-    expect(stored).toContain('工具结果中间已省略')
-    expect(stored).toContain('全文已保存到')
+    expect(stored).toContain('Middle of tool result omitted')
+    expect(stored).toContain('Full result saved to')
     expect(stored).toContain('ARGUMENT-TAIL')
     const visible = omitMemory([owner(['bash']), result], hiddenPath)[1]!
     const replayed = JSON.stringify(visible)

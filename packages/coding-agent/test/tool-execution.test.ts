@@ -1,16 +1,19 @@
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { watch } from 'node:fs'
+import * as fs from 'node:fs/promises'
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
 import { createTools } from '../src/tools.js'
 import { createLocalTools } from '../src/local-tools.js'
 import { ToolRuntime } from '../src/tool-runtime.js'
 import { ToolResultRetention } from '../src/tool-result-retention.js'
+
+vi.mock('node:fs/promises', { spy: true })
 
 let cwd: string
 let runtime: ToolRuntime
@@ -263,13 +266,73 @@ it('returns Bash stdout, stderr and the actual exit code', async () => {
   const output = await bash({ command: 'cat note.txt; printf " stderr" >&2' }, context())
   expect(output).toContain('青禾')
   expect(output).toContain('stderr')
-  expect(output).toContain('退出码 0')
-  await expect(bash({ command: 'printf "partial"; exit 7' }, context())).rejects.toThrow(/partial[\s\S]*退出码 7/)
+  expect(output).toContain('Exit code 0')
+  await expect(bash({ command: 'printf "partial"; exit 7' }, context())).rejects.toThrow(/partial[\s\S]*Exit code 7/)
+})
+
+it('captures stdout and stderr directly to one file in Bash write order', async () => {
+  vi.stubEnv('SI_TEST_NODE', process.execPath)
+  await writeFile(join(cwd, 'capture.cjs'), `
+    const assert = require('node:assert/strict')
+    const { fstatSync, writeSync } = require('node:fs')
+    const stdout = fstatSync(1), stderr = fstatSync(2)
+    assert.ok(stdout.isFile() && stderr.isFile())
+    assert.deepEqual([stdout.dev, stdout.ino], [stderr.dev, stderr.ino])
+    writeSync(1, 'A')
+    writeSync(2, 'B')
+    writeSync(1, 'C\\x1b[3')
+    writeSync(2, '1')
+    writeSync(1, 'm正文')
+  `)
+  await expect(tool('bash')({ command: '"$SI_TEST_NODE" capture.cjs' }, context())).resolves.toBe('ABC正文\nExit code 0')
+})
+
+it('sets no-color defaults for Bash and strips forced color from both streams', async () => {
+  vi.stubEnv('FORCE_COLOR', '3')
+  vi.stubEnv('NO_COLOR', '')
+  const output = await tool('bash')({
+    command: [
+      'printf "%s/%s\\n" "$NO_COLOR" "${FORCE_COLOR-unset}"',
+      "printf '\\033[31m青禾\\033[0m\\033[K\\t%s\\n' '\\x1b'",
+      "printf '\\033[32m错误\\033[0m\\n' >&2",
+    ].join('; '),
+  }, context())
+  expect(output).toBe('1/unset\n青禾\t\\x1b\n错误\n\nExit code 0')
+  expect(process.env.FORCE_COLOR).toBe('3')
+  expect(process.env.NO_COLOR).toBe('')
+})
+
+it.each([
+  ["grep 'one|two' /dev/null", 'Exit code 1 (No matches found)'],
+  ['diff /dev/null note.txt', 'Exit code 1 (Files differ)'],
+  ['false && grep missing /dev/null', 'Exit code 1'],
+  ['printf x | grep missing', 'Exit code 1'],
+  ['grep missing /dev/null\nexit 1', 'Exit code 1'],
+  ['grep missing /dev/null < absent.txt', 'Exit code 1'],
+  ['exit 1', 'Exit code 1'],
+  ['./not-executable', 'Exit code 126 (Usually means the command could not be executed)'],
+  ['si-missing-command-for-test', 'Exit code 127 (Usually means the command was not found)'],
+  ['exit 137', 'Exit code 137 (May indicate SIGKILL, including an out-of-memory kill. The program can also return 137 directly.)'],
+  ['exit 139', 'Exit code 139 (May indicate SIGSEGV. The program can also return 139 directly.)'],
+  ['kill -KILL $$', 'Process terminated by SIGKILL (Forcibly terminated)'],
+  ['ulimit -c 0; kill -SEGV $$', 'Process terminated by SIGSEGV (Segmentation fault, usually due to invalid memory access)'],
+])('Bash reports the actual failure and supported explanation for %s', async (command, status) => {
+  await writeFile(join(cwd, 'note.txt'), 'note\n')
+  await writeFile(join(cwd, 'not-executable'), '#!/bin/bash\n', { mode: 0o600 })
+  const error = await tool('bash')({ command }, context()).catch(error => error)
+  expect(error).toBeInstanceOf(Error)
+  expect(error.message.split('\n').at(-1)).toBe(status)
+})
+
+const standardRg = ['/usr/bin/rg', '/bin/rg', '/opt/homebrew/opt/ripgrep/bin/rg', '/usr/local/opt/ripgrep/bin/rg'].find(installed)
+it.skipIf(!standardRg)('explains exit code 1 from a recognized rg installation', async () => {
+  vi.stubEnv('PATH', dirname(standardRg!))
+  await expect(tool('bash')({ command: 'rg missing /dev/null' }, context())).rejects.toThrow('Exit code 1 (No matches found)')
 })
 
 it('ends the Bash process group on timeout and reports existing output', async () => {
-  const command = 'printf "partial"; (sleep 0.6; touch survived) & wait'
-  await expect(tool('bash')({ command, timeout: 0.1 }, context())).rejects.toThrow(/partial[\s\S]*超时/)
+  const command = "printf '\\033[31mpartial\\033[0m'; (sleep 0.6; touch survived) & wait"
+  await expect(tool('bash')({ command, timeout: 0.1 }, context())).rejects.toThrow('partial\nTimed out after 0.1 seconds')
   await new Promise(resolve => setTimeout(resolve, 650))
   await expect(readFile(join(cwd, 'survived'))).rejects.toHaveProperty('code', 'ENOENT')
 })
@@ -290,7 +353,7 @@ it('默认前台时限为 240 秒，终止真实进程组并保留输出', async
     await vi.advanceTimersByTimeAsync(239_999)
     expect(() => process.kill(pid, 0)).not.toThrow()
     await vi.advanceTimersByTimeAsync(1)
-    expect(await result).toMatchObject({ message: expect.stringMatching(/partial[\s\S]*超时（240 秒）/) })
+    expect(await result).toMatchObject({ message: expect.stringMatching(/partial[\s\S]*Timed out after 240 seconds/) })
     await writeFile(join(cwd, 'go'), '')
     await expect(readFile(join(cwd, 'survived'))).rejects.toHaveProperty('code', 'ENOENT')
   } finally {
@@ -307,10 +370,10 @@ it('默认前台时限为 240 秒，终止真实进程组并保留输出', async
 
 it('后台 Bash 启动后脱离原轮次，同会话可读日志及重复停止', async () => {
   const controller = new AbortController()
-  const command = 'echo "$$" > pid; printf "ready\\n" >&2; sleep 60'
+  const command = 'echo "$$" > pid; printf "\\033[31mready\\033[0m\\n" >&2; sleep 60'
   const started = await tool('bash')({ command, background: true, timeout: 2 }, context(controller.signal))
   const { jobId } = JSON.parse(started)
-  expect(started).toContain('已启动')
+  expect(JSON.parse(started).message).toBe('Background job started. Use process to check status or logs.')
   controller.abort()
   const manage = (action: string, sessionId = 'thread-a') => tool('process', sessionId)({ action, jobId }, context())
   await vi.waitFor(async () => expect(await manage('log')).toContain('ready'))
@@ -321,10 +384,106 @@ it('后台 Bash 启动后脱离原轮次，同会话可读日志及重复停止'
   expect(() => process.kill(pid, 0)).not.toThrow()
   const results = await Promise.all([manage('stop'), manage('stop')])
   expect(results[0]).toBe(results[1])
-  expect(JSON.parse(results[0]!)).toMatchObject({ jobId, status: 'stopped', signal: 'SIGKILL' })
+  expect(JSON.parse(results[0]!)).toMatchObject({ jobId, status: 'stopped', signal: 'SIGKILL', reason: 'Stopped' })
   expect(await manage('stop')).toBe(results[0])
   expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
-  expect(await manage('log')).toContain('ready')
+  expect(await manage('log')).toBe('ready\n')
+})
+
+it('explains a natural background exit in process status', async () => {
+  const { jobId } = JSON.parse(await tool('bash')({ command: 'grep missing /dev/null', background: true }, context()))
+  await vi.waitFor(async () => expect(JSON.parse(await tool('process')({ action: 'status', jobId }, context()))).toMatchObject({
+    jobId, status: 'exited', exitCode: 1, signal: null, reason: 'Exit code 1 (No matches found)',
+  }))
+})
+
+it.each(['./grep', 'grep', '\u00a0grep'])('reports the real exit of a workspace script invoked as %s in both modes', async command => {
+  vi.stubEnv('PATH', cwd + ':' + process.env.PATH)
+  // A non-breaking space is part of a Bash command name, even though JS trim removes it.
+  const path = join(cwd, command)
+  if (command === '\u00a0grep') vi.stubEnv('PATH', cwd + ':/usr/bin:/bin')
+  await writeFile(path, '#!/bin/bash\nprintf "script error\\n" >&2\nexit 1\n', { mode: 0o700 })
+  const bash = tool('bash')
+  const error = await bash({ command }, context()).catch(error => error)
+  expect(error.message).toBe('script error\n\nExit code 1')
+  const { jobId } = JSON.parse(await bash({ command, background: true }, context()))
+  await vi.waitFor(async () => {
+    const status = JSON.parse(await tool('process')({ action: 'status', jobId }, context()))
+    expect(status).toMatchObject({ status: 'exited', exitCode: 1, signal: null })
+    expect(status.reason).toBeUndefined()
+  })
+})
+
+it('strips raw and UTF-8 CSI and OSC in both modes', async () => {
+  const command = [
+    "printf '\\233'; sleep 0.05; printf '31m\\345'",
+    "sleep 0.05; printf '\\233\\233\\2330m\\302\\23332m绿\\302\\2330m'",
+    "printf '\\033]10;#ff00'; sleep 0.05; printf 'ff\\007色\\033]110\\033'",
+    "sleep 0.05; printf '\\\\'; printf '\\n'",
+  ].join('; ')
+  const bash = tool('bash')
+  await expect(bash({ command }, context())).resolves.toBe('四绿色\n\nExit code 0')
+  const { jobId } = JSON.parse(await bash({ command, background: true }, context()))
+  await vi.waitFor(async () => {
+    expect(JSON.parse(await tool('process')({ action: 'status', jobId }, context()))).toMatchObject({ status: 'exited', exitCode: 0 })
+  })
+  await expect(tool('process')({ action: 'log', jobId }, context())).resolves.toBe('四绿色\n')
+})
+
+it('preserves error text inside an invalid OSC while stripping complete colors in write order', async () => {
+  const command = [
+    "printf 'A\\033]10;'",
+    'printf error >&2',
+    "printf '#ffffff\\007B\\033]10;rgb:ff/ff/ff\\007\\033]11;navy blue\\007\\033]110\\007C'",
+  ].join('; ')
+  const output = await tool('bash')({ command }, context())
+  expect(output).toBe('A\x1b]10;error#ffffff\x07BC\nExit code 0')
+})
+
+it.each(['write', 'read', 'close'] as const)('preserves interruption on Bash capture %s failure', async operation => {
+  const controller = new AbortController()
+  const releaseWrite = Promise.withResolvers<void>()
+  const { open } = await vi.importActual<typeof fs>('node:fs/promises')
+  const diskError = new Error('磁盘错误')
+  vi.mocked(fs.open).mockImplementation(async (path, ...args) => {
+    const file = await open(path, ...args)
+    if (String(path).includes('/bash-')) {
+      if (operation === 'write') {
+        vi.spyOn(file, 'write').mockImplementation(async () => {
+          await releaseWrite.promise
+          throw diskError
+        })
+      } else if (operation === 'read') {
+        vi.spyOn(file, 'read').mockRejectedValueOnce(diskError)
+      } else {
+        const close = file.close.bind(file)
+        vi.spyOn(file, 'close').mockImplementationOnce(async () => {
+          await close()
+          throw diskError
+        })
+      }
+    }
+    return file
+  })
+  const output = tool('bash')({
+    command: "printf '\\033[31mpartial\\033[0m'; touch ready; sleep 30",
+  }, context(controller.signal)).catch(error => error)
+  try {
+    await vi.waitFor(() => readFile(join(cwd, 'ready')))
+    controller.abort()
+    releaseWrite.resolve()
+    const expected = {
+      write: 'Failed to save Bash output: 磁盘错误',
+      read: 'Failed to read Bash output: 磁盘错误',
+      close: 'partial',
+    }
+    expect(await output).toMatchObject({ code: 'interrupted', message: expected[operation] + '\nTask canceled' })
+  } finally {
+    controller.abort()
+    releaseWrite.resolve()
+    await output
+    vi.mocked(fs.open).mockReset()
+  }
 })
 
 it('后台 Bash 启动失败和启动中取消时不登记任务', async () => {
@@ -340,36 +499,42 @@ it('后台 Bash 启动失败和启动中取消时不登记任务', async () => {
 it('后台时限与退出码可查询，日志仅保留最近 50 KiB', async () => {
   const bash = tool('bash')
   const status = async (jobId: string) => JSON.parse(await tool('process')({ action: 'status', jobId }, context()))
-  const { jobId: timed } = JSON.parse(await bash({ command: 'sleep 30', background: true, timeout: 0.05 }, context()))
+  const { jobId: timed } = JSON.parse(await bash({ command: "printf '\\033[31mready\\033[0m'; sleep 30", background: true, timeout: 0.2 }, context()))
   const { jobId: exited } = JSON.parse(await bash({
     command: 'echo first; yes 汉 | head -n 15000; echo last; exit 7', background: true,
   }, context()))
   await vi.waitFor(async () => {
-    expect(await status(timed)).toMatchObject({ status: 'stopped', reason: '执行超时（0.05 秒）' })
+    expect(await status(timed)).toMatchObject({ status: 'stopped', reason: 'Timed out after 0.2 seconds' })
     expect(await status(exited)).toMatchObject({ status: 'exited', exitCode: 7 })
   })
   const log = await tool('process')({ action: 'log', jobId: exited }, context())
   expect(Buffer.byteLength(log)).toBeLessThanOrEqual(50 * 1024)
   expect(log).toContain('last')
   expect(log).not.toMatch(/first|�/)
+  expect(await tool('process')({ action: 'log', jobId: timed }, context())).toBe('ready')
 })
 
-it('后台日志正确保留交错输出中跨数据块的 UTF-8 字符', async () => {
-  const command = "printf '\\xe6'; sleep 0.05; printf X >&2; sleep 0.05; printf '\\xb1\\x89'"
+it('后台日志去掉跨块颜色码并保留交错输出中的 UTF-8 字符', async () => {
+  vi.stubEnv('FORCE_COLOR', '3')
+  const command = [
+    'printf "%s/%s\\n" "$NO_COLOR" "${FORCE_COLOR-unset}"',
+    "printf '\\033'",
+    "sleep 0.05; printf '\\033[32mX\\033[0m' >&2",
+    "sleep 0.05; printf '[31m\\xe6'",
+    "sleep 0.05; printf '\\xb1\\x89\\033[0m'",
+  ].join('; ')
   const { jobId } = JSON.parse(await tool('bash')({ command, background: true }, context()))
   const manage = (action: string) => tool('process')({ action, jobId }, context())
   await vi.waitFor(async () => expect(JSON.parse(await manage('status'))).toMatchObject({ status: 'exited', exitCode: 0 }))
   const log = await manage('log')
-  expect(log).toContain('汉')
-  expect(log).toContain('X')
-  expect(log).not.toContain('�')
+  expect(log).toBe('1/unset\nX汉')
 })
 
 it('stops a running Bash process group when the service closes', async () => {
   const output = tool('bash')({
-    command: 'printf started; touch ready; (sleep 0.6; touch survived) & wait',
+    command: "printf '\\033[32mstarted\\033[0m'; touch ready; (sleep 0.6; touch survived) & wait",
   }, context())
-  const result = expect(output).rejects.toThrow(/started[\s\S]*服务关闭/)
+  const result = expect(output).rejects.toThrow(/^started\nService shutting down$/)
   await vi.waitFor(async () => { await readFile(join(cwd, 'ready')) })
   await runtime.close()
   await result
@@ -377,11 +542,60 @@ it('stops a running Bash process group when the service closes', async () => {
   await expect(readFile(join(cwd, 'survived'))).rejects.toHaveProperty('code', 'ENOENT')
 })
 
+it.each(['foreground', 'timeout', 'background'] as const)('finishes Bash with a detached descendant (%s)', async mode => {
+  vi.stubEnv('SI_TEST_NODE', process.execPath)
+  await writeFile(join(cwd, 'detach.cjs'), `
+    const { spawn } = require('node:child_process')
+    const { writeFileSync } = require('node:fs')
+    const code = process.argv[2] === 'noisy'
+      ? 'const timer = setInterval(() => console.log("tick"), 35); setTimeout(() => console.log("late"), 750); setTimeout(() => clearInterval(timer), 1600)'
+      : 'setTimeout(() => {}, 3000)'
+    const child = spawn(process.execPath, ['-e', code], { detached: true, stdio: 'inherit' })
+    writeFileSync('descendant', String(child.pid))
+    child.unref()
+    console.log('done')
+  `)
+  const deadline = new AbortController()
+  const timeout = mode === 'timeout'
+  const background = mode === 'background'
+  const command = timeout ? '"$SI_TEST_NODE" detach.cjs noisy; sleep 30' : '"$SI_TEST_NODE" detach.cjs'
+  const output = tool('bash')(background
+    ? { command: command + ' noisy', background }
+    : { command, timeout: timeout ? 0.45 : 2 }, context()).catch(error => error)
+  try {
+    if (background) {
+      const { jobId } = JSON.parse(await output)
+      await vi.waitFor(async () => {
+        expect(JSON.parse(await tool('process')({ action: 'status', jobId }, context()))).toMatchObject({
+          status: 'exited', exitCode: 0, signal: null,
+        })
+      }, { timeout: 700 })
+      expect(await tool('process')({ action: 'log', jobId }, context())).toContain('done\n')
+      return
+    }
+    const result = await Promise.race([output, delay(1200, 'still waiting', { signal: deadline.signal })])
+    if (timeout) {
+      expect(result).toMatchObject({ message: expect.stringMatching(/done[\s\S]*Timed out after 0\.45 seconds/) })
+      expect(result.message).not.toContain('late')
+    } else {
+      expect(result).toBe('done\n\nExit code 0')
+    }
+  } finally {
+    deadline.abort()
+    const pid = await readFile(join(cwd, 'descendant'), 'utf8').catch(() => '')
+    if (pid) {
+      try { process.kill(Number(pid), 'SIGKILL') }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
+    }
+    await output
+  }
+})
+
 it('keeps Bash tail output, saves the complete bytes and cleans up on runtime close', async () => {
   const output = await tool('bash')({ command: 'echo first; yes filler | head -n 9000; echo last' }, context())
   expect(output).toContain('last')
   expect(output).not.toContain('first')
-  const path = output.match(/完整输出已保存到 (.+)/)![1]!
+  const path = output.match(/Full output saved to (.+)/)![1]!
   expect(await readFile(path, 'utf8')).toBe('first\n' + 'filler\n'.repeat(9000) + 'last\n')
   await runtime.close()
   await expect(readFile(path)).rejects.toHaveProperty('code', 'ENOENT')
@@ -392,20 +606,20 @@ it('exposes the full Bash capture with the exit state to result retention withou
   const error = await runtime.bash('echo first; yes filler | head -n 30000; echo last; exit 7', cwd, context().signal,
     undefined, 'thread-a', { record: recordOutput }).catch(error => error)
   expect(error).toBeInstanceOf(Error)
-  expect(error.message).toContain('退出码 7')
+  expect(error.message).toContain('Exit code 7')
   expect(recordOutput).toHaveBeenCalledTimes(1)
   const { source: { path, size }, status } = recordOutput.mock.calls[0][0]
-  expect(status).toBe('退出码 7')
+  expect(status).toBe('Exit code 7')
   expect(error.message).not.toContain(path)
   await runtime.releaseSession('thread-a')
   const raw = await readFile(path)
   expect(raw.length).toBe(size)
-  expect(raw.toString()).toBe('first\n' + 'filler\n'.repeat(30000) + 'last\n\n退出码 7')
+  expect(raw.toString()).toBe('first\n' + 'filler\n'.repeat(30000) + 'last\n\nExit code 7')
 })
 
 it('releases only the outgoing session’s Bash and web output caches', async () => {
   const output = await tool('bash', 'thread-a')({ command: 'yes filler | head -n 2100' }, context())
-  const bash = output.match(/完整输出已保存到 (.+)/)![1]!
+  const bash = output.match(/Full output saved to (.+)/)![1]!
   const own = await runtime.saveTemporary('first', 'thread-a')
   const other = await runtime.saveTemporary('second', 'thread-b')
   await runtime.releaseSession('thread-a')
@@ -440,7 +654,7 @@ it.each(['bash', 'find', 'grep'])('user cancellation stops the real %s process b
     vi.stubEnv('PATH', bin + ':' + process.env.PATH)
   }
   const controller = new AbortController()
-  const args = name === 'bash' ? { command: 'printf partial; touch ready; while [[ ! -f go ]]; do :; done; touch survived' } : { pattern: 'anything' }
+  const args = name === 'bash' ? { command: "printf '\\033[31mpartial\\033[0m'; touch ready; while [[ ! -f go ]]; do :; done; touch survived" } : { pattern: 'anything' }
   const ready = Promise.withResolvers<void>()
   const watcher = watch(cwd, (_event, filename) => {
     if (filename === 'ready') void readFile(join(cwd, 'ready')).then(() => ready.resolve(), ready.reject)
@@ -451,7 +665,7 @@ it.each(['bash', 'find', 'grep'])('user cancellation stops the real %s process b
   try {
     await Promise.race([ready.promise, output.then(() => { throw new Error('工具未通知 ready 就已结束') })])
     controller.abort()
-    expect(await settled).toMatchObject({ code: 'interrupted', message: expect.stringMatching(name === 'bash' ? /partial[\s\S]*任务已取消/ : /任务已取消/) })
+    expect(await settled).toMatchObject({ code: 'interrupted', message: expect.stringMatching(name === 'bash' ? /^partial\nTask canceled$/ : /任务已取消/) })
     await writeFile(join(cwd, 'go'), '')
     await expect(readFile(join(cwd, 'survived'))).rejects.toHaveProperty('code', 'ENOENT')
   } finally {
@@ -562,7 +776,7 @@ it.each(['timeout', 'failure', 'success'] as const)('T2 %s 原因已确定后再
   release.resolve()
   const result = await outcome
   expect(result.code).toBeUndefined()
-  expect(result.text).toMatch(kind === 'timeout' ? /开始处理[\s\S]*超时/ : kind === 'failure' ? /配置文件不存在[\s\S]*退出码 1/ : /项目名称：青禾[\s\S]*退出码 0/)
+  expect(result.text).toMatch(kind === 'timeout' ? /开始处理[\s\S]*Timed out/ : kind === 'failure' ? /配置文件不存在[\s\S]*Exit code 1/ : /项目名称：青禾[\s\S]*Exit code 0/)
 })
 
 it.each(['find', 'grep'] as const)('T1.2 %s 中止保留已产生的部分结果', async name => {
