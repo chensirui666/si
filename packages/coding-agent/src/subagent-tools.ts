@@ -1,5 +1,6 @@
 import { Type, type Static } from 'typebox'
 import { Check } from 'typebox/value'
+import type { ToolResultMessage } from '@agent-learning/model'
 import type { DelegationItem } from './subagent-types.js'
 import type { CodingTool } from './tools.js'
 
@@ -33,29 +34,47 @@ const tools = {
   }, { additionalProperties: false }),
 }
 const descriptions = {
-  subagent: 'Delegate one task, parallel tasks, or a sequential chain. Set agent, unique name, or cwd as needed. In chains, {previous} expands to the prior reply. For run and continue, set background explicitly. False waits for the result. True reports later. Use sessionId or name to continue an idle agent, steer a running one, stop it, or check status. Omit the target to list your agents.',
-  team: 'Coordinate with the parent or siblings by sessionId or name. Use parent for your parent. Continue an idle agent with message and background. False waits. True reports later. Steer queues a message after the current step. Answer reads the last completed sibling reply. List shows siblings and status.',
+  subagent: 'Delegate to independent subagents. For run, use one task, parallel tasks, or a sequential chain. Each item can specify an agent role, unique name, and local cwd. In a chain, {previous} inserts the preceding reply. For run and continue, set background to false to wait or true to receive a report later. Use sessionId or name to continue an idle subagent with its history, steer a running one after its current step, or stop it. Use status with no target to list your subagents.',
+  team: 'Contact your parent or a peer by sessionId or unique name. Use name: parent for your parent. continue starts a turn from the existing history and requires message and background. Use false to wait or true for a later report. steer delivers a message after the current step. answer reads the latest completed reply from a peer. list shows peers and their status. Send messages when they help the task.',
 }
 
 export type SubagentTask = Static<typeof task>
 export type SubagentArgs = Static<typeof tools.subagent> | Static<typeof tools.team>
-export type RunSubagentTool = (args: SubagentArgs, context: Parameters<CodingTool['execute']>[1]) => Promise<unknown>
+export type DelegationDisplay = (text: string, diagnostics: string[]) => void
+export type RunSubagentTool = (args: SubagentArgs, context: Parameters<CodingTool['execute']>[1], display: DelegationDisplay) => Promise<unknown>
+
+export function getDelegationDisplay(result: ToolResultMessage, finalized: ToolResultMessage, details: readonly unknown[]) {
+  const [content] = result.content
+  const [retained] = finalized.content
+  if (result.isError || content?.type !== 'text' || retained?.type !== 'text') return
+  // Match the extension-reviewed content before retention replaces it with an archive preview.
+  for (const detail of details) {
+    if (detail && typeof detail === 'object' && 'kind' in detail && detail.kind === 'delegation-display'
+      && 'text' in detail && detail.text === content.text && 'display' in detail && typeof detail.display === 'string'
+      && 'diagnostics' in detail && Array.isArray(detail.diagnostics)) {
+      return retained.text === content.text ? detail.display : [retained.text, ...detail.diagnostics].join('\n\n')
+    }
+  }
+}
 
 export function createSubagentTool(name: typeof SUBAGENT_TOOL | typeof TEAM_TOOL, run: RunSubagentTool): CodingTool {
   const parameters = tools[name]
   return {
-    name, parameters, description: descriptions[name], promptSnippet: name === 'subagent' ? 'Delegate to and manage subagents.' : 'Coordinate with the parent and sibling agents.',
+    name, parameters, description: descriptions[name], promptSnippet: name === 'subagent' ? 'Delegate to and manage independent subagents.' : 'Collaborate with your parent and peers.',
     validateArguments: args => Check(parameters, args),
     async execute(args, context) {
-      if (!Check(parameters, args)) throw new Error('子 Agent 参数无效。')
-      const result = await run(args, context)
+      if (!Check(parameters, args)) throw new Error('Invalid subagent arguments.')
+      let display: { display: string; diagnostics: string[] } | undefined
+      const result = await run(args, context, (text, diagnostics) => { display = { display: text, diagnostics } })
       if (context.nestedToolCallId && result && typeof result === 'object' && 'items' in result && Array.isArray(result.items)) {
         const tasks = (result.items as DelegationItem[]).map(({ sessionId, status, output, error }) => ({
           sessionId, status, ...(output !== undefined && { reply: output }), ...(error !== undefined && { error }),
         }))
         context.recordDetails({ kind: 'codemode-delegation', tasks })
       }
-      return JSON.stringify(result)
+      const text = JSON.stringify(result)
+      if (display && !context.nestedToolCallId) context.recordDetails({ kind: 'delegation-display', text, ...display })
+      return text
     },
   }
 }

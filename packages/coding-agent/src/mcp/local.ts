@@ -195,8 +195,8 @@ export class LocalMcpRuntime {
       beforeSend: () => {
         check()
         const tool = connection.tools?.get(name)?.tool
-        if (connection.closing || !tool) throw new Error('MCP 工具当前不可用，请重新搜索。')
-        if (!validateMcpArguments(tool.inputSchema, args)) throw new Error('MCP 工具参数不符合当前工具定义。')
+        if (connection.closing || !tool) throw new Error('MCP tool unavailable. Search for it again.')
+        if (!validateMcpArguments(tool.inputSchema, args)) throw new Error('MCP arguments do not match the current tool schema.')
       },
     })
   }

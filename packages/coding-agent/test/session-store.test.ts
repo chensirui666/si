@@ -278,7 +278,7 @@ it('stores image reads as text and restores legacy image rows without replaying 
     expect(restored).toEqual([user, assistant, expected, textResult])
     const history = buildModelHistory(restored, undefined, true)
     expect(history.at(-2)).toMatchObject({ role: 'toolResult', toolCallId: 'read-1', content: [
-      note, { type: 'text', text: expect.stringContaining('Use read on its original path') },
+      note, { type: 'text', text: expect.stringMatching(/image was not saved.*Use read/) },
     ] })
     expect(history.at(-1)).toEqual(textResult.message)
     expect(JSON.stringify(history)).not.toContain(image.data)

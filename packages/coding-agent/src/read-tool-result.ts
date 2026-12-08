@@ -1,4 +1,5 @@
 import { isUtf8 } from 'node:buffer'
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, type FileHandle } from 'node:fs/promises'
 import { estimateTextTokens } from '@agent-learning/model'
@@ -41,20 +42,20 @@ async function archiveReadPosition(file: FileHandle, size: number, offset: numbe
           const before = Math.max(0, target - 3)
           const around = await readToolOutputRange(file, before, Math.min(7, size - before), signal)
           if (archiveCharacterStart(around, target - before) !== target - before) {
-            throw new Error('column 必须指向起始行中一个完整 UTF-8 字符的首字节')
+            throw new Error('column must point to the first byte of a UTF-8 character on the starting line')
           }
         }
         return target
       }
       if (!newlineByte(byte)) { byteColumn++; continue }
-      if (line === offset) throw new Error('column 超出起始行范围')
+      if (line === offset) throw new Error('column is beyond the starting line')
       line++
       byteColumn = 1
     }
     position += bytes.length
   }
-  if (line === offset && column > 1 && byteColumn > 1) throw new Error('column 超出起始行范围')
-  throw new Error('offset 超出文件范围')
+  if (line === offset && column > 1 && byteColumn > 1) throw new Error('column is beyond the starting line')
+  throw new Error('offset exceeds file length')
 }
 
 // Ripgrep reports byte offsets after stripping a UTF-8 BOM. Archived read counts that BOM.
@@ -98,11 +99,11 @@ export async function locateTextMatchPositions(path: string, byteOffsets: number
   } finally { await file.close() }
 }
 
-const nextArchiveLine = (offset: number) => `\n\n[输出已截断，可用 offset=${offset} 继续读取]`
+const nextArchiveLine = (offset: number) => `\n\n[Output truncated. Continue with offset=${offset}]`
 
 function archiveLineSegment(bytes: Buffer, end: number, offset: number, column: number) {
   const segment = (size: number) => bytes.toString('utf8', 0, size)
-    + `\n\n[该行尚未读完，可用 offset=${offset} column=${column + size} 继续读取]`
+    + `\n\n[Line continues. Use offset=${offset} column=${column + size}]`
   let low = 1
   let high = Math.min(end - 1, MAX_OUTPUT_BYTES)
   let best = 1
@@ -117,34 +118,46 @@ function archiveLineSegment(bytes: Buffer, end: number, offset: number, column: 
   return segment(best)
 }
 
+async function readArchivedWindow(file: FileHandle, size: number, offset: number, column: number, limit: number, signal: AbortSignal) {
+  const position = await archiveReadPosition(file, size, offset, column, signal)
+  const bytes = await readToolOutputRange(file, position, Math.min(MAX_OUTPUT_BYTES + 4, size - position), signal)
+  const endOfFile = position + bytes.length >= size
+  let content = ''
+  let start = 0
+  let rows = 0
+  while (start < bytes.length && rows < Math.min(limit, MAX_OUTPUT_LINES)) {
+    let end = start
+    while (end < bytes.length && !newlineByte(bytes[end]!)) end++
+    const hasNewline = end < bytes.length
+    const next = hasNewline ? end + (bytes[end] === 13 && bytes[end + 1] === 10 ? 2 : 1) : end
+    const hasMore = position + next < size
+    const candidate = content + (rows ? '\n' : '') + bytes.toString('utf8', start, end)
+    const notice = hasMore ? nextArchiveLine(offset + rows + 1) : hasNewline ? '\n' : ''
+    if ((!hasNewline && !endOfFile) || end > MAX_OUTPUT_BYTES || estimateTextTokens(candidate + notice) > TOOL_RESULT_TOKEN_LIMIT) {
+      if (!rows) return archiveLineSegment(bytes, end, offset, column)
+      break
+    }
+    if (!hasMore) return candidate + notice
+    content = candidate
+    start = next
+    rows++
+  }
+  return rows ? content + nextArchiveLine(offset + rows) : content
+}
+
 export async function readArchivedToolResult(path: string, offset: number, column: number, limit: number, signal: AbortSignal) {
   const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
   try {
-    const details = await file.stat()
-    if (!details.isFile()) throw new Error(`不是文件：${path}`)
-    const position = await archiveReadPosition(file, details.size, offset, column, signal)
-    const bytes = await readToolOutputRange(file, position, Math.min(MAX_OUTPUT_BYTES + 4, details.size - position), signal)
-    const endOfFile = position + bytes.length >= details.size
-    let content = ''
-    let start = 0
-    let rows = 0
-    while (start < bytes.length && rows < Math.min(limit, MAX_OUTPUT_LINES)) {
-      let end = start
-      while (end < bytes.length && !newlineByte(bytes[end]!)) end++
-      const hasNewline = end < bytes.length
-      const next = hasNewline ? end + (bytes[end] === 13 && bytes[end + 1] === 10 ? 2 : 1) : end
-      const hasMore = position + next < details.size
-      const candidate = content + (rows ? '\n' : '') + bytes.toString('utf8', start, end)
-      const notice = hasMore ? nextArchiveLine(offset + rows + 1) : hasNewline ? '\n' : ''
-      if ((!hasNewline && !endOfFile) || end > MAX_OUTPUT_BYTES || estimateTextTokens(candidate + notice) > TOOL_RESULT_TOKEN_LIMIT) {
-        if (!rows) return archiveLineSegment(bytes, end, offset, column)
-        break
-      }
-      if (!hasMore) return candidate + notice
-      content = candidate
-      start = next
-      rows++
+    const before = await file.stat({ bigint: true })
+    if (!before.isFile()) throw new Error(`Not a file: ${path}`)
+    const content = await readArchivedWindow(file, Number(before.size), offset, column, limit, signal)
+    const hash = createHash('sha256')
+    // The preview is bounded even when the fingerprint covers the complete archive.
+    for await (const bytes of file.createReadStream({ start: 0, autoClose: false, signal })) hash.update(bytes)
+    const after = await file.stat({ bigint: true })
+    if (before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) {
+      throw new Error(`File changed while being read: ${path}. Use read again.`)
     }
-    return rows ? content + nextArchiveLine(offset + rows) : content
+    return { content, version: hash.digest('hex') }
   } finally { await file.close() }
 }

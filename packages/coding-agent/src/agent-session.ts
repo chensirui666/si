@@ -22,6 +22,7 @@ import { approvedPlanInstruction, extractPlan, planCommandArgument, planExecutio
 import { buildSystemSections, escapePromptAttribute } from './system-prompt.js'
 import { foldSystemHistory, normalPermissionInstruction, projectSystemHistory, readOnlyInstruction, systemChange } from './system-history.js'
 import { defaultTools, protectMemoryRead, type CodingTool } from './tools.js'
+import type { FileVersions } from './local-tools.js'
 import { createMemoryTool, MEMORY_TOOL_NAME } from './memory-tool.js'
 import { createMemorySourceTool, MEMORY_SOURCE_TOOL_NAME } from './memory-source-tool.js'
 import { formatMemoryInstructions, formatProjectMemory, formatUserMemory, formatUserMemoryTargets } from './memory-prompt.js'
@@ -40,13 +41,15 @@ import { createMcpTools, mcpToolIdentity, mcpToolKey, type McpToolSource } from 
 import { createCronjobTool, CRONJOB_TOOL_NAME, type ManageSchedule } from './cronjob-tool.js'
 import type { AgentInputSource, InteractionState, PendingSubmission, QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult, SubmissionPending, UserQuestion, UserQuestionBatch } from './collaboration.js'
 import { ASK_USER_QUESTION_TOOL_NAME, createUserQuestionTool, validateQuestionAnswers } from './user-question-tool.js'
+import { createTodoWriteTool, todoCheckPrompt, todoDetails, TODO_WRITE_TOOL_NAME } from './todo-write.js'
 import { sameSubmissionSources, type SubmissionInput } from './types.js'
 import type { CompactionRecord, ExtensionNotice, SubmissionAccepted, SubmissionHandled, SessionSubscriptionEvent, ConversationMessage, ConversationSnapshot, ConversationUpdate, ModelFrame, PlanState, RunRecord, RunningState, SaveFailure } from './types.js'
 
 import type { Subagents } from './subagents.js'
 import type { DelegatedItemWrite, DelegationItem } from './subagent-types.js'
 import type { SubagentRoleSummary } from './subagent-roles.js'
-import { createSubagentTool, SUBAGENT_TOOL, TEAM_TOOL } from './subagent-tools.js'
+import { createSubagentTool, getDelegationDisplay, SUBAGENT_TOOL, TEAM_TOOL } from './subagent-tools.js'
+import { subagentFailureText } from './subagent-errors.js'
 import type { NestedToolCallRecord, SubagentView } from './types.js'
 
 type DelegatedInput = Pick<DelegatedItemWrite, 'id' | 'index'> & {
@@ -60,6 +63,13 @@ function assistantOutcome(entry: ConversationMessage | undefined) {
   if (message?.role !== 'assistant') return {}
   const output = message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
   return { ...(output && { output }), ...(message.errorMessage && { error: message.errorMessage }) }
+}
+
+function delegatedOutcome(entry: ConversationMessage | undefined) {
+  const outcome = assistantOutcome(entry)
+  const message = entry?.message
+  return message?.role === 'assistant' && outcome.error
+    ? { ...outcome, modelError: subagentFailureText(message) } : outcome
 }
 
 type SubmissionResult = SubmissionAccepted | SubmissionHandled
@@ -129,6 +139,7 @@ export class AgentSession {
   private readonly runtime?: ExtensionRuntime
   private readonly sessionId: string
   private readonly toolResultRetention: ToolResultRetention
+  private readonly fileVersions: FileVersions = new Map()
   private cwd?: string
   private readonly handled = new Map<string, { input: SubmissionInput; result: SubmissionHandled }>()
   private readonly approvedPlans = new Map<string, SubmissionAccepted>()
@@ -181,7 +192,7 @@ export class AgentSession {
     toolResultsRoot?: string
     isWorkspaceRegistered?: (id: string) => Promise<boolean>
     resolveWorkspaceDirectory?: (id: string) => Promise<string>
-    tools?: (cwd: string) => CodingTool[]
+    tools?: (cwd: string, fileVersions: FileVersions) => CodingTool[]
     mcp?: McpToolSource
     documentationRoot?: string
     skillHome?: string
@@ -276,8 +287,8 @@ export class AgentSession {
       const selected = model ?? (selection && findModel(selection.modelId, selection.provider))
       if (selected && selection && !model) selected.defaultReasoningEffort = selection.reasoningEffort
       const ctx = this.extensionContext(path, selected, signal)
-      const reserved = [...defaultTools, ...this.options.tools?.(path) ?? []].map(tool => tool.name)
-      reserved.push(CODEMODE_TOOL)
+      const reserved = [...defaultTools, ...this.options.tools?.(path, this.fileVersions) ?? []].map(tool => tool.name)
+      reserved.push(CODEMODE_TOOL, TODO_WRITE_TOOL_NAME)
       if (this.options.subagents) reserved.push(SUBAGENT_TOOL, TEAM_TOOL)
       if (this.options.mcp) reserved.push(MCP_TOOL_SEARCH_NAME)
       if (this.options.manageSchedule) reserved.push(CRONJOB_TOOL_NAME)
@@ -357,7 +368,8 @@ export class AgentSession {
     const child = this.options.persistence?.summary.subagent
     const collaboration = (name: string) => name === SUBAGENT_TOOL || name === TEAM_TOOL
     const local = [...tools, ...(this.runtime?.tools() ?? []).filter(tool => tool.name !== ASK_USER_QUESTION_TOOL_NAME)].filter(tool =>
-      (!scheduled || tool.name !== CRONJOB_TOOL_NAME) && (!child || tool.name === TEAM_TOOL || child.allowedTools.includes(tool.name)))
+      (!scheduled || tool.name !== CRONJOB_TOOL_NAME) && (!effective.planning || tool.name !== TODO_WRITE_TOOL_NAME)
+      && (!child || tool.name === TEAM_TOOL || child.allowedTools.includes(tool.name)))
     if (effective.readOnly) return { local: local.filter(tool => tool.name === CODEMODE_TOOL || collaboration(tool.name) || readOnlyTools.has(tool.name) || tool.name === ASK_USER_QUESTION_TOOL_NAME || this.isMemorySourceTool(tool.name)) }
     const mcp = this.options.mcp
     if (child) {
@@ -401,13 +413,13 @@ export class AgentSession {
 
   private toolDenial(name: string, args: JsonObject, planning: boolean, planBash: boolean) {
     const effective = this.effectiveToolPolicy(planning)
-    if (effective.unconfirmed) return { code: 'permission_denied', message: '权限保存状态未确认，工具未执行。请重启服务后核对。' }
+    if (effective.unconfirmed) return { code: 'permission_denied', message: 'Permissions could not be confirmed. The tool did not run. Restart the server and verify permissions.' }
     if (name === CODEMODE_TOOL || name === SUBAGENT_TOOL || name === TEAM_TOOL || name === ASK_USER_QUESTION_TOOL_NAME || this.isMemorySourceTool(name)) return
     if (effective.readOnly && !readOnlyTools.has(name)) {
-      return { code: 'permission_denied', message: '只读模式下未执行此工具。' }
+      return { code: 'permission_denied', message: 'This tool is unavailable in read-only mode.' }
     }
     if (effective.planning && !planReadTools.has(name) && (name !== 'bash' || !planBash || !planGitArgs(args.command))) {
-      return { code: 'permission_denied', message: '计划模式仅允许只读调查工具及获准的 Git 命令。' }
+      return { code: 'permission_denied', message: 'Plan mode permits only read-only investigation tools and allowed Git commands.' }
     }
   }
 
@@ -415,12 +427,12 @@ export class AgentSession {
     const summary = this.options.persistence?.summary
     const child = summary?.subagent
     if (child) return [
-      'You are subagent ' + escapePromptAttribute(summary!.name) + '. Complete the delegated task and report concise results. Use team to contact the parent or sibling agents.',
+      `You are subagent ${escapePromptAttribute(summary!.name)}. Complete the assigned task and report concisely to the requester. Use team to contact your parent or peers.`,
       child.role?.systemPrompt,
     ].filter(Boolean).join('\n\n')
     if (!tools.some(tool => tool.name === SUBAGENT_TOOL) || !this.roleCatalog.length) return ''
     return ['<subagent_roles>', ...this.roleCatalog.map(({ name, description }) =>
-      `- ${escapePromptAttribute(name)}：${escapePromptAttribute(description.slice(0, 500))}`), '</subagent_roles>'].join('\n')
+      `- ${escapePromptAttribute(name)}: ${escapePromptAttribute(description.slice(0, 500))}`), '</subagent_roles>'].join('\n')
   }
 
   private configure(cwd: string, { local, remote, servers }: AvailableTools, files: ProjectContextFile[], skills: readonly SkillSummary[],
@@ -697,7 +709,7 @@ export class AgentSession {
     if (!work || work.kind === 'running' || work.kind === 'judge' || !this.matchesGoalWork(work)) return
     const selection = this.state.modelSelection
     if (!selection) return
-    const recovery = 'The service was interrupted. Check files, run records, and actual tool outcomes before repeating work. Verify unknown outcomes. Ask the user if a critical result cannot be confirmed.'
+    const recovery = 'The server was interrupted. Check disk state, run records, and actual tool results. Verify unknown outcomes before repeating writes or external actions. If a critical outcome cannot be verified, ask the user and wait.'
     this.startingPendingId = work.id
     try {
       const memory = this.options.memory
@@ -706,8 +718,8 @@ export class AgentSession {
       const reason = work.kind !== 'recover' && (!memory || work.memoryExcluded === true || settings?.enabled)
         ? work.reason : undefined
       const text = work.kind === 'recover' ? recovery : reason
-        ? 'Continue the goal using this saved assessment: ' + reason
-        : 'Continue the goal. Verify progress against the conversation and workspace first.'
+        ? 'Continue the goal using the saved verdict: ' + reason
+        : 'Resume the goal from the current session and workspace. Verify existing progress first.'
       const submissionWork: GoalWork = memory && !reason ? { ...work, memoryExcluded: true } : work
       if (!this.closed && !this.queueFrozen && !this.groupStopping && !this.runAdmissionBusy
         && this.state.plan?.state !== 'review' && !this.queuePaused && this.matchesGoalWork(work) && !this.queued().length) {
@@ -863,13 +875,13 @@ export class AgentSession {
         clearTimeout(timer)
         signal.removeEventListener('abort', abort)
         waiter.outcome = { ...batch, status, ...(answers && { answers }), ...(replyId && { replyId, replyKind: 'answered' }) }
-        if (status === 'aborted') reject(Object.assign(new Error('任务已中止，问答已关闭。'), { code: 'interrupted' }))
+        if (status === 'aborted') reject(Object.assign(new Error('Task cancelled. The question is closed.'), { code: 'interrupted' }))
         else if (status === 'timed-out') resolve(JSON.stringify({
-          pending: true, callId: toolCallId, message: '等待已超时，用户仍可补答。请继续不依赖答案的工作。',
+          pending: true, callId: toolCallId, message: 'The wait timed out. The user may still reply. Continue work that does not depend on the answer.',
         }))
         else resolve(JSON.stringify({
           answers, ...(answers?.every(answer => !answer.selected.length && !answer.custom)
-            && { message: '用户跳过了问题。请继续不依赖答案的工作。' }),
+            && { message: 'The user skipped the question. Continue work that does not depend on the answer.' }),
         }))
       } }
       this.questionWaiters.set(batch.id, waiter)
@@ -1062,21 +1074,23 @@ export class AgentSession {
     const selectedSkill = namedSkill ? skills.find(skill => skill.name === namedSkill) : undefined
     const skillInvocation = selectedSkill ? await loadSkill(selectedSkill) : undefined
     const userId = goalWork?.id ?? randomUUID()
-    const tools = (this.options.tools?.(cwd) ?? []).filter(tool => tool.name !== ASK_USER_QUESTION_TOOL_NAME && tool.name !== CODEMODE_TOOL)
+    const tools = (this.options.tools?.(cwd, this.fileVersions) ?? []).filter(tool =>
+      tool.name !== ASK_USER_QUESTION_TOOL_NAME && tool.name !== CODEMODE_TOOL && tool.name !== TODO_WRITE_TOOL_NAME)
     const storage = this.options.persistence
     const subagents = storage && this.options.subagents?.()
     if (!manual && subagents && storage) {
       const name = storage.summary.subagent ? TEAM_TOOL : SUBAGENT_TOOL
-      tools.push(createSubagentTool(name, (args, context) => {
+      tools.push(createSubagentTool(name, (args, context, display) => {
         const running = this.state.running
-        if (running?.kind !== 'task' || running.runId !== userId) throw new Error('原工具调用已结束。')
+        if (running?.kind !== 'task' || running.runId !== userId) throw new Error('The original tool call has ended.')
         return subagents.execute(this, args, {
           assistantMessageId: running.assistantMessageId, runId: running.runId,
           contentIndex: context.contentIndex, toolCallId: context.toolCallId,
-        }, context.signal)
+        }, context.signal, display)
       }))
       if (!storage.summary.subagent) this.roleCatalog = await subagents.roleCatalog(storage.summary.workspaceId)
     }
+    if (!manual && !scheduled && storage && !storage.summary.subagent) tools.push(createTodoWriteTool())
     const manageSchedule = this.options.manageSchedule
     if (!manual && !scheduled && storage && !storage.summary.subagent && manageSchedule) {
       const { id: sessionId, workspaceId } = storage.summary
@@ -1781,7 +1795,7 @@ export class AgentSession {
         goal: countedGoal, goalWork: settledWork,
         ...(delegated && { delegatedItem: { id: delegated.id, index: delegated.index, item: {
           status: run.status, sessionId: this.sessionId, runId: run.id,
-          ...assistantOutcome(entry ?? savedReply),
+          ...delegatedOutcome(entry ?? savedReply),
         } } }) }
 
       const plainAnswer = entry?.message.role === 'assistant' && ['stop', 'length'].includes(entry.message.stopReason)
@@ -1806,7 +1820,7 @@ export class AgentSession {
           try {
             this.save({ run, ...(roundGoal && { goalWork: null }), ...(delegated && {
               delegatedItem: { id: delegated.id, index: delegated.index, item: {
-                sessionId: this.sessionId, runId: stored.id, status: 'failed', error: '子任务结果未能保存。',
+                sessionId: this.sessionId, runId: stored.id, status: 'failed', error: 'Could not save the subtask result.',
               } },
             }) })
             if (roundGoal) this.goalWork = undefined
@@ -1916,6 +1930,10 @@ export class AgentSession {
     let activeTools: typeof running.activeTools = []
     let terminalEntry: ConversationMessage | undefined
     let savedToolResult: ConversationMessage | undefined
+    let latestTodos: ConversationMessage['todoList']
+    let todoCheck: { reply: AssistantMessage; messageId: string; reminder: ModelContext['messages'][number] } | undefined
+    let reminded = false
+    let checkingTodo = false
     let stagedSteering: Awaited<ReturnType<AgentSession['prepareSteering']>> = []
     let stagedSystem: ConversationMessage | undefined
     let stagedMode: ConversationMessage | undefined
@@ -1993,7 +2011,7 @@ export class AgentSession {
         sections.plan = approvedPlanInstruction
       } else if (previousPlan === approvedPlanInstruction) {
         sections.plan = planExecutionEnded
-      } else if (previousPlan === planInstruction) {
+      } else if (previousPlan?.startsWith('Plan mode is active.')) {
         sections.plan = 'Plan mode ended. Leaving plan mode does not approve a plan.'
       } else if (previousPlan) sections.plan = previousPlan
       const currentGoal = this.goal ?? goal
@@ -2029,8 +2047,10 @@ export class AgentSession {
     }
     const currentTask = () => ({ ...running, assistantMessageId: messageId, phase: 'tools' as const, activeTools })
     const withinBudget = (context: ModelContext) => this.pressure(projectRound(context).context, model) + model.maxTokens <= model.contextWindow
+    const withTodoReminder = (context: ModelContext) => todoCheck
+      ? { ...context, messages: [...context.messages, todoCheck.reminder] } : context
     const projectedCompaction = (compaction?: Extract<CompactionRecord, { status: 'success' }>) =>
-      projectRound(this.context(compaction, stagedSteering.map(({ entry }) => entry))).context
+      withTodoReminder(projectRound(this.context(compaction, stagedSteering.map(({ entry }) => entry))).context)
     const inputBudget = model.contextWindow - model.maxTokens
     const margin = Math.min(16_384, Math.floor(inputBudget / 8))
     const trigger = Math.min(this.options.compaction?.triggerTokens ?? Infinity, inputBudget - margin)
@@ -2073,7 +2093,10 @@ export class AgentSession {
       if (this.estimate({ ...this.configuration, messages: [] }) > inputBudget) {
         return { error: files.length ? new ProjectContextOverflow().message : '系统提示和工具定义超出当前模型容量，请切换模型。' }
       }
-      if (!scheduled && this.steeringForRun(runId).length) stagedSteering = await this.prepareSteering(model, runId, signal)
+      if (!scheduled && this.steeringForRun(runId).length) {
+        stagedSteering = await this.prepareSteering(model, runId, signal)
+        if (stagedSteering.length) todoCheck = undefined
+      }
       const staged = stagedSteering.map(({ entry }) => entry)
       const context = this.context(undefined, staged)
       if (memoryStore && memorySettings?.enabled) {
@@ -2148,10 +2171,20 @@ export class AgentSession {
         this.configurationKeyBeforeMemory = baseKey
         this.configuration.systemPrompt = context.systemPrompt
       }
-      return projectRound(context)
+      const projected = projectRound(context)
+      return { ...projected, context: withTodoReminder(projected.context) }
     }
-    const stageContext = (projected: ReturnType<typeof projectRound>) => {
-      if (this.pressure(projected.context, model) + model.maxTokens > model.contextWindow) return { error: capacityError }
+    const stageContext = (projected: ReturnType<typeof assembleContext>) => {
+      if (todoCheck && this.steeringForRun(runId).length) return { reprepare: true as const }
+      const overBudget = this.pressure(projected.context, model) + model.maxTokens > model.contextWindow
+      if (todoCheck && (overBudget || !canCheckTodos())) {
+        const { reply, messageId: lastMessageId } = todoCheck
+        todoCheck = undefined
+        this.steeringBoundaryClosed = true
+        messageId = lastMessageId
+        return { stop: reply }
+      }
+      if (overBudget) return { error: capacityError }
       const hidden = projected.updates.map(message => ({ id: randomUUID(), message, runId,
         ...(message.sections?.goalRound != null && (user.memoryExcluded || memoryStore && !this.memoryEnabled) && { memoryExcluded: true as const }),
       }))
@@ -2165,10 +2198,13 @@ export class AgentSession {
       }
       return context
     }
+    const canCheckTodos = () => roundTools.some(tool => tool.name === TODO_WRITE_TOOL_NAME)
+      && !this.toolDenial(TODO_WRITE_TOOL_NAME, {}, roundPlanning || Boolean(this.state.plan), false)
     const finalizeContext: AgentRunInput['finalizeContext'] = prepared => {
+      if (todoCheck && this.steeringForRun(runId).length) return { reprepare: true }
       const assembled = assembleContext(prepared)
       const candidate = autoCandidate(prepared, assembled.context)
-      if (!candidate) return stageContext(assembled)
+      if (!candidate || todoCheck && !canCheckTodos()) return stageContext(assembled)
       return (async () => {
         if (!await compactRound(candidate, assembled.context)) return stageContext(assembled)
         const next = await prepareContext(prepared)
@@ -2178,15 +2214,15 @@ export class AgentSession {
 
     const beforeToolCall: AgentRunInput['beforeToolCall'] = (call, tool, nested) => {
       if (nested && call.name === SUBAGENT_TOOL && (call.arguments.action !== 'run' || call.arguments.background !== false)) {
-        return { code: 'permission_denied', message: '脚本仅可通过 subagent 的 run 动作发起前台委派（background: false）。' }
+        return { code: 'permission_denied', message: 'Scripts can delegate only with subagent run and background: false.' }
       }
       const binding = (tool as CodingTool | undefined)?.mcpBinding
       if (nested && binding && !mcp?.isCurrentTool(binding)) {
-        return { code: 'mcp_unavailable', message: 'MCP 工具当前不可用，请检查服务连接与权限。' }
+        return { code: 'mcp_unavailable', message: 'MCP tool unavailable. Check the server connection and permissions.' }
       }
-      if (scheduled && call.name === CRONJOB_TOOL_NAME) return { code: 'permission_denied', message: '定时执行不能管理定时任务。' }
+      if (scheduled && call.name === CRONJOB_TOOL_NAME) return { code: 'permission_denied', message: 'A scheduled run cannot manage schedules.' }
       if (memoryStore && (call.name === MEMORY_TOOL_NAME || call.name === MEMORY_SOURCE_TOOL_NAME) && !this.memoryEnabled) {
-        return { code: 'permission_denied', message: '已关闭长期记忆，工具未执行。' }
+        return { code: 'permission_denied', message: 'Long-term memory is off. The tool did not run.' }
       }
       return this.toolDenial(call.name, call.arguments, roundPlanning || Boolean(this.state.plan),
         roundPlanning && call.name === 'bash' && roundTools.some(tool => tool.name === 'bash' && tool.executeInPlan))
@@ -2195,7 +2231,7 @@ export class AgentSession {
     const resolveNestedTools = (): CodingTool[] => {
       const policy = this.effectiveToolPolicy(roundPlanning || Boolean(this.state.plan))
       if (policy.unconfirmed) return []
-      const excluded = new Set([CODEMODE_TOOL, MCP_TOOL_SEARCH_NAME, ASK_USER_QUESTION_TOOL_NAME, CRONJOB_TOOL_NAME, TEAM_TOOL])
+      const excluded = new Set([CODEMODE_TOOL, MCP_TOOL_SEARCH_NAME, ASK_USER_QUESTION_TOOL_NAME, CRONJOB_TOOL_NAME, TEAM_TOOL, TODO_WRITE_TOOL_NAME])
       const local = roundTools.filter(tool => !excluded.has(tool.name) && !tool.mcpBinding
         && (!policy.readOnly || tool.name === SUBAGENT_TOOL || readOnlyTools.has(tool.name) || this.isMemorySourceTool(tool.name))
         && (!policy.planning || tool.name === SUBAGENT_TOOL || planReadTools.has(tool.name) || this.isMemorySourceTool(tool.name)
@@ -2264,14 +2300,23 @@ export class AgentSession {
       }
       return upstream(model, context, options)
     }
-    const agent = new Agent({ stream: withModelRetry(submitSteering, retry => {
+    const retrying = withModelRetry(submitSteering, retry => {
       preview = { messages: [], activeContent: [] }
       const current = this.state.messages.find(entry => entry.id === messageId)?.message
       const incomplete = current?.role === 'assistant' && current.content.some(block => block.type === 'text' && block.text.trim())
       this.updateTask({ ...running, assistantMessageId: messageId, phase: 'model', activeTools: [],
         retry: { ...retry, ...(incomplete && { incomplete: true }) } })
-    }) })
+    })
+    const agent = new Agent({ stream: (model, context, options) => {
+      checkingTodo = todoCheck !== undefined
+      if (!checkingTodo) return retrying(model, context, options)
+      // The provider may already have received a reminder when the response stream fails.
+      todoCheck = undefined
+      reminded = true
+      return submitSteering(model, context, options)
+    } })
     const uncommittedArchives = new Map<ToolResultMessage, string>()
+    const toolDisplays = new WeakMap<ToolResultMessage, string>()
     const assistantEntry = (message: AssistantMessage): ConversationMessage => ({
       id: messageId, message, ...(memoryStore && !this.memoryEnabled && { memoryExcluded: true }),
     })
@@ -2341,7 +2386,9 @@ export class AgentSession {
       }
       const assistantIndex = this.state.messages.findIndex(entry => entry.id === messageId)
       const preceding = this.state.messages.filter(entry => entry.toolCall?.assistantMessageId === messageId && entry.toolCall.contentIndex < event.contentIndex).length
-      this.updateTask(currentTask(), savedToolResult ?? this.toolResult(messageId, event), assistantIndex + 1 + preceding)
+      const result = savedToolResult ?? this.toolResult(messageId, event, toolDisplays.get(event.result))
+      if (result.todoList) latestTodos = result.todoList
+      this.updateTask(currentTask(), result, assistantIndex + 1 + preceding)
       savedToolResult = undefined
     })
 
@@ -2373,7 +2420,7 @@ export class AgentSession {
         try { saveReply(assistantEntry(checkpoint.message)) }
         catch (error) { this.noteFailure(error, 'tool-call'); throw error }
       } else {
-        let result = this.toolResult(messageId, checkpoint)
+        let result = this.toolResult(messageId, checkpoint, toolDisplays.get(checkpoint.result))
         const waiter = [...this.questionWaiters.values()].find(({ batch }) => batch.assistantMessageId === messageId
           && batch.toolCallId === checkpoint.result.toolCallId)
         const matches = checkpoint.result.toolName === MCP_TOOL_SEARCH_NAME && !checkpoint.result.isError
@@ -2430,13 +2477,18 @@ export class AgentSession {
         pendingMcpLoads.length = 0
       }
       if (scheduled || !this.options.persistence) return false
-      if (!this.steeringForRun(runId).length) {
-        if (!hasTools) this.steeringBoundaryClosed = true
+      const hasSteering = this.steeringForRun(runId).length > 0
+      if (hasTools) return hasSteering
+      const unchecked = !hasSteering && reply.stopReason === 'stop' && !reminded
+        && latestTodos?.some(todo => todo.status !== 'completed') && canCheckTodos() ? latestTodos : undefined
+      if (!hasSteering && !unchecked) {
+        this.steeringBoundaryClosed = true
         return false
       }
-      if (!hasTools) {
-        try { saveReply(terminalEntry ?? { id: messageId, message: reply }) }
-        catch (error) { this.noteFailure(error, 'finish'); throw error }
+      try { saveReply(terminalEntry ?? { id: messageId, message: reply }) }
+      catch (error) { this.noteFailure(error, 'finish'); throw error }
+      if (unchecked) todoCheck = {
+        reply, messageId, reminder: { role: 'user', content: todoCheckPrompt(unchecked), timestamp: Date.now() },
       }
       return true
     }
@@ -2459,11 +2511,14 @@ export class AgentSession {
         prepareToolCall: runtime ? hooks.prepareToolCall : (async (call, tool, nested) => ({
           arguments: call.arguments,
           ...((nested || tool.prepareArguments) && !(tool.validateArguments?.(call.arguments) ?? Check(tool.parameters, call.arguments))
-            && { denial: '工具参数不符合声明。' }),
+            && { denial: 'Tool arguments do not match the schema.' }),
         })),
         rewriteToolResult: hooks.rewriteToolResult,
         finalizeToolResult: async (result, details, sourceHandled, contentRewritten) => {
-          const source = getBashCapture(details)?.source
+          const bash = getBashCapture(details)
+          const source = bash?.source
+          const bashStatus = bash && (!contentRewritten || result.content.some(block =>
+            block.type === 'text' && block.text.split('\n').includes(bash.status))) ? bash.status : undefined
           const web = getFetchPresentation(details)
           const previewText = !contentRewritten ? web?.previewText : undefined
           const notice = previewText === undefined ? web?.notice : [web?.notice, ...result.content.slice(1).flatMap(
@@ -2473,10 +2528,13 @@ export class AgentSession {
           try {
             const finalized = await this.toolResultRetention.retain(result, this.sessionId, sourceHandled ? undefined : source, {
               recordArchive: path => { archive = path },
-              ...(web && { archiveLabel: contentRewritten ? '扩展处理后的结果' : '本次取得的正文和获取状态', notice }),
+              bashStatus,
+              ...(web && { archiveLabel: contentRewritten ? 'Extension-processed result' : 'Fetched text and status', notice }),
               ...(web?.previewText !== undefined && !sourceHandled && { previewText, forceArchive: true }),
             })
             if (archive) uncommittedArchives.set(finalized, archive)
+            const display = getDelegationDisplay(result, finalized, details)
+            if (display !== undefined) toolDisplays.set(finalized, display)
             return finalized
           } finally {
             if (source) await rm(source.path, { force: true }).catch(() => {})
@@ -2496,7 +2554,7 @@ export class AgentSession {
       let result = await agent.run({ ...nextInput(), userMessage: user.message })
       for (;;) {
         while (result.type === 'response' && result.message.stopReason === 'error' && result.message.errorCode === 'context_overflow'
-          && !recovered && !signal.aborted) {
+          && !checkingTodo && !recovered && !signal.aborted) {
           recovered = true
           if (this.options.persistence && terminalEntry) {
             try { saveReply(terminalEntry) }
@@ -2597,13 +2655,16 @@ export class AgentSession {
     return decision.continue && preview(decision.entries).canContinue
   }
 
-  private toolResult(messageId: string, event: Extract<AgentEvent, { type: 'tool_result' }>): ConversationMessage {
+  private toolResult(messageId: string, event: Extract<AgentEvent, { type: 'tool_result' }>, toolDisplay?: string): ConversationMessage {
     const fileOperation = event.details.find(isFileOperation)
+    const todoList = !event.result.isError && event.result.toolName === TODO_WRITE_TOOL_NAME ? todoDetails(event.details) : undefined
     return {
       id: randomUUID(), toolCall: { assistantMessageId: messageId, contentIndex: event.contentIndex,
         ...(event.actualArguments && { actualArguments: event.actualArguments }) }, message: event.result,
       ...(event.result.isError && (event.errorCode === 'interrupted' || event.errorCode === 'permission_denied' || event.errorCode === 'hook_blocked') && { toolErrorCode: event.errorCode }),
       ...(fileOperation && { fileOperation }),
+      ...(todoList && { todoList }),
+      ...(toolDisplay !== undefined && { toolDisplay }),
     }
   }
 
@@ -2794,14 +2855,14 @@ export class AgentSession {
     signal.throwIfAborted()
     const receipt = await this.submitMessage({ ...input, clientMessageId: `agent:${delegated.id}:${delegated.index}` },
       undefined, false, signal, undefined, delegated)
-    if (receipt.kind !== 'message' || !this.task) throw new Error('目标未接收子 Agent 任务。')
+    if (receipt.kind !== 'message' || !this.task) throw new Error('The target did not accept the subagent task.')
     const runId = receipt.userMessageId
     const done: Promise<DelegationItem> = this.task.then(() => {
       const run = this.state.runs?.find(run => run.id === runId)
       const start = this.state.messages.findIndex(entry => entry.id === runId)
       const last = this.state.messages.slice(start + 1).reverse().find(entry => entry.message.role === 'assistant'
         && this.savedMessages.has(entry.id))
-      return { sessionId: this.sessionId, runId, status: run?.status ?? 'failed', ...assistantOutcome(last) }
+      return { sessionId: this.sessionId, runId, status: run?.status ?? 'failed', ...delegatedOutcome(last) }
     })
     return { status: 'accepted', runId, done } as const
   }

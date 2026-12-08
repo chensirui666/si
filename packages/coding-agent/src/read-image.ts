@@ -17,7 +17,7 @@ export function imageContent(bytes: Buffer, mimeType: ImageContent['mimeType']):
 }
 
 export async function prepareReadImage(path: string, bytes: Buffer, mimeType: ImageContent['mimeType'], signal: AbortSignal): Promise<ImageContent> {
-  if (bytes.length > MAX_IMAGE_SOURCE_BYTES) throw new Error(`原始图片超过 50 MiB：${path}`)
+  if (bytes.length > MAX_IMAGE_SOURCE_BYTES) throw new Error(`Source image exceeds 50 MiB: ${path}`)
   try {
     const { default: sharp } = await import('sharp')
     signal.throwIfAborted()
@@ -51,7 +51,7 @@ export async function prepareReadImage(path: string, bytes: Buffer, mimeType: Im
     }
   } catch (cause) {
     signal.throwIfAborted()
-    throw new Error(`图片解码或缩放失败：${path}`, { cause })
+    throw new Error(`Could not decode or resize image: ${path}`, { cause })
   }
-  throw new Error(`图片无法缩放到 512 KiB 以内：${path}`)
+  throw new Error(`Could not resize image below 512 KiB: ${path}`)
 }

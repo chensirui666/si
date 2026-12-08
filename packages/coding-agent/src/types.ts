@@ -1,3 +1,4 @@
+import type { TodoItem } from './todo-write.js'
 import type { GoalCheck, GoalRun, GoalView } from './goals.js'
 import type { AssistantMessage, JsonObject, ModelMessage, ModelUsage, ModelFailureKind, ContextEstimate, ModelSelection, ToolCall } from '@agent-learning/model'
 import type { SessionModelUsage } from './model-usage.js'
@@ -36,6 +37,8 @@ export type ConversationMessage = {
   toolCall?: ToolLocation
   mcpActivationFor?: string
   toolErrorCode?: string
+  todoList?: TodoItem[]
+  toolDisplay?: string
   imageOmitted?: true
   skillInvocation?: SkillInvocation
   attachments?: MessageAttachment[]

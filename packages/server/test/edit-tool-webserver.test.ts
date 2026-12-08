@@ -13,6 +13,15 @@ function resultText(exchange: Exchange, id: string) {
   return content as string
 }
 
+function readThenCall(exchange: Exchange, path: string, name: string, args: object) {
+  exchange.delta({ role: 'assistant', tool_calls: [
+    { index: 0, id: 'call-read-setup', type: 'function',
+      function: { name: 'read', arguments: JSON.stringify({ path, limit: 1 }) } },
+    { index: 1, id: 'call-' + name, type: 'function', function: { name, arguments: JSON.stringify(args) } },
+  ] })
+  exchange.finish('tool_calls')
+}
+
 it('从正式会话入口修正 edit 数组字符串并按原调用编号回填替换结果', async () => {
   const { directory, requestNumber, start } = await fixture()
   const target = join(directory, 'notes.txt')
@@ -23,13 +32,13 @@ it('从正式会话入口修正 edit 数组字符串并按原调用编号回填�
   const edits = [{ oldText: '旧内容', newText: '新版第一行\n新版第二行' }]
   const original = { path: 'notes.txt', edits: JSON.stringify(edits) }
   await app.accept(sessionId, 'edit-single', '替换说明并确认修改位置')
-  toolCall(await requestNumber(1), 'edit', original)
+  readThenCall(await requestNumber(1), 'notes.txt', 'edit', original)
 
   const followup = await requestNumber(2)
   const content = resultText(followup, 'call-edit')
-  expect(content).toMatch(/替换[^\n]*1|1[^\n]*替换/)
+  expect(content).toMatch(/Replacements: 1/)
   expect(content).toMatch(/2\s*[-–—至]\s*3/)
-  expect(content).not.toContain('实际工具参数')
+  expect(content).not.toContain('Actual tool arguments')
   expect(await readFile(target)).toEqual(Buffer.from('\uFEFF上一行\r\n新版第一行\n新版第二行\n下一行\r\n'))
   finish(followup)
 
@@ -38,7 +47,7 @@ it('从正式会话入口修正 edit 数组字符串并按原调用编号回填�
     expect(snapshot.running).toBeNull()
     const calls = snapshot.messages.flatMap(entry => entry.message.role === 'assistant' ? entry.message.content : [])
     expect(calls).toContainEqual(expect.objectContaining({ type: 'toolCall', id: 'call-edit', name: 'edit', arguments: original }))
-    const result = snapshot.messages.find(({ message }) => message.role === 'toolResult')
+    const result = snapshot.messages.find(({ message }) => message.role === 'toolResult' && message.toolCallId === 'call-edit')
     expect(result).toMatchObject({
       toolCall: { actualArguments: { path: original.path, edits } },
       fileOperation: { kind: 'modified', path: expect.stringMatching(/notes[.]txt$/) },
@@ -61,11 +70,11 @@ it('Code Mode 子调用的全替换与另一编辑重叠时，按父子编号记
   ]
   const code = `try { return await tools.edit(${JSON.stringify({ path: 'notes.txt', edits })}) } catch (error) { return error.message }`
   await app.accept(sessionId, 'edit-overlap', '核对冲突时的编辑结果')
-  toolCall(await requestNumber(1), 'codemode', { code })
+  readThenCall(await requestNumber(1), 'notes.txt', 'codemode', { code })
 
   const followup = await requestNumber(2)
   const content = resultText(followup, 'call-codemode')
-  expect(content).toContain('重叠')
+  expect(content).toContain('overlap')
   expect(followup.body.messages.some(message => message.tool_call_id === 'call-codemode/1')).toBe(false)
   expect(await readFile(target)).toEqual(before)
   finish(followup)
@@ -74,7 +83,7 @@ it('Code Mode 子调用的全替换与另一编辑重叠时，按父子编号记
     const snapshot = await app.snapshot(sessionId)
     expect(snapshot.running).toBeNull()
     expect(snapshot.nestedToolCalls).toMatchObject([
-      { id: 'call-codemode/1', name: 'edit', status: 'failed', argumentsPreview: { path: 'notes.txt' }, resultPreview: expect.stringContaining('重叠') },
+      { id: 'call-codemode/1', name: 'edit', status: 'failed', argumentsPreview: { path: 'notes.txt' }, resultPreview: expect.stringContaining('overlap') },
     ])
     expect(snapshot.nestedToolCalls?.[0]).not.toHaveProperty('fileOperation')
   })
@@ -100,11 +109,11 @@ it.each([false, true])('匹配失败提供回读范围并遵守扩展的读取�
   const sessionId = await app.create(await app.pick())
   expect((await app.call('/api/settings/memory', { memoryEnabled: false }, 'PUT')).status).toBe(200)
   await app.accept(sessionId, 'edit-preview', '查找修改失败的位置')
-  toolCall(await requestNumber(1), 'edit', { path: 'notes.txt', edits: [{ oldText: '  目标行', newText: '更新内容' }] })
+  readThenCall(await requestNumber(1), './notes.txt', 'edit', { path: 'notes.txt', edits: [{ oldText: '  目标行', newText: '更新内容' }] })
 
   const followup = await requestNumber(2)
   const content = resultText(followup, 'call-edit')
-  expect(content).toMatch(/第\s*1\s*项/)
+  expect(content).toMatch(/Edit 1:/)
   expect(content).toContain('read')
   expect(content).toMatch(/offset[\s":=]*1/)
   if (restricted) expect(content).not.toContain('PREVIEW-CHECK')
@@ -137,11 +146,11 @@ it.each(['edit', 'codemode'] as const)('关闭长期记忆后，历史 edit 失�
   await app.accept(sessionId, 'edit-memory', '定位修改失败的位置')
   const input = { path: tool === 'edit' ? note.path : alias, edits: [{ oldText: '  核对配置版本', newText: '更新版本说明' }] }
   const first = await requestNumber(1)
-  if (tool === 'edit') toolCall(first, 'edit', input)
-  else toolCall(first, 'codemode', { code: `try { await tools.edit(${JSON.stringify(input)}) } catch (error) { return error.message }` })
+  if (tool === 'edit') readThenCall(first, alias, 'edit', input)
+  else readThenCall(first, alias, 'codemode', { code: `try { await tools.edit(${JSON.stringify(input)}) } catch (error) { return error.message }` })
   const followup = await requestNumber(2)
   const editResult = resultText(followup, 'call-' + tool)
-  expect(editResult).toContain('候选行号')
+  expect(editResult).toContain('Candidate lines')
   expect(editResult).toContain('read')
   expect(editResult).not.toContain(privateText)
   finish(followup)
@@ -153,7 +162,7 @@ it.each(['edit', 'codemode'] as const)('关闭长期记忆后，历史 edit 失�
   expect(resultText(afterDisable, 'call-' + tool)).not.toContain(privateText)
   toolCall(afterDisable, 'read', { path: 'note-alias.md' })
   const afterRead = await requestNumber(4)
-  expect(resultText(afterRead, 'call-read')).toContain('已关闭长期记忆')
+  expect(resultText(afterRead, 'call-read')).toContain('Long-term memory is off')
   expect(JSON.stringify(afterRead.body.messages)).not.toContain(privateText)
   finish(afterRead)
   await vi.waitFor(async () => expect((await app.snapshot(sessionId)).running).toBeNull())
@@ -166,7 +175,8 @@ async function legacyEditPreviewPolicy(directory: string) {
   const agentPackage = import.meta.resolve('@agent-learning/coding-agent')
   const sessionUrl = new URL('./agent-session.js', agentPackage).href
   const editFileUrl = new URL('./edit-file.js', agentPackage).href
-  // Restore the previous preview authorization and output format only in the old subprocess.
+  const localToolsUrl = new URL('./local-tools.js', agentPackage).href
+  // Reproduce the old edit behavior only in the legacy subprocess.
   const fixed = 'if (memoryStore?.isManagedPath(target) || memoryStore?.isManagedPath(actual))\n                    return false;'
   const legacy = `if (memoryStore?.isManagedPath(target) || memoryStore?.isManagedPath(actual)) {
                     const { enabled, project } = memoryReadAccess();
@@ -177,9 +187,15 @@ async function legacyEditPreviewPolicy(directory: string) {
     import { registerHooks } from 'node:module'
     registerHooks({ load(url, context, nextLoad) {
       const init = nextLoad(url, context)
+      if (url === ${JSON.stringify(localToolsUrl)}) {
+        const source = String(init.source)
+        const guard = 'const bytes = await checkedFileBytes(file, signal);'
+        if (!source.includes(guard)) throw new Error('未找到需还原的 edit 版本核对')
+        return { ...init, source: source.replace(guard, 'const bytes = await readBytes(actual, signal);') }
+      }
       if (url === ${JSON.stringify(editFileUrl)}) {
         const source = String(init.source)
-        const header = ${JSON.stringify('可读' + oldPreviewHeader)}
+        const header = ${JSON.stringify('Readable source excerpts (→ = tab, · = space)')}
         if (!source.includes(header)) throw new Error('未找到需还原的 edit 预览标题')
         return { ...init, source: source.replace(header, ${JSON.stringify(oldPreviewHeader)}) }
       }
@@ -248,7 +264,7 @@ it('重启并关闭记忆后，不回填旧版已保存的 edit 与改写过的 
   await reopened.accept(sessionId, 'legacy-memory-off', '继续处理')
   const afterDisable = await requestNumber(4)
   const safeEdit = resultText(afterDisable, 'call-edit')
-  expect(safeEdit).toContain('候选行号')
+  expect(safeEdit).toContain('Candidate lines')
   expect(safeEdit).toContain('read')
   expect(safeEdit).not.toContain(privateText)
   const safeCode = resultText(afterDisable, 'call-codemode')

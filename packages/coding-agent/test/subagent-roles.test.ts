@@ -53,11 +53,11 @@ test('rechecks the selected role and reports changes, removal, or revoked author
   expect(await resolveSubagentRole('review', { ...options, selected })).toMatchObject({
     description: 'New review', systemPrompt: 'New instructions', tools: [],
   })
-  await expect(resolveSubagentRole('review', { ...options, selected, projectEnabled: false })).rejects.toThrow('未启用')
-  await expect(resolveSubagentRole('review', { ...options, scope: 'project', projectEnabled: false })).rejects.toThrow('未启用')
+  await expect(resolveSubagentRole('review', { ...options, selected, projectEnabled: false })).rejects.toThrow('disabled')
+  await expect(resolveSubagentRole('review', { ...options, scope: 'project', projectEnabled: false })).rejects.toThrow('disabled')
   await rm(path)
-  await expect(resolveSubagentRole('review', { ...options, selected })).rejects.toThrow('已移走或删除')
-  await expect(resolveSubagentRole('missing', { ...options, scope: 'user' })).rejects.toThrow('找不到')
+  await expect(resolveSubagentRole('review', { ...options, selected })).rejects.toThrow('moved or deleted')
+  await expect(resolveSubagentRole('missing', { ...options, scope: 'user' })).rejects.toThrow('was not found')
 })
 
 test('reports malformed or unreadable Markdown while preserving other usable roles', async () => {
@@ -75,7 +75,7 @@ test('reports malformed or unreadable Markdown while preserving other usable rol
   expect(warnings).toEqual(expect.arrayContaining([
     { path: invalid, reason: expect.stringContaining('YAML') },
     { path: unsafe, reason: expect.stringContaining('tools') },
-    { path: dead, reason: expect.stringContaining('已移走或删除') },
+    { path: dead, reason: expect.stringContaining('moved or deleted') },
   ]))
   expect(await resolveSubagentRole('valid', options)).toMatchObject({ tools: ['read', 'grep'] })
 })
@@ -88,7 +88,7 @@ test('project roles stay within the registered workspace role directory', async 
   const warnings: { path: string; reason: string }[] = []
   const options = { home, workspace, projectEnabled: true, onWarning: (warning: typeof warnings[number]) => warnings.push(warning) }
   expect(await discoverSubagentRoles(options)).toEqual([])
-  expect(warnings).toEqual([{ path: roleDir, reason: expect.stringContaining('工作区') }])
+  expect(warnings).toEqual([{ path: roleDir, reason: expect.stringContaining('workspace') }])
 
   await rm(roleDir)
   const local = await put(workspace, 'local.md', 'name: local\ndescription: Local review')
@@ -97,5 +97,5 @@ test('project roles stay within the registered workspace role directory', async 
   expect(await discoverSubagentRoles(options)).toEqual([
     { name: 'local', description: 'Local review', path: local, source: 'project' },
   ])
-  expect(warnings.at(-1)).toEqual({ path: linked, reason: expect.stringContaining('角色目录') })
+  expect(warnings.at(-1)).toEqual({ path: linked, reason: expect.stringContaining('role directory') })
 })

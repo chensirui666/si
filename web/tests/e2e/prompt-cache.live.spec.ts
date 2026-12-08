@@ -79,7 +79,7 @@ async function startLiveChat(page: Page) {
     const opening = String(fixtureRequest(url, String(init?.body)).messages[0]?.content)
     const purpose = opening.startsWith('GOAL_VERDICT') ? 'goal-judge'
       : opening.startsWith('You summarize conversation history for a coding agent.') ? 'compaction'
-      : opening.startsWith('Write a short, single-line title') ? 'title' : 'main'
+      : opening.startsWith('Use only the first user message') ? 'title' : 'main'
     const request: Exchange = {
       label, purpose, path: new URL(url instanceof Request ? url.url : String(url)).pathname, body,
       outcome: 'error', usage: {}, usageFrames: [],

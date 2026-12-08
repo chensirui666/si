@@ -6,6 +6,8 @@ import { expect, test } from './chinese-fixture'
 import { startModelServer } from './model-server'
 import { addWorkspace, authorize, observe, ready, saveKey, startBackend, stop } from './test-utils'
 
+const todoDeclaration = expect.objectContaining({ function: expect.objectContaining({ name: 'todo_write' }) })
+
 test('计划 25/27/28/30：从新草稿规划，重启恢复，继续讨论并确认同一执行轮', async ({ page }) => {
   const temporary = await mkdtemp(join(tmpdir(), 'si-planning-browser-'))
   const workspace = join(temporary, 'workspace')
@@ -63,6 +65,7 @@ test('计划 25/27/28/30：从新草稿规划，重启恢复，继续讨论并�
     await expect.poll(() => provider.exchanges.length).toBe(1)
     expect(toolNames(0)).toEqual(expect.arrayContaining(['read', 'bash']))
     expect(toolNames(0)).toContain('write')
+    expect(toolNames(0)).not.toContain('todo_write')
     const first = provider.exchanges[0]!
     first.delta({ content: 'Plan:\n1. 查看日志' })
     await expect(messages).toContainText('查看日志')
@@ -142,7 +145,7 @@ test('计划 25/27/28/30：从新草稿规划，重启恢复，继续讨论并�
       role: 'user', content: expect.stringContaining(acceptedPlan),
     })
     const executionRequest = provider.exchanges[2]!
-    expect(executionRequest.body.tools).toEqual(first.body.tools)
+    expect(executionRequest.body.tools).toEqual([...(first.body.tools as unknown[]), todoDeclaration])
     expect(executionRequest.body.messages.slice(0, second.body.messages.length)).toEqual(second.body.messages)
     expect(executionRequest.body.messages.slice(second.body.messages.length)).toContainEqual(
       expect.objectContaining({ role: 'system', content: expect.stringContaining('The user approved the current plan.') }),
@@ -203,6 +206,7 @@ test('拖放附件随计划任务提交，运行中退出在同一任务的下�
     const first = provider.exchanges[0]!
     const toolsFor = (index: number) => (provider.exchanges[index]!.body.tools as { function: { name: string } }[]).map(tool => tool.function.name)
     expect(toolsFor(0)).toContain('write')
+    expect(toolsFor(0)).not.toContain('todo_write')
     const input = JSON.stringify(first.body.messages.filter(message => message.role === 'user').at(-1))
     for (const text of [task, 'drag.txt', 'menu.txt']) expect(input).toContain(text)
     expect(input).not.toContain('/plan ')
@@ -225,7 +229,7 @@ test('拖放附件随计划任务提交，运行中退出在同一任务的下�
     await expect.poll(() => provider.exchanges.length).toBe(2)
     await expect(readFile(join(workspace, 'blocked.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(toolsFor(1)).toContain('write')
-    expect(provider.exchanges[1]!.body.tools).toEqual(first.body.tools)
+    expect(provider.exchanges[1]!.body.tools).toEqual([...(first.body.tools as unknown[]), todoDeclaration])
     expect(provider.exchanges[1]!.body.messages.slice(0, first.body.messages.length)).toEqual(first.body.messages)
     expect(provider.exchanges[1]!.body.messages.slice(first.body.messages.length)).toContainEqual(
       expect.objectContaining({ role: 'system', content: expect.stringContaining('Plan mode ended.') }),

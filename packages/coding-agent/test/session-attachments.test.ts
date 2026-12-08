@@ -63,7 +63,7 @@ it.each([
   ['disguised.txt', Buffer.from('%PDF-1.4'), /支持 PNG、JPG、WebP/],
   ['invalid.txt', Buffer.from([0xff]), /UTF-8/],
   ['invalid.png', Buffer.from('not a PNG'), /支持 PNG、JPG、WebP/],
-  ['truncated.png', Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), /图片/],
+  ['truncated.png', Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), /image/],
   ['../outside.txt', Buffer.from('unsafe name'), /文件名/],
 ])('rejects an invalid upload named %s', async (name, data, error) => {
   await expect(attachments.upload(scope, name, data)).rejects.toThrow(error)

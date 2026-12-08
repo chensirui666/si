@@ -21,7 +21,7 @@ function userContent(content: UserMessage['content'], omitted = 0): UserMessage[
   return content.map(block => {
     if (block.type !== 'image' || omitted === 0) return block
     omitted--
-    return { type: 'text', text: '[图片因请求预算已省略。]' }
+    return { type: 'text', text: '[Image omitted due to the request budget.]' }
   })
 }
 
@@ -40,7 +40,7 @@ export function toPiContext(context: ModelContext, target?: Model<Api>): Context
     if (message.role === 'toolResult') {
       const content = omittedImages.toolResults.has(index) ? [
         ...message.content.filter(block => block.type === 'text'),
-        { type: 'text' as const, text: '[图片因请求预算已省略。]' },
+        { type: 'text' as const, text: '[Image omitted due to the request budget.]' },
       ] : message.content
       if (gemini4 && foreignToolIds.delete(message.toolCallId)) {
         return [{
@@ -156,10 +156,10 @@ export function convertMessages(context: ModelContext, includeThinking = Boolean
       const text = message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('')
       const omitted = omittedImages.toolResults.has(index)
       const attached = omitted ? [] : message.content.filter(block => block.type === 'image')
-      const content = omitted ? `${text}\n[图片因请求预算已省略。]`.trimStart() : text
+      const content = omitted ? `${text}\n[Image omitted due to the request budget.]`.trimStart() : text
       messages.push({ role: 'tool', tool_call_id: wireIds.get(message.toolCallId) ?? message.toolCallId, content })
       if (attached.length) {
-        attachments.push({ type: 'text', text: `工具 ${message.toolName}（${message.toolCallId}）返回的图片。${text}` })
+        attachments.push({ type: 'text', text: `Image returned by ${message.toolName} (${message.toolCallId}). ${text}` })
         attachments.push(...attached.map(imagePart))
       }
     } else {

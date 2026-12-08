@@ -52,7 +52,7 @@ it('sends the objective and verification instructions in the Flash goal delta af
   const systems = resumed.body.messages.filter(message => message.role === 'system')
   expect(systems[0]).toEqual(opened.body.messages.find(message => message.role === 'system'))
   expect(systems.at(-1)?.content).toContain(objective)
-  expect(systems.at(-1)?.content).toMatch(/goalRound[\s\S]*The service was interrupted[\s\S]*Verify unknown outcomes/)
+  expect(systems.at(-1)?.content).toMatch(/goalRound[\s\S]*The server was interrupted[\s\S]*Verify unknown outcomes/)
   const goal = (await reopened.snapshot(id)).goal!
   expect((await reopened.call(`/api/sessions/${id}/goal/control`, { action: 'pause', goalId: goal.id, expectedRevision: goal.revision })).status).toBe(200)
   finish(resumed)
@@ -107,7 +107,7 @@ it('20–22 目标开启、续轮、暂停、恢复与结束保留出站前缀�
   const resumed = await requestNumber(7)
   expect(system(resumed).slice(0, -1)).toEqual(system(pausedChat))
   expect(system(resumed).at(-1)?.content).toContain(objective)
-  expect(system(resumed).at(-1)?.content).toMatch(/goalRound[\s\S]*Continue the goal/)
+  expect(system(resumed).at(-1)?.content).toMatch(/goalRound[\s\S]*Resume the goal/)
   expect((await app.snapshot(id)).runs?.filter(run => run.goal?.source === 'resume')).toHaveLength(1)
   expect((await control('clear', (await app.snapshot(id)).goal!)).status).toBe(200)
   finish(resumed, 'End this work.')
@@ -254,7 +254,7 @@ it('26/28/33 服务启动时接回待判定轮；待执行编号仅被领取一�
 
   const recovered = await start()
   const work = await requestNumber(4)
-  expect(userTexts(work).at(-1)).toContain('Continue the goal')
+  expect(userTexts(work).at(-1)).toContain('Resume the goal')
   const snapshots = await Promise.all([recovered.snapshot(id), recovered.snapshot(id)])
   for (const snapshot of snapshots) expect(snapshot.running).toMatchObject({ runId: continuationId })
   finish(work, '已整理并核对说明')

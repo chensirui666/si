@@ -65,6 +65,7 @@ describe('tool declarations through Flash Messages and the real SDK', () => {
     expect(requestPath).toBe('/anthropic/v1/messages')
     expect(defaultTools.map(tool => tool.name)).toEqual(['read', 'bash', 'process', 'edit', 'write', 'find', 'grep', 'ls', 'web_search', 'web_fetch'])
     const declarations = requestBody!.tools as { name: string; description: string; input_schema: { required?: string[] } }[]
+    expect(JSON.stringify(declarations)).not.toMatch(/\p{Script=Han}/u)
     const normalized = declarations.map(({ input_schema: { required, ...schema }, ...tool }) => ({
       ...tool, input_schema: { ...schema, ...(required?.length && { required }) },
     }))

@@ -11,6 +11,7 @@ import { skillCommand } from './skills.js'
 import { ATTACHMENT_TTL_MS, type AttachmentScope, type MessageAttachment, type StagedAttachment } from './session-attachments.js'
 import type { AgentInputSource, PendingSubmission, UserQuestionBatch } from './collaboration.js'
 import { ASK_USER_QUESTION_TOOL_NAME } from './user-question-tool.js'
+import { isTodoList, TODO_WRITE_TOOL_NAME } from './todo-write.js'
 import type { ReferenceSource } from './session-references.js'
 import { numberedSessionTitle, temporarySessionTitle } from './session-title.js'
 import type { CompactionRecord, ConversationMessage, NestedToolCallRecord, PlanState, RunRecord, SubmissionAccepted, SubmissionInput } from './types.js'
@@ -252,7 +253,8 @@ function parse<T extends { id: string }>(row: Row): T {
 
 function validAgentInputSource(source: AgentInputSource | undefined): boolean {
   return source === undefined || Boolean(source && ['steer', 'report', 'continue', 'task'].includes(source.kind)
-    && typeof source.sessionId === 'string' && source.sessionId && typeof source.name === 'string' && source.name)
+    && typeof source.sessionId === 'string' && source.sessionId && typeof source.name === 'string' && source.name
+    && (source.modelText === undefined || source.kind === 'report' && typeof source.modelText === 'string'))
 }
 
 function summaryFrom(row: Row): SessionSummary {
@@ -364,8 +366,11 @@ function restoreGoalConclusions(rows: MessageRow[], runs: ReadonlyMap<string, St
     const indexById = positions ??= new Map(rows.map(({ entry }, index) => [entry.id, index]))
     const evidencePositions = check.evidence.map(id => indexById.get(id) ?? -1).sort((a, b) => a - b)
     const evidence = evidencePositions.map(index => rows[index])
-    if (evidence.some(source => source?.entry.message?.role !== 'toolResult' || runs.get(source.runId)?.goal?.id !== goal.id)
-      || message.content[0].text !== goalConclusionText(check.reason, check.evidence, evidence.map(source => source.entry))) continue
+    if (evidence.some(source => source?.entry.message?.role !== 'toolResult' || runs.get(source.runId)?.goal?.id !== goal.id)) continue
+    const sources = evidence.map(source => source.entry)
+    const text = message.content[0].text
+    if (text !== goalConclusionText(check.reason, check.evidence, sources)
+      && text !== goalConclusionText(check.reason, check.evidence, sources, 'zh')) continue
     if (late.has(before)) throw new Error('Duplicate late goal conclusion')
     late.set(before, row)
     moved.add(row)
@@ -419,6 +424,12 @@ export class SessionStore {
           db.exec(`ALTER TABLE sessions ADD COLUMN ${contextMeterColumn}`)
         }
         db.exec('PRAGMA user_version=2')
+      }
+      if (version < 3) {
+        if (!db.prepare('PRAGMA table_info(delegation_items)').all().some(column => column.name === 'model_error')) {
+          db.exec('ALTER TABLE delegation_items ADD COLUMN model_error TEXT')
+        }
+        db.exec('PRAGMA user_version=3')
       }
       // This connection owns the database exclusively. All unfinished attempts
       // and steps here belong to a previous process.
@@ -1067,6 +1078,8 @@ export class SessionStore {
           remainingCalls--
         } else throw new Error('Invalid message')
         if (message.role !== 'toolResult' && entry.toolCall !== undefined) throw new Error('Invalid tool result reference')
+        if (entry.todoList !== undefined && (message.role !== 'toolResult' || message.toolName !== TODO_WRITE_TOOL_NAME
+          || message.isError || !isTodoList(entry.todoList))) delete entry.todoList
         const restored = storedMessage(entry)
         seen.set(entry.id, { entry: restored, runId: run.id, index })
         lastId = entry.id

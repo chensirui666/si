@@ -16,8 +16,9 @@ function describeMcpServers(servers: readonly { name: string; instructions?: str
   for (const { name, instructions } of [...servers].sort((a, b) => a.name.localeCompare(b.name))) {
     const head = '- ' + escapePromptAttribute(name)
     if (head.length + 1 > remaining) break
-    const description = escapePromptAttribute(instructions?.split(/\r\n?|\n/, 1)[0]?.trim().slice(0, 250) ?? '')
-    const shown = description && head.length + description.length + 2 <= remaining ? head + ': ' + description : head
+    const summary = instructions?.split(/\r\n?|\n/, 1)[0]?.trim().slice(0, 250)
+    const description = summary ? escapePromptAttribute(summary) : ''
+    const shown = description && head.length + description.length + 3 <= remaining ? head + ': ' + description : head
     lines.push(shown)
     remaining -= shown.length + 1
   }

@@ -191,7 +191,7 @@ it('08/09/06 uses the latest real test output through repair and retains the com
     const original = f.history().goal!
     expect(original).toMatchObject({ evidence: [passed.id], turnsUsed: 2 })
     expect(await readFile(f.source, 'utf8')).toBe('ready')
-    expect(JSON.stringify(f.history().messages)).toContain('目标已完成。')
+    expect(JSON.stringify(f.history().messages)).toContain('Goal complete.')
     expect(f.history().goalWork).toBeUndefined()
     expect(f.requests).toHaveLength(7)
 

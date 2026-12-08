@@ -240,7 +240,7 @@ it('05/06 权限只读和计划模式可以查阅，但工具调用无法写入�
   }
 })
 
-it('09/12/14/30 目录随新消息刷新，个人记忆保持会话版本，关闭后保留配对，重开后读取新版', async () => {
+it('09/12/14/30 目录与个人记忆随新消息刷新，关闭后保留配对，重开后读取新版', async () => {
   const initial = await store.saveUser(userNote, 0)
   const { agent, contexts } = session((_context, index) => {
     if (index === 1) return call('read', { path: join(cwd, 'note-alias.md') })
@@ -270,7 +270,7 @@ it('09/12/14/30 目录随新消息刷新，个人记忆保持会话版本，关�
   settings = { enabled: false, generation: 1 }
   const disabled = await turn(agent, 'off')
   const disabledContext = contexts.at(-1)!
-  expect(disabledContext.systemPrompt).not.toContain('Long-term memory')
+  expect(disabledContext.systemPrompt).not.toContain('Long-Term Memory')
   expect(latestTools(disabledContext)).not.toContain('memory')
   expect(JSON.stringify(disabledContext.messages)).not.toMatch(/relay-1977|memory-args-private|先给最短的操作顺序/)
   expect(disabledContext.messages.filter(message => message.role === 'toolResult').map(message => message.toolCallId)).toEqual(['read-call', 'memory-call'])

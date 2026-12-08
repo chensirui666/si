@@ -24,7 +24,6 @@ function update(language: InterfaceLanguage, status: Status, error?: unknown) {
   state = { language, status, detail: error instanceof RequestError ? error.notice.detail : undefined }
   if (language !== i18n.language) void i18n.changeLanguage(language)
   document.documentElement.lang = language
-  document.title = i18n.t('app.title')
   for (const listener of listeners) listener()
 }
 

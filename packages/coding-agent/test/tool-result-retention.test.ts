@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { estimateTextTokens, type ToolResultMessage } from '@agent-learning/model'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createLocalTools } from '../src/local-tools.js'
-import { ToolResultRetention } from '../src/tool-result-retention.js'
+import { BASH_TAIL_MAX_BYTES, BASH_TAIL_MAX_LINES, ToolResultRetention } from '../src/tool-result-retention.js'
 import { ToolRuntime } from '../src/tool-runtime.js'
 
 let directory: string
@@ -16,7 +16,7 @@ beforeEach(async () => {
 })
 afterEach(async () => { await rm(directory, { recursive: true, force: true }) })
 
-function result(text: string, toolName = 'bash'): ToolResultMessage {
+function result(text: string, toolName = 'mcp__demo__fetch'): ToolResultMessage {
   return { role: 'toolResult', toolCallId: 'call-1', toolName, isError: false, timestamp: 1, content: [{ type: 'text', text }] }
 }
 
@@ -25,7 +25,7 @@ function textOf(message: ToolResultMessage) {
 }
 
 function archivePath(message: ToolResultMessage) {
-  const path = /全文已保存到 (.*?\.txt)。/.exec(textOf(message))?.[1]
+  const path = /Full result saved to (.*?\.txt)\./.exec(textOf(message))?.[1]
   expect(path).toBeDefined()
   return path!
 }
@@ -76,8 +76,8 @@ it('adds a display notice to short output and records only archives that were sa
   const path = archivePath(updated)
   expect(recordArchive).toHaveBeenCalledExactlyOnceWith(path)
   expect(await readFile(path, 'utf8')).toBe('短结果😀')
-  expect(textOf(updated)).toMatch(/^短结果😀\n\n\[全文已保存到/)
-  expect(textOf(updated)).not.toContain('中间已省略')
+  expect(textOf(updated)).toMatch(/^短结果😀\n\n\[Full result saved to/)
+  expect(textOf(updated)).not.toContain('Middle of tool result omitted')
   expect(textOf(updated)).toMatch(/\n\n已按每页字符上限显示。$/)
 })
 
@@ -91,7 +91,7 @@ it('uses the tool preview for display while archiving the full output', async ()
 
   const overBudget = result('body'.repeat(20_000), 'web_fetch')
   const retained = await retention.retain(overBudget, 'session', undefined, { forceArchive: true, previewText })
-  expect(textOf(retained).split('\n').slice(0, 3)).toEqual(['读'.repeat(1500), '[工具结果中间已省略]', '😀'.repeat(500)])
+  expect(textOf(retained).split('\n').slice(0, 3)).toEqual(['读'.repeat(1500), '[Middle of tool result omitted]', '😀'.repeat(500)])
   expect(await readFile(archivePath(retained), 'utf8')).toBe(textOf(overBudget))
 })
 
@@ -105,7 +105,7 @@ it('archives text over budget and keeps exactly the Unicode ends, images and too
   const retained = await new ToolResultRetention(root).retain(original, '../outside')
   expect(retained).toMatchObject({ ...original, content: expect.any(Array) })
   expect(retained.content).toContain(image)
-  expect(textOf(retained).split('\n').slice(0, 3)).toEqual([head, '[工具结果中间已省略]', tail])
+  expect(textOf(retained).split('\n').slice(0, 3)).toEqual([head, '[Middle of tool result omitted]', tail])
   expect(textOf(retained)).not.toContain('MID-34741')
   const path = archivePath(retained)
   expect(path.startsWith(root + '/')).toBe(true)
@@ -120,7 +120,7 @@ it('keeps the useful preview and true result state when storage is unavailable',
   const recordArchive = vi.fn()
   const retained = await new ToolResultRetention(root).retain(original, 'session', undefined, { recordArchive })
   expect(retained).toMatchObject({ ...original, content: expect.any(Array) })
-  expect(textOf(retained)).toMatch(/^left[\s\S]*right\n\n\[原文未保存。\]$/)
+  expect(textOf(retained)).toMatch(/^left[\s\S]*right\n\n\[Full result was not saved\.\]$/)
   expect(textOf(retained)).not.toContain(root)
   expect(recordArchive).not.toHaveBeenCalled()
 })
@@ -140,7 +140,7 @@ it('uses the complete file for both small outputs and large output previews', as
   truncated.content.push({ type: 'text', text: status })
   await writeFile(path, long)
   const retained = await retention.retain(truncated, 'session', { path, size: Buffer.byteLength(long) })
-  expect(textOf(retained).startsWith(head + '\n[工具结果中间已省略]\n' + Array.from(tail + '\n' + status).slice(-500).join(''))).toBe(true)
+  expect(textOf(retained).startsWith(head + '\n[Middle of tool result omitted]\n' + Array.from(tail + '\n' + status).slice(-500).join(''))).toBe(true)
   await rm(path)
   expect(await readFile(archivePath(retained), 'utf8')).toBe(long + '\n' + status)
 })
@@ -167,4 +167,88 @@ it('pages archived text within the budget including escaped text and continuatio
   }
   expect(pieces.join('')).toBe(raw)
   await expect(read({ path, offset: 3 }, { cwd: directory, signal })).resolves.toBe('next\n')
+})
+
+it('keeps bash results up to 2,000 lines and 50 KiB intact without applying the 12,500-token limit', async () => {
+  const retention = new ToolResultRetention(root)
+  const exactBytes = result('a'.repeat(BASH_TAIL_MAX_BYTES), 'bash')
+  expect(estimateTextTokens(textOf(exactBytes))).toBeGreaterThan(12_500)
+  expect(await retention.retain(exactBytes, 'session')).toBe(exactBytes)
+
+  const exactLines = result(Array.from({ length: BASH_TAIL_MAX_LINES }, (_, index) => `line-${index + 1}`).join('\n') + '\n', 'bash')
+  expect(await retention.retain(exactLines, 'session')).toBe(exactLines)
+  await expect(stat(root)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('truncates bash results by keeping the last 2,000 lines and archives the full text', async () => {
+  const retention = new ToolResultRetention(root)
+  const lines = Array.from({ length: BASH_TAIL_MAX_LINES + 50 }, (_, index) => `line-${index + 1}`)
+  const full = lines.join('\n') + '\nExit code 1'
+  const retained = await retention.retain({ ...result(full, 'bash'), isError: true }, 'session')
+  const shown = textOf(retained)
+  expect(retained.isError).toBe(true)
+  expect(shown).not.toContain('line-1\n')
+  expect(shown).not.toContain('line-51\n')
+  expect(shown).toContain('line-52\n')
+  expect(shown).toContain(`line-${BASH_TAIL_MAX_LINES + 50}\nExit code 1`)
+  expect(shown).toMatch(/\[Showing lines 52-2051 of 2051\. Full result saved to .+?\.txt\. Use read with offset\/column or search with grep\.\]/)
+  expect(await readFile(archivePath(retained), 'utf8')).toBe(full)
+})
+
+it('truncates multi-line bash output at 50 KiB on whole line boundaries and preserves a giant single-line tail', async () => {
+  const retention = new ToolResultRetention(root)
+  const multi = Array.from({ length: 70 }, (_, index) => `L${String(index + 1).padStart(2, '0')}-${'x'.repeat(1000)}`).join('\n') + '\nExit code 0'
+  const multiRetained = await retention.retain(result(multi, 'bash'), 'session')
+  const multiText = textOf(multiRetained)
+  const [multiBody, multiFooter] = multiText.split('\n\n')
+  expect(Buffer.byteLength(multiBody!, 'utf8')).toBeLessThanOrEqual(BASH_TAIL_MAX_BYTES)
+  expect(multiBody).toMatch(/^L\d{2}-x{1000}/)
+  expect(multiBody).toContain('L70-')
+  expect(multiBody).toContain('\nExit code 0')
+  expect(multiFooter).toMatch(/^\[Showing lines \d+-71 of 71 \(50 KiB limit\)\. Full result saved to .+?\.txt\. Use read with offset\/column or search with grep\.\]$/)
+  expect(await readFile(archivePath(multiRetained), 'utf8')).toBe(multi)
+
+  const giant = '😀'.repeat(1000) + 'a'.repeat(70_000) + 'TAIL-MARKER\nExit code 0'
+  const giantRetained = await retention.retain(result(giant, 'bash'), 'session')
+  const [giantBody, giantFooter] = textOf(giantRetained).split('\n\n')
+  expect(Buffer.byteLength(giantBody!, 'utf8')).toBeLessThanOrEqual(BASH_TAIL_MAX_BYTES)
+  expect(Buffer.byteLength(giantBody!, 'utf8')).toBeGreaterThan(BASH_TAIL_MAX_BYTES - 32)
+  expect(giantBody).toContain('TAIL-MARKER\nExit code 0')
+  expect(giantBody).not.toContain('😀')
+  expect(giantFooter).toMatch(/^\[Showing last 50 KiB \(50 KiB limit\)\. Full result saved to .+?\.txt\. Use read with offset\/column or search with grep\.\]$/)
+  expect(await readFile(archivePath(giantRetained), 'utf8')).toBe(giant)
+})
+
+it('streams bash tail previews from source files with exact or unknown line counts and handles save failures', async () => {
+  const retention = new ToolResultRetention(root)
+  const sourcePath = join(directory, 'bash-source.txt')
+  const body = Array.from({ length: 70 }, (_, index) => `row-${index + 1}-${'汉'.repeat(350)}`).join('\n')
+  const full = body + '\nExit code 0'
+  await writeFile(sourcePath, full)
+  const base = result('fallback', 'bash')
+  base.content.push({ type: 'text', text: 'extra-status' })
+
+  const withLines = await retention.retain(base, 'session', {
+    path: sourcePath,
+    size: Buffer.byteLength(full, 'utf8'),
+    bodySize: Buffer.byteLength(body, 'utf8'),
+    newlines: 70,
+  })
+  expect(textOf(withLines)).toContain('row-70-')
+  expect(textOf(withLines)).toContain('Exit code 0\nextra-status')
+  expect(textOf(withLines)).toMatch(/\[Showing lines \d+-72 of 72 \(50 KiB limit\)\. Full result saved to .+?\.txt\. Use read with offset\/column or search with grep\.\]/)
+  expect(await readFile(archivePath(withLines), 'utf8')).toBe(full + '\nextra-status')
+
+  const withoutLines = await retention.retain(result('fallback', 'bash'), 'session', {
+    path: sourcePath,
+    size: Buffer.byteLength(full, 'utf8'),
+    bodySize: Buffer.byteLength(body, 'utf8'),
+  })
+  expect(textOf(withoutLines)).toMatch(/\[Showing last \d+ lines \(50 KiB limit\)\. Full result saved to .+?\.txt\. Use read with offset\/column or search with grep\.\]/)
+
+  const blocked = join(directory, 'blocked-root')
+  await writeFile(blocked, 'not a directory')
+  const unsaved = await new ToolResultRetention(blocked).retain(result(full, 'bash'), 'session')
+  expect(textOf(unsaved)).toMatch(/\[Showing lines \d+-71 of 71 \(50 KiB limit\)\. Full result was not saved\.\]/)
+  expect(textOf(unsaved)).not.toContain(blocked)
 })

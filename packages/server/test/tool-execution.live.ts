@@ -5,6 +5,7 @@ import { parseEnv } from 'node:util'
 import { WebSocket } from 'ws'
 import { expect, it } from 'vitest'
 import type { AssistantMessage, ToolResultMessage } from '@agent-learning/model'
+import { fixtureRequest } from '../../../web/tests/e2e/model-wire.js'
 import { WebServer } from '../src/webserver/index.js'
 import type { ConversationMessage, ServerFrame, SessionSummary } from '../src/webserver/protocol.js'
 
@@ -12,7 +13,7 @@ import type { ConversationMessage, ServerFrame, SessionSummary } from '../src/we
 const publicPage = 'https://1.1.1.1/'
 const cases = [
   { name: 'bash', prompt: '使用 bash，command 为 ls，timeout 为 10。最后列出工具实际看到的两个文件名。', result: /draft\.txt[\s\S]*note\.txt/, answer: /draft\.txt[\s\S]*note\.txt|note\.txt[\s\S]*draft\.txt/ },
-  { name: 'edit', prompt: '我已读过 note.txt，确认旧文本“状态：开发中”完整且唯一。本次只允许一次工具调用，请直接调用 edit，参数为 {"path":"note.txt","edits":[{"oldText":"状态：开发中","newText":"状态：测试中"}]}。无须再次读取。收到工具成功结果后，回答文件名和文件里“状态”字段的新值。', result: /note\.txt/, answer: /测试中/ },
+  { name: 'edit', prompt: '先用 read 读取 note.txt，再用 edit 修改，参数为 {"path":"note.txt","edits":[{"oldText":"状态：开发中","newText":"状态：测试中"}]}。收到成功结果后，回答文件名和状态字段的新值。', result: /note\.txt/, answer: /测试中/ },
   { name: 'write', prompt: '参数为 {"path":"notes/note.txt","content":"项目名称：青禾"}。write 会创建父目录。收到工具结果后报告实际写入路径。', result: /notes\/note\.txt/, answer: /notes\/note\.txt/ },
   { name: 'find', prompt: '使用 find 在 samples 子目录按通配符 *.txt 查找，limit 为 10。最后给出实际找到的文件名。', result: /matched\.txt/, answer: /matched\.txt/ },
   { name: 'grep', prompt: '参数为 {"path":"note.txt","pattern":"开发中","literal":true,"context":1,"limit":5}。收到工具结果后报告命中行号和完整命中文本。', result: /note\.txt:2:.*状态：开发中/, answer: /状态：开发中/ },
@@ -32,16 +33,16 @@ for (const scenario of cases) it(`T2–T8 live: ${scenario.name} 执行、回填
   if (!deepseek || (needsTavily && !tavily)) throw new Error('验收文件缺少测试凭据，内容已省略。')
   const temporary = await mkdtemp(join(tmpdir(), 'agent-learning-feature4-live-'))
   const cwd = join(temporary, 'workspace')
-  const requests: { messages: { role: string; content: string; tool_calls?: { id: string }[]; tool_call_id?: string }[]; tools?: unknown[] }[] = []
+  const requests: ReturnType<typeof fixtureRequest>[] = []
   const server = new WebServer({
     port: 0, sessionPath: join(temporary, 'sessions.sqlite'), directoryPicker: async () => cwd,
     skillHome: join(temporary, 'skill-home'), globalContextDirectory: join(temporary, 'global-context'),
     browserSecretPath: join(temporary, 'browser-auth.json'), modelAuthPath: join(temporary, 'auth.json'),
     workspacePath: join(temporary, 'workspaces.json'), webSettingsPath: join(temporary, 'settings.json'),
     modelOptions: { fetch: async (url, init) => {
-      const body = JSON.parse(String(init?.body))
+      const body = fixtureRequest(url, String(init?.body))
       const title = body.messages.some((message: { role: string; content: unknown }) => message.role === 'system'
-        && typeof message.content === 'string' && message.content.startsWith('Write a short, single-line title'))
+        && typeof message.content === 'string' && message.content.startsWith('Use only the first user message'))
       if (!title) requests.push(body)
       return globalThis.fetch(url, init)
     } },
@@ -97,7 +98,8 @@ for (const scenario of cases) it(`T2–T8 live: ${scenario.name} 执行、回填
       }
     })
     await Promise.race([listening, waitForTimeout(10_000)])
-    const text = `本次验收 ${scenario.name} 工具。请直接调用 ${scenario.name} 一次，只调用这个工具，收到结果后直接回答。${scenario.prompt}`
+    const text = scenario.name === 'edit' ? scenario.prompt
+      : `本次验收 ${scenario.name} 工具。请直接调用 ${scenario.name} 一次，只调用这个工具，收到结果后直接回答。${scenario.prompt}`
     const accepted = await fetch(url + '/api/messages', {
       method: 'POST', headers, body: JSON.stringify({ sessionId, clientMessageId: 'live-tool', modelId: 'deepseek-flash', text }),
     })
@@ -105,21 +107,25 @@ for (const scenario of cases) it(`T2–T8 live: ${scenario.name} 执行、回填
     await Promise.race([finished, waitForTimeout(180_000)])
     const assistants = [...messages.values()].filter(item => item.message.role === 'assistant').map(item => item.message as AssistantMessage)
     const results = [...messages.values()].filter(item => item.message.role === 'toolResult').map(item => item.message as ToolResultMessage)
-    const calls = assistants[0]?.content.filter(item => item.type === 'toolCall') ?? []
-    expect(calls.map(call => call.name), assistants[0]?.errorMessage).toEqual([scenario.name])
-    const result = results[0]
-    expect(results.map(item => item.toolName)).toEqual([scenario.name])
+    const calls = assistants.flatMap(message => message.content.filter(item => item.type === 'toolCall'))
+    const expected = scenario.name === 'edit' ? ['read', 'edit'] : [scenario.name]
+    expect(calls.map(call => call.name), assistants[0]?.errorMessage).toEqual(expected)
+    expect(results.map(item => item.toolName)).toEqual(expected)
+    expect(results.map(item => item.toolCallId)).toEqual(calls.map(call => call.id))
+    const result = results.at(-1)
     const toolText = result?.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n') ?? ''
     expect(result?.isError, toolText).toBe(false)
     expect(toolText).toMatch(scenario.result)
-    expect(requests).toHaveLength(2)
-    expect(requests[0]?.tools).toHaveLength(14)
-    expect(requests[1]?.tools).toHaveLength(14)
-    expect(requests[1]?.messages.at(-2)?.tool_calls?.[0]?.id).toBe(calls[0]!.id)
-    expect(requests[1]?.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: calls[0]!.id, content: toolText })
+    expect(requests.length).toBeGreaterThanOrEqual(2)
+    expect(requests.length).toBeLessThanOrEqual(expected.length + 1)
+    for (const request of requests) expect(request.tools).toHaveLength(14)
+    const followup = requests.at(-1)!
+    expect(followup.messages.some(message => message.tool_calls?.some(call => call.id === result?.toolCallId))).toBe(true)
+    expect(followup.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: result?.toolCallId, content: toolText })
     if (scenario.name === 'edit') expect(await readFile(join(cwd, 'note.txt'), 'utf8')).toBe('项目名称：青禾\n状态：测试中\n负责人：小林\n')
-    const answer = assistants[1]?.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('') ?? ''
-    expect(assistants[1]?.stopReason, assistants[1]?.errorMessage).toBe('stop')
+    const final = assistants.at(-1)
+    const answer = final?.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('') ?? ''
+    expect(final?.stopReason, final?.errorMessage).toBe('stop')
     expect(answer).toMatch(scenario.answer)
     if (scenario.name === 'write') expect(await readFile(join(cwd, 'notes/note.txt'), 'utf8')).toBe('项目名称：青禾')
     if (scenario.name === 'find') expect(toolText).not.toContain('ignored.md')

@@ -2,6 +2,8 @@ import type { AssistantMessage, JsonObject, ModelContext, ModelEvent, ModelInfo,
 
 export type ExecutableTool = Tool & {
   executionMode?: 'parallel' | 'sequential'
+  /** The tool registers its work in call order, then executes it independently. */
+  orderedRegistration?: true
   nestedExecution?: true
   /** Normalize supported input shapes before tool hooks, preserving the original call. */
   prepareArguments?(arguments_: JsonObject): JsonObject
@@ -16,6 +18,9 @@ export type ToolExecutionContext = {
   contentIndex: number
   nestedToolCallId?: string
   recordDetails(details: unknown): void
+  registerExecution?<T>(submit: () => Promise<T>): Promise<T>
+  /** Start a queued call under the current permissions and record its actual start. */
+  startExecution?<T>(execute: () => Promise<T>): Promise<T>
   nestedTools?(): readonly ExecutableTool[]
   discoverNestedTools?(query: string, exact: boolean, signal: AbortSignal): Promise<readonly ExecutableTool[]>
   executeTool?(name: string, args: unknown, signal: AbortSignal): Promise<NestedToolOutcome>
@@ -73,9 +78,11 @@ export type AgentRunInput = Pick<ModelStreamOptions, 'sessionId' | 'cacheRetenti
   userMessage?: ModelMessage
   streamOptions?(): Pick<ModelStreamOptions, 'onProviderStreamEvent' | 'onProviderResponse' | 'onRequestProgress' | 'onRequestSettled' | 'snapshotPartials'> | undefined
   resolveTools?(): ExecutableTool[]
-  finalizeContext?(context: ModelContext): ModelContext | { error: string } | Promise<ModelContext | { error: string }>
+  finalizeContext?(context: ModelContext): FinalizedContext | Promise<FinalizedContext>
   prepareContext?(context: ModelContext): ModelContext | { error: string } | Promise<ModelContext | { error: string }>
 }
+
+type FinalizedContext = ModelContext | { error: string } | { reprepare: true } | { stop: AssistantMessage }
 
 export type AgentEvent =
   | { type: 'model'; event: ModelEvent; context: ModelContext }

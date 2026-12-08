@@ -133,6 +133,9 @@ describe('compaction preparation', () => {
       assistant('a2', [{ type: 'text', text: '已确认更正' }]), user('u3', 'next task '.repeat(100))]
     const prepared = ready(prepareCompaction(entries, previous, 10, true))
     const context = createSummaryContext(prepared)
+    expect(context.systemPrompt).not.toMatch(/\p{Script=Han}/u)
+    expect(context.systemPrompt).toContain('Apply the latest explicit user corrections')
+    expect(context.systemPrompt).toContain('even if the new messages do not repeat them')
     expect(prepared.previousSummary).toBe(previous.summary)
     expect(prepared.firstKeptMessageId).toBe('u3')
     expect(serialized(context.messages)).toContain('项目名称：青禾')

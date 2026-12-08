@@ -125,7 +125,7 @@ export class ScheduleStore {
       const existing = this.findForSession(plan.sessionId)
       if (existing) return existing
       if (!this.db.prepare('SELECT 1 FROM sessions WHERE id = ? AND workspaceId = ?').get(plan.sessionId, plan.workspaceId)) {
-        throw new Error('所属会话或项目已不可用')
+        throw new Error('The owning session or project is unavailable')
       }
       this.db.prepare(`INSERT INTO schedules
         (id, session_id, creation_run_id, workspace_id, prompt, schedule_rule, timezone, session_mode, status, next_run_at)
@@ -140,7 +140,7 @@ export class ScheduleStore {
       const row = this.db.prepare(`UPDATE schedules SET prompt = ?, schedule_rule = ?, session_mode = ?,
         status = ?, next_run_at = ?, deleted = ? WHERE id = ? AND deleted = 0 RETURNING *`)
         .get(plan.prompt, JSON.stringify(plan.schedule), plan.sessionMode, plan.status, plan.nextRunAt, Number(plan.deleted === true), plan.id)
-      if (!row) throw new Error('定时任务已不可用')
+      if (!row) throw new Error('The schedule is unavailable')
       if (invalidateReason) this.db.prepare(`UPDATE scheduled_runs SET status = 'skipped', reason = ?
         WHERE schedule_id = ? AND status IN ('pending', 'submitting', 'unknown')`).run(invalidateReason, plan.id)
       return readPlan(row)

@@ -81,8 +81,10 @@ test('Feature 13 14 后端在写入后被杀掉，重启显示结果未知并交
     await saveKey(page, 'controlled-codemode-crash')
     await send(page, '用程序修改文件')
     await expect.poll(() => provider.exchanges.length).toBe(1)
-    provider.exchanges[0]!.delta({ tool_calls: [{
-      index: 0, type: 'function', id: 'program-crash', function: {
+    provider.exchanges[0]!.delta({ tool_calls: [
+      { index: 0, type: 'function', id: 'read-before-crash',
+        function: { name: 'read', arguments: JSON.stringify({ path: 'notes.txt' }) } },
+      { index: 1, type: 'function', id: 'program-crash', function: {
         name: 'codemode', arguments: JSON.stringify({ code: 'return await tools.write({path:"notes.txt",content:"after"});' }),
       },
     }] })
@@ -207,7 +209,7 @@ for (const transport of ['http', 'stdio'] as const) test(`Code Mode 同次执行
       await expect.poll(() => provider.exchanges.length).toBe(offset + 2)
       const followup = provider.exchanges[offset + 1]!
       expect(followup.body.messages.filter(message => message.role === 'tool').at(-1)).toMatchObject({ tool_call_id: id,
-        content: expect.stringContaining(pause ? '当前不可用' : 'T-42: active'),
+        content: expect.stringContaining(pause ? 'unavailable' : 'T-42: active'),
       })
       if (pause) expect(followup.body.messages.at(-1)).toMatchObject({
         role: 'system', content: expect.stringContaining('Removed system prompt section "mcp"'),

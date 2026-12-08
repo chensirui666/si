@@ -17,7 +17,7 @@ it('counts densely overlapping exact matches without restarting the string searc
     spy.mockRestore()
   }
 
-  expect(result).toMatchObject({ ok: false, message: expect.stringContaining('找到 4097 处') })
+  expect(result).toMatchObject({ ok: false, message: expect.stringContaining('Found 4097 matches') })
   expect(searches).toBeLessThanOrEqual(5)
 })
 
@@ -27,7 +27,7 @@ it('counts and reports the first five line-end candidates after skipping interio
 
   expect(result).toMatchObject({
     ok: false,
-    message: expect.stringMatching(/找到 7 处.*行号：1、2、3、4、5/),
+    message: expect.stringMatching(/Found 7 matches.*lines: 1, 2, 3, 4, 5/),
   })
   if (!result.ok) expect(result.message).not.toContain('replaceAll')
 })

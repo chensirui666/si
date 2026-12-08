@@ -57,5 +57,5 @@ export function abortable<T>(pending: Promise<T>, signal: AbortSignal): Promise<
 }
 
 export function interrupted(): Error {
-  return Object.assign(new Error('任务已停止，MCP 工具请求未发送。'), { code: 'interrupted' });
+  return Object.assign(new Error('Task stopped before the MCP tool request was sent.'), { code: 'interrupted' });
 }

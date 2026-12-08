@@ -10,16 +10,16 @@ const strictObject = { additionalProperties: false } as const
 const parameters = Type.Object({
   questions: Type.Array(Type.Object({
     id: Type.String({ ...nonblank, description: 'Question ID, unique within this call.' }),
-    question: Type.String({ ...nonblank, description: 'Short, specific question for the user.' }),
+    question: Type.String({ ...nonblank, description: 'A concise, concrete question the user can answer.' }),
     header: Type.Optional(Type.String({ ...nonblank, description: 'Optional short heading.' })),
     options: Type.Optional(Type.Array(Type.Object({
-      label: Type.String({ ...nonblank, description: 'User-facing choice, unique within the question.' }),
-      description: Type.Optional(Type.String({ ...nonblank, description: 'Brief effect of selecting this choice.' })),
+      label: Type.String({ ...nonblank, description: 'User-visible option, unique within the question.' }),
+      description: Type.Optional(Type.String({ ...nonblank, description: 'Briefly explain the effect of this choice.' })),
     }, strictObject))),
-    multi_select: Type.Optional(Type.Boolean({ description: 'Single choice by default. Set true to allow multiple selections and free text.' })),
+    multi_select: Type.Optional(Type.Boolean({ description: 'Single choice by default. Set true to allow multiple choices and free text together.' })),
   }, strictObject), { minItems: 1 }),
   timeout: Type.Optional(Type.Union([Type.Literal(-1), Type.Integer({ minimum: 1, maximum: 2_147_483 })], {
-    description: 'Seconds to wait for all answers. Set only if the user specifies a wait. Use -1 to wait indefinitely.',
+    description: 'Seconds to wait for the group. Set only if the user specified how long to wait. Use -1 to wait indefinitely.',
   })),
 }, strictObject)
 
@@ -35,16 +35,16 @@ export function createUserQuestionTool(ask: (
 ) => Promise<string>): CodingTool {
   return {
     name: ASK_USER_QUESTION_TOOL_NAME,
-    description: 'Ask brief questions when missing information or preferences could change the outcome.'
-      + ' Read answers before scheduling dependent actions.'
-      + ' An empty selected list without custom text means the user skipped that question.'
-      + ' Pending means the wait expired. Continue independent work and treat only explicit answers as decisions.',
+    description: 'Ask concise questions when missing information, preferences, or decisions affect the result. '
+      + 'Wait for answers before making dependent calls. '
+      + 'Answers are keyed by question ID. Empty selected with no custom text means skipped. '
+      + 'pending means the wait expired and the user can still reply. After a skip or timeout, continue independent work and require an explicit answer to confirm a choice.',
     parameters,
     executionMode: 'sequential',
     preserveFailure: true,
     async execute(args, { signal, toolCallId }) {
       signal.throwIfAborted()
-      if (!Check(parameters, args)) throw new Error('提问参数不符合要求。')
+      if (!Check(parameters, args)) throw new Error('Invalid question arguments.')
       const questions = args.questions.map(question => ({
         id: question.id.trim(),
         question: question.question.trim(),
@@ -56,11 +56,11 @@ export function createUserQuestionTool(ask: (
         ...(question.multi_select !== undefined && { multi_select: question.multi_select }),
       }))
       if (new Set(questions.map(question => question.id)).size !== questions.length) {
-        throw new Error('同组题号必须唯一。')
+        throw new Error('Question IDs must be unique within the group.')
       }
       for (const { options } of questions) {
         if (options && new Set(options.map(option => option.label)).size !== options.length) {
-          throw new Error('同一道题的选项名称必须唯一。')
+          throw new Error('Option labels must be unique within each question.')
         }
       }
       return ask({ questions, ...(args.timeout !== undefined && { timeout: args.timeout }) }, { signal, toolCallId })

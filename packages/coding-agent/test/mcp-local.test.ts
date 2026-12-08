@@ -138,11 +138,11 @@ it('uses live definitions only in the owning session, rejects changed schemas, a
   await invoke(a, 'change')
   await expect.poll(() => binding(a).tool.inputSchema.required).toEqual(['extra'])
   expect(binding(b).tool.inputSchema.required).toBeUndefined()
-  await expect(manager.callTool(binding(a), {}, active, () => {})).rejects.toThrow('MCP 工具参数不符合')
+  await expect(manager.callTool(binding(a), {}, active, () => {})).rejects.toThrow('MCP arguments do not match')
   await expect(invoke(b, 'exit')).rejects.toMatchObject({ name: 'McpOutcomeUnknownError' })
   expect((await events()).filter(event => event.method === 'tools/call' && event.params?.name === 'exit')).toHaveLength(1)
   await writeFile(log + '.mode', 'new')
-  await expect(invoke(b)).rejects.toThrow('MCP 工具参数不符合')
+  await expect(invoke(b)).rejects.toThrow('MCP arguments do not match')
 })
 
 it('cancels waiters individually, rechecks permissions before sending, and closes a startup with no waiters', async () => {

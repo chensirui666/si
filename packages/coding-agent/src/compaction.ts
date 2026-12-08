@@ -163,9 +163,9 @@ export function omitMemory(entries: ConversationMessage[], hiddenPath: HiddenMem
   })
 }
 
-function messageForModel({ id, message, imageOmitted, skillInvocation, attachments, references }: ConversationMessage, files?: AttachmentReader): ModelMessage {
+function messageForModel({ id, message, imageOmitted, skillInvocation, attachments, references, agentSource }: ConversationMessage, files?: AttachmentReader): ModelMessage {
   if (message.role === 'user' && typeof message.content === 'string') {
-    let text = message.content
+    let text = agentSource?.kind === 'report' ? agentSource.modelText ?? message.content : message.content
     if (skillInvocation?.status === 'loaded') {
       const { name, body, directory } = skillInvocation
       const task = message.content.replace(skillCommand, '').trimStart()

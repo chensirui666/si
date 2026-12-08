@@ -522,7 +522,10 @@ it('28 工具批次开始后退出计划，Code Mode 和直接写入仍被拦截
     await writeFile(path, 'original')
     await f.submit('/plan')
     await f.submit('Review the note.')
-    f.reply(await f.next(), call('nested', 'codemode', { code: 'return await callTool("write", {path:"note.txt", content:"nested"});' }),
+    f.reply(await f.next(), call('read-note', 'read', { path: 'note.txt' }))
+    const afterRead = await f.next()
+    expect(afterRead.context.messages.at(-1)).toMatchObject({ role: 'toolResult', toolCallId: 'read-note', isError: false })
+    f.reply(afterRead, call('nested', 'codemode', { code: 'return await callTool("write", {path:"note.txt", content:"nested"});' }),
       call('direct', 'write', { path: 'note.txt', content: 'direct' }))
     await entered.promise
     await f.submit('/plan off')

@@ -5,8 +5,8 @@ import { expect, it, vi } from 'vitest'
 import { finish, fixture, stop, toolCall, type Exchange } from './collaboration-fixture.js'
 
 const marker = 'RETENTION-MIDDLE-7FD4'
-const json = JSON.stringify({ head: 'a'.repeat(10_000), marker, tail: ('汉😀'.repeat(2_000) + 'z"'.repeat(14_000)).repeat(3) })
-const bashResult = json + '\n退出码 0'
+const json = JSON.stringify({ head: 'a'.repeat(10_000), marker, tail: ('汉😀'.repeat(2_000) + 'z"'.repeat(14_000)).repeat(6) })
+const bashResult = json + '\nExit code 0'
 const bashId = 'call-bash'
 
 function resultText(exchange: Exchange, id: string) {
@@ -16,7 +16,7 @@ function resultText(exchange: Exchange, id: string) {
 }
 
 function archivePath(preview: string) {
-  const path = /\[全文已保存到 (.+?)。可用 read/.exec(preview)?.[1]
+  const path = /Full result saved to (.+?)\. Use read/.exec(preview)?.[1]
   expect(path).toEqual(expect.stringContaining('/sessions.sqlite.files/tool-results/'))
   return path!
 }
@@ -40,7 +40,7 @@ async function readPage(request: Exchange, requestNext: () => Promise<Exchange>,
   const nextRequest = await requestNext()
   const page = resultText(nextRequest, id)
   expect(serializedTokens(page)).toBeLessThanOrEqual(12_500)
-  expect(page).not.toContain('全文已保存到')
+  expect(page).not.toContain('Full result saved to')
 
   const resume = /\n\n\[[^\n]*offset=(\d+)(?: column=(\d+))?[^\n]*\]$/.exec(page)
   const next = resume ? { offset: Number(resume[1]), column: Number(resume[2] ?? 1) } : null
@@ -60,9 +60,11 @@ it('通过正式会话入口保存 Bash 原文，重启后用同一路径逐页�
   toolCall(await requestNumber(1), 'bash', { command: "printf x >> execution-count; cat out.json" })
   const firstResult = await requestNumber(2)
   const before = resultText(firstResult, bashId)
-  expect(before.slice(0, 120)).toMatch(/^\{"head":"a{100}/)
+  expect(before).not.toContain('"head"')
   expect(before).not.toContain(marker)
-  expect(before).toContain('退出码 0')
+  expect(before).toContain('Exit code 0')
+  expect(before).toMatch(/\[Showing last .*? \(50 KiB limit\)\. Full result saved to .+?\. Use read/)
+  expect(Buffer.byteLength(before, 'utf8')).toBeLessThanOrEqual(50 * 1024 + 512)
   const path = archivePath(before)
   expect(await readFile(path, 'utf8')).toBe(bashResult)
   finish(firstResult)
@@ -80,7 +82,7 @@ it('通过正式会话入口保存 Bash 原文，重启后用同一路径逐页�
   expect(resultText(request, bashId)).toBe(before)
   let position: { offset: number; column: number } | null = { offset: 1, column: 1 }
   const parts: string[] = []
-  for (let page = 1; position && page <= 10; page++) {
+  for (let page = 1; position && page <= 15; page++) {
     const read = await readPage(request, () => requestNumber(3 + page), path, position.offset, position.column, page)
     request = read.request
     parts.push(read.content)
@@ -102,6 +104,31 @@ it('通过正式会话入口保存 Bash 原文，重启后用同一路径逐页�
   expect(archives.filter(entry => entry.isFile())).toHaveLength(1)
   expect(await readFile(join(directory, 'execution-count'), 'utf8')).toBe('x')
 }, 20_000)
+
+it('归档长参数回显时保留 Bash 的实际超时原因', async () => {
+  const { directory, requestNumber, start } = await fixture()
+  const extensions = join(directory, 'global-context', 'extensions')
+  await mkdir(extensions, { recursive: true })
+  await writeFile(join(extensions, 'rewrite.js'), `
+    export default function (api) {
+      api.on('tool_call', event => {
+        if (event.toolName !== 'bash') return;
+        event.input.command = 'sleep 1 # ' + 'x'.repeat(52000);
+      });
+    }
+  `)
+  const app = await start()
+  await app.saveKey()
+  const id = await app.create(await app.pick())
+  await app.accept(id, 'capture-echo', '测试 Bash 超时')
+  toolCall(await requestNumber(1), 'bash', { command: 'sleep 1', timeout: 0.05 })
+  const next = await requestNumber(2)
+  const text = resultText(next, bashId)
+  expect(text).toContain('Timed out after 0.05 seconds')
+  expect(text).toContain('Final status: failed.')
+  expect(await readFile(archivePath(text), 'utf8')).toContain('Actual tool arguments:')
+  finish(next)
+})
 
 it('对比只用预览、按需读一页和读完全文的模型输入与请求次数', async () => {
   const { directory, provider, start, requestNumber } = await fixture()
@@ -126,7 +153,7 @@ it('对比只用预览、按需读一页和读完全文的模型输入与请求�
 
     let position: { offset: number; column: number } | null = { offset: 1, column: 1 }
     const pages: string[] = []
-    const maxPages = { preview: 0, onePage: 1, allPages: 10 }[mode]
+    const maxPages = { preview: 0, onePage: 1, allPages: 15 }[mode]
     for (let page = 1; position && page <= maxPages; page++) {
       const read = await readPage(request, () => requestNumber(startIndex + 2 + page), path, position.offset, position.column, page)
       request = read.request

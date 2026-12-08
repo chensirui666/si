@@ -5,13 +5,14 @@ export function planCommandArgument(text: string): string | undefined {
   return match ? match[1] ?? '' : undefined
 }
 
+export const planReadTools = new Set(['read', 'grep', 'find', 'ls', 'web_search', 'web_fetch'])
+export const planBashDescription = 'Bash accepts only git status and git diff with allowed read-only options in plan mode.'
+
 export const planInstruction = `Plan mode is active. Investigate with read-only tools and ask clarifying questions if needed.
-Do not change files or use MCP tools. When ready, use a standalone Plan: heading followed by numbered steps, one per line. Wait for approval before execution.`
+Do not change files or use MCP tools. ${planBashDescription}
+Put Plan: on its own line, followed by one numbered step per line. Wait for user approval before executing.`
 export const approvedPlanInstruction = 'The user approved the current plan. Execute it within the current permissions.'
 export const planExecutionEnded = 'The approved plan execution has ended. Its approval applies only to that execution. Follow the current user request.'
-
-export const planReadTools = new Set(['read', 'grep', 'find', 'ls', 'web_search', 'web_fetch'])
-export const planBashDescription = 'Only git status and git diff with allowed read-only options can run in plan mode.'
 
 const statusOptions = new Set(['--short', '-s', '--branch', '-b', '--porcelain', '--porcelain=v1', '--porcelain=v2'])
 const diffOptions = new Set(['--stat', '--name-only', '--name-status', '--cached', '--staged'])

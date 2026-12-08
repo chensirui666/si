@@ -58,7 +58,7 @@ test('Feature 14 Chromium per-session state survives a switch and resets after i
       sessionIdleMs: 900,
       modelOptions: { fetch: async (url, init) => {
         const body = fixtureRequest(url, String(init?.body)) as McpModelRequest
-        if (body.messages.some(message => message.role === 'system' && message.content?.includes('Write a short, single-line title'))) {
+        if (body.messages.some(message => message.role === 'system' && message.content?.includes('Use only the first user message'))) {
           return new Response('', { status: 400 })
         }
         const lastUser = body.messages.map(message => message.role).lastIndexOf('user')

@@ -7,7 +7,7 @@ export function temporarySessionTitle(text: string): string {
   return Array.from(text.trim().replace(/\s+/gu, ' ')).slice(0, MAX_TITLE_CHARACTERS).join('')
 }
 
-const titlePrompt = 'Write a short, single-line title from the first user message. Match the user’s language. Return only the title.'
+const titlePrompt = 'Use only the first user message to write a short, single-line title in its language. Output the title alone without quotes, Markdown, numbering, or explanation.'
 
 export async function generateSessionTitle(call: typeof stream, model: ModelInfo, text: string, signal: AbortSignal): Promise<string | undefined> {
   if (!text.trim() || signal.aborted) return

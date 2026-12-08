@@ -17,7 +17,7 @@ function containsUserText(exchange: Exchange, marker: string) {
 }
 
 function completion(exchange: Exchange) {
-  const [text] = containsUserText(exchange, '[后台完成报告')
+  const [text] = containsUserText(exchange, '[Background completion report')
   if (typeof text !== 'string') throw new Error('模型没有收到后台报告')
   return JSON.parse(text.slice(text.indexOf('\n') + 1))
 }
@@ -248,16 +248,21 @@ it('53 后台报告在当前工具完成后进入同一轮的下一次请求', a
   finish(next)
 }, 15000)
 
-it('54 空闲主会话由后台报告开启新轮，原工具调用显示同一结果', async () => {
+it.each([false, true])('54 空闲主会话由后台报告开启新轮（子任务失败：%s）', async failed => {
   const setup = await fixture()
   const { app, root, started, child, main, accepted } = await background(setup)
   finish(main)
   await vi.waitFor(async () => expect((await app.snapshot(root)).running).toBeNull())
-  finish(child, finding)
+  if (failed) {
+    setup.provider.rejectOnce({ status: 401, code: 'invalid_api_key' })
+    toolCall(child, 'ls', {})
+  } else finish(child, finding)
   const next = await setup.requestNumber(4)
   const result = completion(next)
-  expect(result).toMatchObject({ delegationId: accepted.delegationId, items: [{ status: 'completed', output: finding }] })
-  expect(containsUserText(next, finding)).toHaveLength(1)
+  const modelResult = failed ? { status: 'failed', error: 'Model authentication failed. Check the API key.' }
+    : { status: 'completed', output: finding }
+  expect(result).toMatchObject({ delegationId: accepted.delegationId, items: [modelResult] })
+  expect(containsUserText(next, modelResult.error ?? finding)).toHaveLength(1)
   const state = await app.snapshot(root)
   expect(state.runs).toMatchObject([
     { id: started.userMessageId, status: 'completed' }, { clientMessageId: reportId(accepted.delegationId), status: 'running' },
@@ -265,7 +270,11 @@ it('54 空闲主会话由后台报告开启新轮，原工具调用显示同一�
   const call = state.messages.find(entry => entry.message.role === 'toolResult' && entry.message.toolName === 'subagent')
   expect(call?.toolCall).toMatchObject({ assistantMessageId: expect.any(String), contentIndex: 0 })
   expect(state.delegationOutputs).toMatchObject([{ ...call!.toolCall, output: expect.any(String) }])
-  expect(JSON.parse(state.delegationOutputs![0]!.output)).toEqual(result)
+  const displayResult = failed ? { status: 'failed', error: '模型认证失败（HTTP 401），请检查 API Key。' } : modelResult
+  expect(JSON.parse(state.delegationOutputs![0]!.output)).toMatchObject({ delegationId: accepted.delegationId, items: [displayResult] })
+  const displayedReport = state.messages.find(entry => entry.clientMessageId === reportId(accepted.delegationId))
+  expect(displayedReport?.message.content).toContain(displayResult.error ?? finding)
+  expect(displayedReport?.agentSource).not.toHaveProperty('modelText')
   finish(next)
 }, 15000)
 

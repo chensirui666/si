@@ -84,7 +84,7 @@ test('Feature7/10 live 68/21：两次压缩并实测用量，服务重启后继�
     workspacePath: join(temporary, 'workspaces.json'), webSettingsPath: join(temporary, 'settings.json'),
     modelOptions: { fetch: async (url, init) => {
       const body = fixtureRequest(url, String(init?.body))
-      if (!String(body.messages[0]?.content).startsWith('Write a short, single-line title')) requests.push(body as WireRequest)
+      if (!String(body.messages[0]?.content).startsWith('Use only the first user message')) requests.push(body as WireRequest)
       return globalThis.fetch(url, init)
     } },
   })
@@ -114,8 +114,8 @@ test('Feature7/10 live 68/21：两次压缩并实测用量，服务重启后继�
     await submit(page, observed, `保持前面的事实、约束和待完成任务。以下只是没有业务意义的近期日志，后续摘要可以省略；不要调用工具，只回答“已收到”。\n${randomBytes(1200).toString('hex')}`)
     const beforeManual = await refresh(page, observed)
     expect(beforeManual.compactions).toEqual([])
-    const taskTemplate = requests.find(request => request.tools?.length === 15)!
-    expect(taskTemplate.tools).toHaveLength(15)
+    const taskTemplate = requests.find(request => request.tools?.length === 16)!
+    expect(taskTemplate.tools).toHaveLength(16)
     const systemPrompt = taskTemplate.messages[0]!.content!
     const tools = taskTemplate.tools!.map(tool => tool.function)
 
@@ -300,7 +300,7 @@ test('Feature8 live 38–39: 两段会话按各自的真实文件和历史接续
     workspacePath: join(temporary, 'workspaces.json'), webSettingsPath: join(temporary, 'settings.json'),
     modelOptions: { fetch: async (url, init) => {
       const body = fixtureRequest(url, String(init?.body))
-      if (!String(body.messages[0]?.content).startsWith('Write a short, single-line title')) requests.push(body as WireRequest)
+      if (!String(body.messages[0]?.content).startsWith('Use only the first user message')) requests.push(body as WireRequest)
       return globalThis.fetch(url, init)
     } },
   })
@@ -317,7 +317,7 @@ test('Feature8 live 38–39: 两段会话按各自的真实文件和历史接续
       await submit(page, observed, `请记住本会话专用代号 ${code}。只调用 read 读取 ${filename}，记住实际工具结果，读完只回复“已记录”。之后我问“按原约定给出结果”时，不使用工具，按约定${order}。`)
       const [first, continuation] = requests.slice(start)
       expect(requests.length - start).toBe(2)
-      expect(first?.tools).toHaveLength(15)
+      expect(first?.tools).toHaveLength(16)
       const callId = continuation?.messages.at(-2)?.tool_calls?.[0]?.id
       expect(callId).toBeTruthy()
       expect(continuation?.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: callId, content })

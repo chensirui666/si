@@ -32,7 +32,7 @@ export function createNestedToolRunner(parentId: string, resolve: () => readonly
         const id = `${parentId}/${++counter}`
         const valid = args !== null && typeof args === 'object' && !Array.isArray(args)
         const call: ToolCall = { type: 'toolCall', id, name, arguments: valid ? args as JsonObject : {},
-          ...(!valid && { argumentsError: '工具参数必须为 JSON 对象。' }) }
+          ...(!valid && { argumentsError: 'Tool arguments must be a JSON object.' }) }
         const combined = AbortSignal.any([signal, stopped.signal])
         const ready = tool?.executionMode === 'sequential' ? Promise.allSettled([...pending]) : barrier
         const promise = ready.then(() => {
@@ -51,7 +51,7 @@ export function createNestedToolRunner(parentId: string, resolve: () => readonly
       },
     },
     async finish() {
-      stopped.abort(new Error('程序已结束'))
+      stopped.abort(new Error('Execution ended'))
       await Promise.allSettled([...pending])
       if (failure) throw failure.error
     },

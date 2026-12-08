@@ -246,7 +246,7 @@ it('recreates a missing Gmail Session for new discovery without replaying the fa
   const expired = await app.next()
   finish(expired)
   expect(expired.body.messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'expired-call',
-    content: expect.stringContaining('工具调用失败') }))
+    content: expect.stringContaining('Tool call failed') }))
   expect(tools(expired)).not.toContain(gmailRead)
   await app.idle(chat)
   expect(calls()).toEqual([[original.id, { subject: 'expired-call' }]])

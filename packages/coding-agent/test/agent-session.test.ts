@@ -786,8 +786,8 @@ describe('Feature6 连续决策与同批调度', () => {
     await until(async () => contexts.length === 2)
     expect(paths).toEqual([])
     expect(contexts[1].messages.filter(message => message.role === 'toolResult')).toMatchObject([
-      { toolCallId: '0', isError: true, content: [{ text: expect.stringContaining('截断') }] },
-      { toolCallId: '1', isError: true, content: [{ text: expect.stringContaining('截断') }] },
+      { toolCallId: '0', isError: true, content: [{ text: expect.stringContaining('truncated') }] },
+      { toolCallId: '1', isError: true, content: [{ text: expect.stringContaining('truncated') }] },
     ])
     done(1, [toolCall('retry')])
     await until(async () => contexts.length === 3)

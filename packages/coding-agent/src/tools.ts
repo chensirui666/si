@@ -3,7 +3,7 @@ import { Check } from 'typebox/value'
 import type { ExecutableTool } from '@agent-learning/agent'
 import type { JsonObject, Tool, ToolResultMessage } from '@agent-learning/model'
 import { realpath } from 'node:fs/promises'
-import { createLocalTools, pathFrom, type EditPreviewPermission, type LocalToolContext } from './local-tools.js'
+import { createLocalTools, pathFrom, type EditPreviewPermission, type FileVersions, type LocalToolContext, type ReadAccessCheck } from './local-tools.js'
 import { markBashCapture, type ToolRuntime } from './tool-runtime.js'
 import type { MemoryProject, MemoryStore } from './memory-store.js'
 import type { McpToolBinding } from './mcp/manager.js'
@@ -11,15 +11,15 @@ import type { WebTools } from './web-tools.js'
 import { planBashDescription, planGitArgs } from './plan-mode.js'
 
 const readParameters = Type.Object({
-  path: Type.String({ description: 'Local file path.' }),
-  offset: Type.Optional(Type.Number({ description: 'Starting line, numbered from 1.' })),
-  column: Type.Optional(Type.Number({ description: 'Starting UTF-8 byte column, numbered from 1. Use the returned value to resume a long line.' })),
-  limit: Type.Optional(Type.Number({ description: 'Maximum lines to read.' })),
+  path: Type.String({ description: 'Local file path' }),
+  offset: Type.Optional(Type.Number({ description: 'Starting line for text, 1-based' })),
+  column: Type.Optional(Type.Number({ description: 'Starting UTF-8 byte column, 1-based. Use the returned column to continue a long line.' })),
+  limit: Type.Optional(Type.Number({ description: 'Maximum text lines' })),
 })
 
 const bashParameters = Type.Object({
-  command: Type.String({ description: 'Bash command.' }),
-  timeout: Type.Optional(Type.Number({ description: 'Positive seconds. Default is 240 in the foreground and unlimited in the background.' })),
+  command: Type.String({ description: 'Bash command to run' }),
+  timeout: Type.Optional(Type.Number({ description: 'Positive timeout in seconds. Defaults to 240 in foreground and unlimited in background.' })),
   background: Type.Optional(Type.Boolean({ description: 'Set true to start a background job and return its ID.' })),
 })
 
@@ -27,21 +27,21 @@ const processParameters = Type.Object({
   action: Type.Union([Type.Literal('list'), Type.Literal('status'), Type.Literal('log'), Type.Literal('stop')], {
     description: 'List jobs, check status, read recent logs, or stop a job.',
   }),
-  jobId: Type.Optional(Type.String({ description: 'Job ID returned by Bash. Required except for list.' })),
+  jobId: Type.Optional(Type.String({ description: 'Bash job ID. Required except for list.' })),
 })
 
 const editParameters = Type.Object({
-  path: Type.String({ description: 'Text file path.' }),
+  path: Type.String({ description: 'Text file to edit' }),
   edits: Type.Array(Type.Object({
-    oldText: Type.String({ description: 'Match the original file exactly and uniquely by default. Fallback ignores trailing spaces and tabs. Ranges must not overlap.' }),
-    newText: Type.String({ description: 'Replacement text.' }),
-    replaceAll: Type.Optional(Type.Boolean({ description: 'Set true to replace all exact, non-overlapping matches, including inside words.' })),
-  }), { description: 'One or more edits against the same original file.' }),
+    oldText: Type.String({ description: 'Match once in the original file by default. If no exact match exists, retry ignoring trailing spaces and tabs. Ranges must not overlap.' }),
+    newText: Type.String({ description: 'Replacement text' }),
+    replaceAll: Type.Optional(Type.Boolean({ description: 'Replace all non-overlapping exact matches from left to right, including matches within words.' })),
+  }), { description: 'One or more replacements matched against the same original file.' }),
 }, { additionalProperties: false })
 
 function prepareEditArguments(args: JsonObject): JsonObject {
   if (Object.hasOwn(args, 'replaceAll')) {
-    throw new Error('edit 的 replaceAll 必须放在单条编辑中。请使用 edits[].replaceAll。')
+    throw new Error('Put replaceAll on each edit as edits[].replaceAll.')
   }
   const { edits, oldText, newText, ...rest } = args
   const hasOldText = Object.hasOwn(args, 'oldText')
@@ -50,7 +50,7 @@ function prepareEditArguments(args: JsonObject): JsonObject {
     return hasOldText && hasNewText ? { ...rest, edits: [{ oldText, newText }] } : args
   }
   if (hasOldText || hasNewText) {
-    throw new Error('edit 参数冲突。请使用 edits 数组，移除顶层的 oldText 和 newText。')
+    throw new Error('Conflicting edit arguments. Use the edits array and remove top-level oldText and newText.')
   }
   if (typeof edits === 'string') {
     let decoded: JsonObject[string]
@@ -64,52 +64,52 @@ function prepareEditArguments(args: JsonObject): JsonObject {
 }
 
 const writeParameters = Type.Object({
-  path: Type.String({ description: 'Text file path to create or overwrite.' }),
-  content: Type.String({ description: 'Text to write. An empty string is allowed.' }),
+  path: Type.String({ description: 'Text file to create or overwrite' }),
+  content: Type.String({ description: 'Complete replacement text. May be empty.' }),
 })
 
 const findParameters = Type.Object({
   pattern: Type.String({ description: "Filename or path glob, e.g. '*.txt' or 'src/**/*.ts'" }),
   path: Type.Optional(Type.String({ description: 'Search directory. Defaults to the workspace.' })),
-  limit: Type.Optional(Type.Number({ description: 'Maximum results. Defaults to 1000.' })),
+  limit: Type.Optional(Type.Number({ description: 'Maximum results, default 1000' })),
 })
 
 const lsParameters = Type.Object({
   path: Type.Optional(Type.String({ description: 'Directory to list. Defaults to the workspace.' })),
-  limit: Type.Optional(Type.Number({ description: 'Maximum entries. Defaults to 500.' })),
+  limit: Type.Optional(Type.Number({ description: 'Maximum entries, default 500' })),
 })
 
 const grepParameters = Type.Object({
-  pattern: Type.String({ description: 'Regular expression or literal text.' }),
+  pattern: Type.String({ description: 'Regular expression or literal text to find' }),
   path: Type.Optional(Type.String({ description: 'File or directory to search. Defaults to the workspace.' })),
-  glob: Type.Optional(Type.String({ description: "File filter glob, e.g. '*.txt'" })),
-  ignoreCase: Type.Optional(Type.Boolean({ description: 'Ignore case. Defaults to false.' })),
-  literal: Type.Optional(Type.Boolean({ description: 'Match literal text. Defaults to false.' })),
-  context: Type.Optional(Type.Number({ description: 'Context lines before and after each match. Defaults to 0.' })),
-  limit: Type.Optional(Type.Number({ description: 'Maximum matching lines. Defaults to 100.' })),
+  glob: Type.Optional(Type.String({ description: "File glob, e.g. '*.txt'" })),
+  ignoreCase: Type.Optional(Type.Boolean({ description: 'Ignore case, default false' })),
+  literal: Type.Optional(Type.Boolean({ description: 'Match literal text, default false' })),
+  context: Type.Optional(Type.Number({ description: 'Lines before and after each match, default 0' })),
+  limit: Type.Optional(Type.Number({ description: 'Maximum matching lines, default 100' })),
 })
 
 const webSearchParameters = Type.Object({
-  query: Type.String({ description: 'Web search query.' }),
-  limit: Type.Optional(Type.Number({ description: 'Maximum results. Defaults to 5.' })),
+  query: Type.String({ description: 'Web search keywords or question' }),
+  limit: Type.Optional(Type.Number({ description: 'Maximum results, default 5' })),
 })
 
 const webFetchParameters = Type.Object({
-  urls: Type.Array(Type.String(), { description: 'One to five public HTTP(S) URLs.' }),
-  char_limit: Type.Optional(Type.Number({ description: 'Characters per page. Defaults to 15000, range 2000 to 500000.' })),
+  urls: Type.Array(Type.String(), { description: 'One to five public HTTP(S) URLs to fetch.' }),
+  char_limit: Type.Optional(Type.Number({ description: 'Characters per page, default 15000, range 2000 to 500000' })),
 })
 
 const declarations = {
-  read: { name: 'read', description: 'Read local UTF-8 text or PNG, JPEG, or WebP images. Text supports pagination. Large images may be resized.', parameters: readParameters },
-  bash: { name: 'bash', description: 'Run Bash in the workspace. Foreground commands default to 240 seconds. Background jobs return an ID.', parameters: bashParameters },
-  process: { name: 'process', description: 'List this session’s background jobs, check status, read logs, or stop a job.', parameters: processParameters },
-  edit: { name: 'edit', description: 'Replace text in one file. Each edit must match once unless replaceAll is true.', parameters: editParameters },
-  write: { name: 'write', description: 'Create or overwrite a text file.', parameters: writeParameters },
-  find: { name: 'find', description: 'Find files and directories by glob. Return relative paths.', parameters: findParameters },
-  grep: { name: 'grep', description: 'Search files and return paths, line numbers, and optional context.', parameters: grepParameters },
-  ls: { name: 'ls', description: 'List direct children, including hidden entries. Directory names end in /.', parameters: lsParameters },
-  web_search: { name: 'web_search', description: 'Search the web for titles, links, and snippets.', parameters: webSearchParameters },
-  web_fetch: { name: 'web_fetch', description: 'Fetch the main text of public web pages.', parameters: webFetchParameters },
+  read: { name: 'read', description: 'Read local UTF-8 text by line or load PNG, JPEG, or WebP images. Downscale oversized images when possible.', parameters: readParameters },
+  bash: { name: 'bash', description: 'Run Bash in the working directory. Foreground calls default to 240 seconds. Background calls return a job ID.', parameters: bashParameters },
+  process: { name: 'process', description: 'List background Bash jobs in this session, check status, read recent logs, or stop a job by ID.', parameters: processParameters },
+  edit: { name: 'edit', description: 'Replace text in one file. Use read first and again if it changes. Each edit must match once unless replaceAll is true, which replaces every non-overlapping exact match.', parameters: editParameters },
+  write: { name: 'write', description: 'Create or fully overwrite a text file. Use read before overwriting an existing file and again if it changes.', parameters: writeParameters },
+  find: { name: 'find', description: 'Find files or directories by glob. Paths are relative to the search directory.', parameters: findParameters },
+  grep: { name: 'grep', description: 'Search file contents. Return paths, line numbers, matching text, and optional context.', parameters: grepParameters },
+  ls: { name: 'ls', description: 'List direct directory entries, including hidden ones. Directories end in /.', parameters: lsParameters },
+  web_search: { name: 'web_search', description: 'Search the web for titles, links, and relevant snippets.', parameters: webSearchParameters },
+  web_fetch: { name: 'web_fetch', description: 'Fetch the text of a web page.', parameters: webFetchParameters },
 } satisfies Record<string, Tool>
 
 export type CodingTool = ExecutableTool & {
@@ -117,32 +117,37 @@ export type CodingTool = ExecutableTool & {
   executeInPlan?: CodingTool['execute']
   preserveFailure?: true
   mcpBinding?: McpToolBinding
+  withReadAccess?: (check: ReadAccessCheck) => CodingTool
   withEditPreview?: (canRead: EditPreviewPermission) => CodingTool
 }
 
 export function protectMemoryRead(tool: CodingTool, cwd: string, store: MemoryStore, access: () => { enabled: boolean; project?: MemoryProject }): CodingTool {
+  const check: ReadAccessCheck = async (target, actual, signal) => {
+    signal.throwIfAborted()
+    if (store.isManagedPath(target) || store.isManagedPath(actual)) {
+      const { enabled, project } = access()
+      if (!enabled) throw Object.assign(new Error('Long-term memory is off. Memory files are unavailable.'), { code: 'permission_denied' })
+      await store.validateRead(project, actual)
+      signal.throwIfAborted()
+    }
+  }
+  if (tool.withReadAccess) return tool.withReadAccess(check)
   return { ...tool, async execute(args, context) {
     if (!Check(readParameters, args)) return tool.execute(args, context)
     const target = pathFrom(cwd, args.path)
     const actual = await realpath(target).catch(() => target)
-    context.signal.throwIfAborted()
-    if (store.isManagedPath(target) || store.isManagedPath(actual)) {
-      const { enabled, project } = access()
-      if (!enabled) throw Object.assign(new Error('已关闭长期记忆，无法读取记忆文件。'), { code: 'permission_denied' })
-      await store.validateRead(project, actual)
-      context.signal.throwIfAborted()
-    }
+    await check(target, actual, context.signal)
     return tool.execute(actual === target ? args : { ...args, path: actual }, context)
   } }
 }
 
 const promptSnippets: Record<string, string> = {
-  bash: 'Run Bash. Set background: true for a background job.',
-  process: 'Manage this session’s background Bash jobs.',
-  edit: 'Apply exact, non-overlapping edits to one file.',
-  grep: 'Search files. Long lines return a nearby excerpt and arguments for read.',
-  web_search: 'Search the web for titles, links, and snippets.',
-  web_fetch: 'Fetch public web page text.',
+  bash: 'Run Bash in the working directory. Foreground timeout defaults to 240 seconds. Use background: true to run a job.',
+  process: 'List, inspect, or stop background Bash jobs in this session.',
+  edit: 'Use read first, then make one or more non-overlapping text replacements.',
+  grep: 'Search file contents. Long matches include a nearby excerpt and arguments for read.',
+  web_search: 'Search the web for titles, links, and relevant snippets.',
+  web_fetch: 'Fetch text from a public web page.',
 }
 
 export const defaultTools: Tool[] = Object.values(declarations)
@@ -168,11 +173,12 @@ function executable<Schema extends TSchema>(
   return {
     ...declaration,
     promptSnippet: promptSnippets[declaration.name],
-    async execute(args, { signal, recordDetails, nestedToolCallId }) {
+    ...(fileKind && { orderedRegistration: true }),
+    async execute(args, { signal, recordDetails, nestedToolCallId, registerExecution, startExecution }) {
       try {
         signal.throwIfAborted()
-        if (!Check(declaration.parameters, args)) throw new Error(`${declaration.name} 工具参数不符合声明`)
-        return await execute(args, { cwd, signal, recordDetails,
+        if (!Check(declaration.parameters, args)) throw new Error(`${declaration.name} arguments do not match the schema`)
+        return await execute(args, { cwd, signal, recordDetails, registerExecution, startExecution,
           ...(fileKind && { recordFileOperation: path => recordDetails({ kind: fileKind, path }) }),
           ...(retainOutput && { recordOutputFile: {
             nested: nestedToolCallId !== undefined,
@@ -181,7 +187,7 @@ function executable<Schema extends TSchema>(
         })
       } catch (error) {
         if (signal.aborted && (error === signal.reason || (error instanceof Error && error.name === 'AbortError' && error.cause === signal.reason))) {
-          throw Object.assign(new Error(error instanceof Error ? error.message : '任务已取消', { cause: error }), { code: 'interrupted' })
+          throw Object.assign(new Error(error instanceof Error ? error.message : 'Task cancelled', { cause: error }), { code: 'interrupted' })
         }
         throw error
       }
@@ -189,8 +195,10 @@ function executable<Schema extends TSchema>(
   }
 }
 
-export function createTools(runtime: ToolRuntime, web: WebTools, cwd: string, sessionId?: string, toolResultsRoot?: string): CodingTool[] {
-  const local = createLocalTools(runtime, sessionId, toolResultsRoot)
+export function createTools(runtime: ToolRuntime, web: WebTools, cwd: string, sessionId?: string, toolResultsRoot?: string, fileVersions?: FileVersions): CodingTool[] {
+  const local = createLocalTools(runtime, sessionId, toolResultsRoot, fileVersions)
+  const bindRead = (checkReadAccess?: ReadAccessCheck) =>
+    executable(declarations.read, (args, context) => local.read(args, { ...context, checkReadAccess }), cwd, 'read')
   const bindEdit = (canReadEditPreview?: EditPreviewPermission): CodingTool => ({
     ...executable(declarations.edit, (args, context) => local.edit(args, { ...context, canReadEditPreview }), cwd, 'modified'),
     prepareArguments: prepareEditArguments,
@@ -199,11 +207,11 @@ export function createTools(runtime: ToolRuntime, web: WebTools, cwd: string, se
   const planBash = executable(declarations.bash, async ({ command, timeout }, { cwd, signal, recordOutputFile }) => {
     const args = planGitArgs(command)
     if (!args) throw new Error(planBashDescription)
-    if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0)) throw new Error('timeout 必须是正数')
+    if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0)) throw new Error('timeout must be positive')
     return runtime.gitReadOnly(args, cwd, signal, timeout, sessionId, recordOutputFile)
   }, cwd, undefined, retainOutput)
   return [
-    executable(declarations.read, local.read, cwd, 'read'),
+    { ...bindRead(), withReadAccess: bindRead },
     { ...executable(declarations.bash, local.bash, cwd, undefined, retainOutput), executeInPlan: planBash.execute },
     executable(declarations.process, local.process, cwd),
     { ...bindEdit(), withEditPreview: bindEdit },

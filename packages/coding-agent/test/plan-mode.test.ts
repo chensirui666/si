@@ -350,7 +350,7 @@ it.each(['normal', 'read-only'] as const)('运行中退出不放宽当前请求�
   expect(outcomes).toEqual([['old-write', 'permission_denied'], ['old-bash', 'permission_denied'], ['nested-write', 'ok'],
     ['next-write', permissionMode === 'normal' ? 'ok' : 'permission_denied']])
   expect(view.messages.find(entry => entry.message.role === 'toolResult' && entry.message.toolCallId === 'nested-write')?.message)
-    .toMatchObject({ isError: true, content: [{ text: expect.stringContaining(permissionMode === 'normal' ? '计划模式' : '只读模式') }] })
+    .toMatchObject({ isError: true, content: [{ text: expect.stringContaining(permissionMode === 'normal' ? 'Plan mode' : 'read-only mode') }] })
   await expect(readFile(join(cwd, 'nested.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
   await expect(readFile(join(cwd, 'old.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
   await expect(readFile(join(cwd, 'from-bash.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
@@ -366,9 +366,11 @@ it('32 keeps the read-only opening, restores edit and write, and hides system re
   const attach = () => createSession({ persistence: { store: store!, summary, history: store!.loadSession(summary.id) },
     stream: (_model, context) => {
       contexts.push(structuredClone(context))
-      return contexts.length === 4 ? done(toolReply(call('restore-edit', 'edit', {
-        path: 'note.txt', edits: [{ oldText: 'initial', newText: 'restored' }],
-      }))) : done(reply('ok'))
+      if (contexts.length === 4) return done(toolReply(
+        call('restore-read', 'read', { path: 'note.txt' }),
+        call('restore-edit', 'edit', { path: 'note.txt', edits: [{ oldText: 'initial', newText: 'restored' }] }),
+      ))
+      return done(reply('ok'))
     } })
   const initial = attach()
   await initial.submit(message)
@@ -396,7 +398,7 @@ it('32 keeps the read-only opening, restores edit and write, and hides system re
   const records = store.loadSession(summary.id)?.messages.filter(entry => entry.message.role === 'system')
   expect(records).toHaveLength(3)
   expect(view.messages.map(entry => entry.message.role)).toEqual([
-    'user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'toolResult', 'assistant',
+    'user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'toolResult', 'toolResult', 'assistant',
   ])
   expect(store.readSessionTranscript(summary.id)?.messages).toHaveLength(8)
 })

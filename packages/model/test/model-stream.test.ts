@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Type } from 'typebox'
 import * as modelApi from '../src/index.js'
 import type { ModelInfo } from '../src/index.js'
+import { parseToolArguments } from '../src/tool-arguments.js'
 
 const selected: ModelInfo = {
   id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'anthropic-messages', contextWindow: 1_000_000, maxTokens: 65_536,
@@ -296,25 +297,43 @@ describe('DeepSeek Flash Messages', () => {
     }
   })
 
-  it.each(['', '  ', '{}', '{"a":true,"b":[null,1]}', '[]', 'null', '"x"', '1', 'false', '{"a":"\\q"}', '{"a":"raw\nline"}', '{"a":1'])('strictly finalizes tool arguments %j', async (argumentsText) => {
+  it.each([
+    ['', {}],
+    ['  ', {}],
+    ['{}', {}],
+    ['{"a":true,"b":[null,1]}', { a: true, b: [null, 1] }],
+  ])('parses valid tool arguments %j', (argumentsText, expected) => {
+    expect(parseToolArguments(argumentsText)).toEqual({ arguments: expected })
+  })
+
+  it.each([
+    ['[]', /JSON object/],
+    ['null', /JSON object/],
+    ['"x"', /JSON object/],
+    ['1', /JSON object/],
+    ['false', /JSON object/],
+    ['{"a":"\\q"}', /valid JSON/],
+    ['{"a":"raw\nline"}', /valid JSON/],
+  ])('rejects invalid tool arguments %j', (argumentsText, expectedError) => {
+    const parsed = parseToolArguments(argumentsText)
+    expect(parsed.arguments).toEqual({})
+    expect(parsed.argumentsError).toContain(argumentsText)
+    expect(parsed.argumentsError).toMatch(expectedError)
+  })
+
+  it('finalizes truncated tool arguments without failing a completed SDK stream', async () => {
+    const argumentsText = '{"a":1'
     const run = modelApi.createModelStream(credentials, { fetch: async () => messagesResponse([messagesStart(),
       toolStart(0, 'a', 'unknown'), toolDelta(0, argumentsText), blockStop(0), ...messagesEnd('tool_use'),
     ]) })
     const { events, result } = await consume(run(selected, context))
     const tool = result.content[0]
-    expect(tool.type).toBe('toolCall')
-    if (tool.type !== 'toolCall') throw new Error('missing tool')
-    expect(tool.id).toBe('a')
-    expect(tool.name).toBe('unknown')
-    const valid = ['', '  ', '{}', '{"a":true,"b":[null,1]}'].includes(argumentsText)
-    expect(tool.arguments).toEqual(argumentsText === '{"a":true,"b":[null,1]}' ? { a: true, b: [null, 1] } : {})
-    if (valid) expect(tool).not.toHaveProperty('argumentsError')
-    else {
-      expect(tool.argumentsError).toContain(argumentsText)
-      expect(tool.argumentsError).toMatch(/JSON|object|对象/)
-    }
+    expect(tool).toMatchObject({
+      type: 'toolCall', id: 'a', name: 'unknown', arguments: {},
+      argumentsError: expect.stringContaining(argumentsText),
+    })
     expect(events.some((event) => event.type === 'toolcall_end')).toBe(true)
-    expect(result.stopReason).toBe('toolUse')
+    expect(events.at(-1)).toEqual({ type: 'done', reason: 'toolUse', message: result })
   })
 
   it('groups interleaved tool deltas by block index and preserves completed starting input', async () => {

@@ -150,7 +150,7 @@ it('27 resumes an interrupted write with the original call and unknown result, w
     expect(saved.messages).toContainEqual(writeCall)
     const context = f.working()[0].context
     expect(context.messages.filter(message => message.role === 'system').at(-1)).toMatchObject({ sections: {
-      goalRound: expect.stringContaining(JSON.stringify(initialGoal.objective) + '.\nThe service was interrupted.'),
+      goalRound: expect.stringContaining(JSON.stringify(initialGoal.objective) + '.\nThe server was interrupted.'),
     } })
     expect(context.messages).toContainEqual(expect.objectContaining({ role: 'assistant',
       content: expect.arrayContaining([expect.objectContaining({ id: 'write-once', name: 'write' })]) }))

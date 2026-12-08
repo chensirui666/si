@@ -14,6 +14,7 @@ const reply = (index: number, name: string, text: string): ConversationMessage =
   message: { role: 'toolResult', toolCallId: 'call-' + index, toolName: name, content: [{ type: 'text', text }], isError: false, timestamp: 0 },
 })
 const echo = (args: JsonObject) => '实际工具参数：' + JSON.stringify(args) + '。最终状态：成功。'
+const englishEcho = (args: JsonObject) => `Actual tool arguments: ${JSON.stringify(args)}. Final status: succeeded.`
 
 function owner(names: string[], memoryExcluded?: true): ConversationMessage {
   return {
@@ -74,27 +75,64 @@ it.each([false, true])('removes only the old actual-argument echo and preserves 
   expect(entries).toEqual(original)
 })
 
-it.each([true, false])('removes flattened archive echoes and the unsafe archive path while keeping safe output (long args: %s)', async longArgs => {
+it.each([
+  { longArgs: true, legacy: false }, { longArgs: false, legacy: false },
+  { longArgs: true, legacy: true }, { longArgs: false, legacy: true },
+])('filters archived argument echoes (long args: $longArgs, legacy: $legacy)', async ({ longArgs, legacy }) => {
   const root = await mkdtemp(join(tmpdir(), 'memory-result-archive-'))
   try {
     const actualArguments = { command: 'ARGUMENT-HEAD-' + (longArgs ? 'x'.repeat(56_000) : '') + '-ARGUMENT-TAIL' }
     const literalFooter = '\n\n[全文已保存到 /ordinary/literal.txt。可用 read 按 offset/column 分段读取，或用 grep 搜索。]\n\n'
     const body = 'SAFE-OUTPUT-HEAD' + literalFooter + (longArgs ? '' : 'x'.repeat(56_000) + '-SAFE-OUTPUT-TAIL')
+    const result = reply(0, 'mcp__demo__run', body)
+    if (result.message.role !== 'toolResult') throw new Error('Expected a tool result')
+    result.message.content.push({ type: 'text', text: (legacy ? echo : englishEcho)(actualArguments) })
+    result.toolCall!.actualArguments = actualArguments
+    result.message = await new ToolResultRetention(root).retain(result.message, 'archive-test')
+    const block = result.message.content[0]!
+    if (legacy && block.type === 'text') {
+      block.text = block.text.replace('Middle of tool result omitted', '工具结果中间已省略')
+        .replace(/Full result saved to (.+?)\. Use read with offset\/column or search with grep\./,
+          '全文已保存到 $1。可用 read 按 offset/column 分段读取，或用 grep 搜索。')
+    }
+
+    const original = structuredClone(result)
+    const stored = JSON.stringify(result)
+    expect(stored).toContain(legacy ? '工具结果中间已省略' : 'Middle of tool result omitted')
+    expect(stored).toContain(legacy ? '全文已保存到' : 'Full result saved to')
+    expect(stored).toContain('ARGUMENT-TAIL')
+    const visible = omitMemory([owner(['mcp__demo__run']), result], hiddenPath)[1]!
+    const replayed = JSON.stringify(visible)
+    expect(replayed).toContain('SAFE-OUTPUT-HEAD')
+    expect(replayed).toContain('/ordinary/literal.txt')
+    if (!longArgs) expect(replayed).toContain('SAFE-OUTPUT-TAIL')
+    expect(replayed).not.toContain('ARGUMENT-HEAD')
+    expect(replayed).not.toContain('ARGUMENT-TAIL')
+    expect(replayed).not.toContain(root)
+    expect(result).toEqual(original)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it.each([true, false])('filters archived bash tail argument echoes (long args: %s)', async longArgs => {
+  const root = await mkdtemp(join(tmpdir(), 'memory-bash-archive-'))
+  try {
+    const actualArguments = { command: 'ARGUMENT-HEAD-' + (longArgs ? 'x'.repeat(56_000) : '') + '-ARGUMENT-TAIL' }
+    const body = longArgs ? 'SAFE-OUTPUT-HEAD\nSAFE-OUTPUT-TAIL' : 'line\n'.repeat(2_100) + 'SAFE-OUTPUT-TAIL'
     const result = reply(0, 'bash', body)
     if (result.message.role !== 'toolResult') throw new Error('Expected a tool result')
-    result.message.content.push({ type: 'text', text: echo(actualArguments) })
+    result.message.content.push({ type: 'text', text: englishEcho(actualArguments) })
     result.toolCall!.actualArguments = actualArguments
     result.message = await new ToolResultRetention(root).retain(result.message, 'archive-test')
 
     const original = structuredClone(result)
     const stored = JSON.stringify(result)
-    expect(stored).toContain('工具结果中间已省略')
-    expect(stored).toContain('全文已保存到')
+    expect(stored).toContain('[Showing ')
+    expect(stored).toContain('Full result saved to')
     expect(stored).toContain('ARGUMENT-TAIL')
     const visible = omitMemory([owner(['bash']), result], hiddenPath)[1]!
     const replayed = JSON.stringify(visible)
-    expect(replayed).toContain('SAFE-OUTPUT-HEAD')
-    expect(replayed).toContain('/ordinary/literal.txt')
     if (!longArgs) expect(replayed).toContain('SAFE-OUTPUT-TAIL')
     expect(replayed).not.toContain('ARGUMENT-HEAD')
     expect(replayed).not.toContain('ARGUMENT-TAIL')

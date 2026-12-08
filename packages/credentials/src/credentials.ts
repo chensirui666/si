@@ -147,8 +147,8 @@ export class Credentials {
       if (target === filename) notify();
     });
     // Chokidar can suppress chmod after a read; raw metadata checks preserve permission updates.
-    watcher.on('raw', (_event, _path, details) => {
-      const target = (details as { watchedPath?: string })?.watchedPath;
+    watcher.on('raw', (_event, path, details) => {
+      const target = (details as { watchedPath?: string })?.watchedPath ?? path;
       if (target !== filename && target !== parent) return;
       void lstat(target).then(stats => {
         const changed = modes.has(target) && modes.get(target) !== stats.mode;

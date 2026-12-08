@@ -87,9 +87,9 @@ describe('AgentSession compaction', () => {
     try {
       agent = load()
       await seed(agent)
-      expect(contexts[0].tools?.map(tool => tool.name)).toEqual(['codemode', 'tool_search'])
-      expect(contexts[1].tools?.map(tool => tool.name)).toEqual(['codemode', 'tool_search', name])
-      expect(contexts[2].tools?.map(tool => tool.name)).toEqual(['codemode', 'tool_search', name])
+      expect(contexts[0].tools?.map(tool => tool.name)).toEqual(['todo_write', 'codemode', 'tool_search'])
+      expect(contexts[1].tools?.map(tool => tool.name)).toEqual(['todo_write', 'codemode', 'tool_search', name])
+      expect(contexts[2].tools?.map(tool => tool.name)).toEqual(['todo_write', 'codemode', 'tool_search', name])
       await agent.submit({ ...input, clientMessageId: 'mcp-compact', text: '/compact' })
       await idle(agent)
       expect((await state(agent)).compactions.at(-1)?.status).toBe('success')
@@ -101,16 +101,16 @@ describe('AgentSession compaction', () => {
       agent = load()
       await agent.submit({ ...input, clientMessageId: 'mcp-await-catalog', text: '目录仍在发现' })
       await idle(agent)
-      expect(contexts.at(-1)?.tools?.map(tool => tool.name)).toEqual(['codemode', 'tool_search'])
+      expect(contexts.at(-1)?.tools?.map(tool => tool.name)).toEqual(['todo_write', 'codemode', 'tool_search'])
       expect(JSON.stringify(contexts.at(-1)?.messages)).not.toContain('load-github')
       available = [binding]
       await agent.submit({ ...input, clientMessageId: 'mcp-catalog-ready', text: '继续当前 GitHub 任务' })
       await idle(agent)
-      expect(contexts.at(-1)?.tools?.map(tool => tool.name)).toEqual(['codemode', 'tool_search', name])
+      expect(contexts.at(-1)?.tools?.map(tool => tool.name)).toEqual(['todo_write', 'codemode', 'tool_search', name])
       store.reconcileMcpToolLoads({ serverId: binding.serverId, credentialRef: binding.credentialRef, remoteToolNames: [] })
       await agent.submit({ ...input, clientMessageId: 'mcp-returned-tool', text: '已退出并重新出现' })
       await idle(agent)
-      expect(contexts.at(-1)?.tools?.map(tool => tool.name)).toEqual(['codemode', 'tool_search'])
+      expect(contexts.at(-1)?.tools?.map(tool => tool.name)).toEqual(['todo_write', 'codemode', 'tool_search'])
     } finally {
       await agent?.close()
       store.close()
@@ -372,11 +372,16 @@ describe('AgentSession compaction', () => {
   })
 
   it('automatic compression runs before the next request and failure may continue if it still fits', async () => {
+    const baseline = setup(undefined, 100_000)
+    await seed(baseline.agent)
+    const before = await state(baseline.agent)
+    await baseline.agent.close()
+    const triggerTokens = before.contextUsage!.tokens + 1
     for (const fail of [false, true]) {
-      const { agent, contexts } = setup(fail ? reply('', { stopReason: 'error' }) : undefined, 2000)
+      const { agent, contexts } = setup(fail ? reply('', { stopReason: 'error' }) : undefined, triggerTokens)
       await seed(agent)
       const count = contexts.length
-      await agent.submit({ ...input, text: '继续' }); await idle(agent)
+      await agent.submit({ ...input, text: '继续' + 'u'.repeat(700) }); await idle(agent)
       expect(contexts.slice(count).map(context => Boolean(context.tools))).toEqual([false, true])
       expect((await state(agent)).compactions.at(-1)).toMatchObject({ trigger: 'auto', status: fail ? 'failed' : 'success' })
     }
@@ -401,15 +406,15 @@ describe('AgentSession compaction', () => {
     })
     await seed(agent)
     const count = contexts.length
-    await agent.submit({ ...input, text: '继续' })
+    await agent.submit({ ...input, text: '继续' + 'u'.repeat(2400) })
     try {
       await started.promise
       agent.selectPermissionMode('read-only')
     } finally { release.resolve() }
     await idle(agent)
     expect(contexts.slice(count).map(context => context.tools?.map(tool => tool.name))).toEqual([undefined, ['read', 'codemode']])
-    expect(contexts.at(-1)?.systemPrompt).toContain('- read:')
-    expect(contexts.at(-1)?.systemPrompt).not.toContain('- edit:')
+    expect(contexts.at(-1)?.systemPrompt).toContain('- read: ')
+    expect(contexts.at(-1)?.systemPrompt).not.toContain('- edit: ')
   })
 
   it('abort waits for A’s summary cleanup and preserves A’s context while B keeps running', async () => {

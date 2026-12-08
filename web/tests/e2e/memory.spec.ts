@@ -8,6 +8,7 @@ import type { ProjectMemoriesView } from '@agent-learning/server/protocol'
 import { expect, test, type Page } from './chinese-fixture'
 import { readLiveKey } from './live-key'
 import { startModelServer } from './model-server'
+import { fixtureRequest } from './model-wire'
 import { addWorkspace, authorize, observe, saveKey } from './test-utils'
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
@@ -167,8 +168,8 @@ test('记忆 23：真实 DeepSeek 区分同一句确认，跨会话使用约定�
   const key = await readLiveKey(keyFile!)
   const requests: LiveRequest[] = []
   const fixture = await projectFixture({ fetch: async (url, init) => {
-    const request = JSON.parse(String(init?.body)) as LiveRequest
-    if (request.messages[0]?.content?.includes('## 长期记忆')) requests.push(request)
+    const request = fixtureRequest(url, String(init?.body)) as LiveRequest
+    if (request.messages[0]?.content?.includes('## Long-Term Memory')) requests.push(request)
     return globalThis.fetch(url, init)
   } })
   const db = 'si_test_' + randomUUID().slice(0, 8)

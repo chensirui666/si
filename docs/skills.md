@@ -20,10 +20,10 @@ SI 按以下顺序从磁盘读取，同名采用最先发现的有效版本。
 ```markdown
 ---
 name: review-changes
-description: 复核项目改动，并给出每个问题的文件位置和证据。
+description: Review project changes and cite the file and evidence for each finding.
 ---
 
-先查看改动及相应测试，再列出可核对的问题。每项写明路径与触发条件。
+Inspect the changes and relevant tests. Report findings with the file path, evidence, and conditions that trigger each issue.
 ```
 
 细节和脚本可放在同目录的 `references/` 与 `scripts/`。说明里以相对路径引用这些文件，从说明文件所在目录起算。用 read 读取说明和相关资料。运行脚本和写入都受会话权限约束。只读模式可检查文件和分析方法。可自动调用的用途和文件位置随系统提示发给当前模型服务商，正文随实际读取或显式调用进入对话。

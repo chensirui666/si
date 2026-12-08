@@ -32,7 +32,7 @@ async function setup(options: Partial<ConstructorParameters<typeof WebServer>[0]
   const fixtureFetch = config.modelOptions?.fetch
   if (fixtureFetch) config.modelOptions = { ...config.modelOptions, fetch: (url, init) => {
     const input = fixtureRequest(url, String(init?.body))
-    if (String(input.messages?.[0]?.content).startsWith('Write a short, single-line title')) {
+    if (String(input.messages?.[0]?.content).startsWith('Use only the first user message')) {
       return Promise.resolve(new Response(JSON.stringify({ error: { message: 'No fixture title' } }), { status: 400 }))
     }
     return fixtureFetch(url, init)
@@ -1861,7 +1861,7 @@ it('后台任务跨轮管理，线程隔离，正常关闭时收尾且重启后�
   expect(await list(b)).toEqual([])
   const manage = (sessionId: string, action: string) => runTool(sessionId, 'process', { action, jobId })
   for (const action of ['status', 'log', 'stop']) {
-    expect(await manage(b, action)).toMatchObject({ isError: true, content: [{ type: 'text', text: '后台任务记录不可用' }] })
+    expect(await manage(b, action)).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Background job record unavailable' }] })
   }
   const stopPath = (sessionId: string) => jobsUrl(sessionId) + '/' + jobId + '/stop'
   expect((await http(stopPath(b), headers, 'POST')).status).toBe(404)
@@ -1950,11 +1950,15 @@ it('取消不写入登记，旧登记兼容，符号链接复用目录，目录�
   expect(systemPrompt).toContain('You are a coding assistant in SI. Help users inspect files, run commands, edit code, and research the web.')
   expect(systemPrompt).toContain(fileURLToPath(new URL('../../../docs/skills.md', import.meta.url)))
   expect(systemPrompt).toContain(app.workspace)
+  expect(systemPrompt).not.toMatch(/\p{Script=Han}/u)
   for (const request of requests) {
-    expect(request.messages[0].content).toContain('## Recording memory')
+    expect(request.messages[0].content).toContain('## Record Long-Term Memory')
     expect(request.messages[0].content).toBe(systemPrompt)
-    expect(request.tools).toHaveLength(15)
+    expect(request.tools).toHaveLength(16)
+    expect(JSON.stringify(request.tools)).not.toMatch(/\p{Script=Han}/u)
+    expect(request.messages).toContainEqual(expect.objectContaining({ role: 'user', content: '写入' }))
     expect(request.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'ask_user_question' }) }))
+    expect(request.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'todo_write' }) }))
     expect(request.tools.at(-1)).toMatchObject({ function: { name: 'memory' } })
   }
   expect(requests[1].messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'write-1' })
@@ -2476,9 +2480,12 @@ it('首发按绑定工作区选说明，真实 edit 后续轮刷新，同目录�
     const { messages } = fixtureRequest(url, String(init?.body))
     requests.push(messages)
     const edit = messages.at(-1)?.content === '首发 B'
-    const delta = edit ? { tool_calls: [{ index: 0, id: 'edit-context', type: 'function', function: {
-      name: 'edit', arguments: JSON.stringify({ path: 'AGENTS.md', edits: [{ oldText: '项目说明 B 旧版', newText: '项目说明 B 新版' }] }),
-    } }] } : { content: '任务已完成' }
+    const delta = edit ? { tool_calls: [
+      { index: 0, id: 'read-context', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: 'AGENTS.md' }) } },
+      { index: 1, id: 'edit-context', type: 'function', function: {
+        name: 'edit', arguments: JSON.stringify({ path: 'AGENTS.md', edits: [{ oldText: '项目说明 B 旧版', newText: '项目说明 B 新版' }] }),
+      } },
+    ] } : { content: '任务已完成' }
     return fixtureReply(url, delta, edit ? 'tool_calls' : 'stop', { id: 'project-context' })
   } } })
   const aPath = app.workspace, bPath = join(aPath, '..', 'workspace-b')
@@ -2907,6 +2914,7 @@ describe('权限管理', () => {
   const readOnly = ['codemode', 'find', 'grep', 'ls', 'read']
   const edit = { type: 'toolCall' as const, id: 'edit-1', name: 'edit',
     arguments: { path: 'README.md', edits: [{ oldText: '青禾原文', newText: '改过' }] } }
+  const read = { type: 'toolCall' as const, id: 'read-1', name: 'read', arguments: { path: 'README.md' } }
   const answer = [{ type: 'text' as const, text: '本轮完成' }]
 
   async function fixture(reply: Parameters<typeof controlledStream>[0], sequential = false, sessionPath = ':memory:') {
@@ -2916,7 +2924,7 @@ describe('权限管理', () => {
     const app = await setup({ sessionPath,
       createSession: (resolveDirectory, persistence, permissionMode) => new AgentSession({
         resolveDirectory, persistence, permissionMode, stream: provider.stream,
-        tools: cwd => createTools(runtime, { web_search: async () => '', web_fetch: async () => '' }, cwd)
+        tools: (cwd, versions) => createTools(runtime, { web_search: async () => '', web_fetch: async () => '' }, cwd, undefined, undefined, versions)
           .map(tool => sequential && tool.name === 'bash' ? { ...tool, executionMode: 'sequential' } : tool),
       }),
     })
@@ -2944,7 +2952,7 @@ describe('权限管理', () => {
   it('01–03 declarations, real filesystem effects and matched denied results', async () => {
     const calls = ['ls', 'find', 'grep', 'read'].map((name, index) => ({
       type: 'toolCall' as const, id: name + '-1', name,
-      arguments: ([{}, { pattern: 'index.ts' }, { pattern: '青禾', path: 'src' }, { path: 'src/index.ts' }][index])!,
+      arguments: ([{}, { pattern: 'index.ts' }, { pattern: '青禾', path: 'src' }, read.arguments][index])!,
     }))
     const app = await fixture(context => context.messages.at(-1)?.role !== 'user' ? answer
       : context.tools?.length === readOnly.length ? [...calls, edit] : [edit, {
@@ -2954,8 +2962,8 @@ describe('权限管理', () => {
     expect((await app.first(input)).status).toBe(202)
     const first = await app.idle(input.clientMessageId)
     expect(app.provider.calls[0]?.tools?.map(tool => tool.name).sort()).toEqual(readOnly)
-    expect(app.provider.calls[0]?.systemPrompt).toContain('- ls:')
-    expect(app.provider.calls[0]?.systemPrompt).not.toContain('- edit:')
+    expect(app.provider.calls[0]?.systemPrompt).toContain('- ls: ')
+    expect(app.provider.calls[0]?.systemPrompt).not.toContain('- edit: ')
     const results = first.messages.filter(entry => entry.message.role === 'toolResult')
     for (const [index, [id, text]] of [
       ['ls-1', '.gitignore\nREADME.md\nsrc/'], ['find-1', 'src/index.ts'], ['grep-1', 'index.ts:1:'], ['read-1', '青禾'],
@@ -2964,7 +2972,7 @@ describe('权限管理', () => {
         content: [expect.objectContaining({ text: expect.stringContaining(text) })] })
     }
     expect(results[4]).toMatchObject({ toolErrorCode: 'permission_denied',
-      message: { toolCallId: 'edit-1', isError: true, content: [{ type: 'text', text: expect.stringContaining('只读') }] } })
+      message: { toolCallId: 'edit-1', isError: true, content: [{ type: 'text', text: expect.stringContaining('read-only') }] } })
     expect(app.provider.calls[1]?.messages.slice(-2)).toMatchObject([
       { role: 'toolResult', toolCallId: 'read-1' }, { role: 'toolResult', toolCallId: 'edit-1', isError: true },
     ])
@@ -2972,7 +2980,7 @@ describe('权限管理', () => {
     expect((await app.change(input.clientMessageId, 'normal')).status).toBe(200)
     expect((await app.send(input.clientMessageId)).status).toBe(202)
     const second = await app.idle(input.clientMessageId)
-    expect(app.provider.calls[2]?.tools?.map(tool => tool.name)).toEqual(['read', 'find', 'grep', 'ls', 'codemode', 'bash', 'process', 'edit', 'write', 'web_search', 'web_fetch'])
+    expect(app.provider.calls[2]?.tools?.map(tool => tool.name)).toEqual(['read', 'find', 'grep', 'ls', 'codemode', 'bash', 'process', 'edit', 'write', 'web_search', 'web_fetch', 'todo_write'])
     expect(await readFile(app.path, 'utf8')).toBe('改过')
     expect(second.messages.find(entry => entry.message.role === 'toolResult' && entry.message.toolCallId === 'bash-1')?.message)
       .toMatchObject({ isError: false, content: [{ text: expect.stringContaining('改过') }] })
@@ -3016,7 +3024,7 @@ describe('权限管理', () => {
   })
 
   it.each(['write-failed', 'unconfirmed'] as const)('19/20 gates new calls after permission write %s', async reason => {
-    const app = await fixture(context => context.messages.at(-1)?.role === 'user' ? [edit] : answer)
+    const app = await fixture(context => context.messages.at(-1)?.role === 'user' ? [read, edit] : answer)
     const id = await pickSession(app.url, app.auth)
     const save = SessionStore.prototype.save
     vi.spyOn(SessionStore.prototype, 'save').mockImplementation(function (this: SessionStore, sessionId, data) {
@@ -3028,10 +3036,10 @@ describe('权限管理', () => {
     expect((await app.snapshot(id)).permissionMode).toBe('normal')
     expect((await app.send(id)).status).toBe(202)
     const completed = await app.idle(id)
-    const result = completed.messages.find(entry => entry.message.role === 'toolResult')
+    const result = completed.messages.find(entry => entry.message.role === 'toolResult' && entry.message.toolCallId === 'edit-1')
     if (reason === 'unconfirmed') {
       expect(result).toMatchObject({ toolErrorCode: 'permission_denied',
-        message: { isError: true, content: [{ text: expect.stringContaining('请重启') }] } })
+        message: { isError: true, content: [{ text: expect.stringContaining('Restart the server') }] } })
       expect(await readFile(app.path, 'utf8')).toBe('青禾原文')
     } else {
       expect(result?.message).toMatchObject({ isError: false })

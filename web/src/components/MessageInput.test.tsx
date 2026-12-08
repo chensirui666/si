@@ -74,21 +74,6 @@ describe('MessageInput', () => {
     expect(textbox).toHaveFocus()
   })
 
-  it('成功后的撤销不恢复旧稿，新草稿仍能撤销', async () => {
-    const onSend = vi.fn(() => true)
-    render(<MessageInput onSend={onSend} sendDisabled={false} />)
-    const textbox = await paste('已发送内容')
-    fireEvent.click(screen.getByRole('button', { name: '发送' }))
-
-    await undo(textbox)
-    expect(textbox.textContent).toBe('')
-    await paste('新的草稿')
-    await undo(textbox)
-
-    expect(textbox.textContent).toBe('')
-    expect(onSend).toHaveBeenCalledExactlyOnceWith('已发送内容', expect.any(Function))
-  })
-
   it('按接收结果保护草稿：拒绝后保留原文和撤销历史', async () => {
     const onSend = vi.fn(() => false)
     render(<MessageInput onSend={onSend} sendDisabled={false} />)

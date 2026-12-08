@@ -198,7 +198,7 @@ for (const model of directory.models) test.concurrent(`真实验收 ${model.prov
     if (model.provider === 'moonshotai-cn' && model.id === 'kimi-k3.1-pro') {
       const taskRequests = api.requests.filter(({ body }) => !JSON.parse(body).messages.some(
         (message: { role: string; content: unknown }) => message.role === 'system'
-          && typeof message.content === 'string' && message.content.startsWith('Write a short, single-line title')))
+          && typeof message.content === 'string' && message.content.startsWith('Use only the first user message')))
       expect(taskRequests).toHaveLength(3)
       for (const request of taskRequests) {
         expect(request.hostname).toBe('api.moonshot.cn')

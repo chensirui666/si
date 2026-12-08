@@ -60,17 +60,17 @@ const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 function parseHeader(raw: string, userDocument = false) {
   const match = /^---\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)(?:\r?\n)?/m.exec(raw)
   if (match?.index !== 0) {
-    if (userDocument && /^---\r?\nmemoryFormat:/.test(raw)) throw new MemoryStoreError('invalid_memory', '个人记忆的 YAML 头不完整。')
+    if (userDocument && /^---\r?\nmemoryFormat:/.test(raw)) throw new MemoryStoreError('invalid_memory', 'Personal memory has an incomplete YAML header.')
     return { markdown: raw }
   }
   if (userDocument && !/^memoryFormat:/m.test(match[1])) return { markdown: raw }
   const header = parseDocument(match[1])
-  if (header.errors.length) throw new MemoryStoreError('invalid_memory', '记忆文件的 YAML 头无法读取。')
+  if (header.errors.length) throw new MemoryStoreError('invalid_memory', 'Could not read the memory file YAML header.')
   let data: unknown
   try {
     data = header.toJS({ maxAliasCount: 0 })
   } catch {
-    throw new MemoryStoreError('invalid_memory', '记忆文件的 YAML 头无法读取。')
+    throw new MemoryStoreError('invalid_memory', 'Could not read the memory file YAML header.')
   }
   return { data: object(data), markdown: raw.slice(match[0].length) }
 }
@@ -200,7 +200,7 @@ export function parseUserFile(raw: string | undefined, now: number): UserDocumen
   const body = managed ? markdown : raw ?? ''
   const { prefix, sections } = splitSections(body)
   const revision = managed ? data?.revision : raw === undefined ? 0 : 1
-  if (managed && !validVersion(revision)) throw new MemoryStoreError('invalid_memory', '个人记忆文件的版本无效。')
+  if (managed && !validVersion(revision)) throw new MemoryStoreError('invalid_memory', 'Invalid personal memory revision.')
   const metadata = managed && Array.isArray(data?.entries) ? data.entries.flatMap((item): EntryMetadata[] => {
     const value = object(item)
     const common = value && commonFields(value)
@@ -209,7 +209,7 @@ export function parseUserFile(raw: string | undefined, now: number): UserDocumen
       : []
   }) : []
   if (new Set(metadata.map(entry => entry.entryId)).size !== metadata.length) {
-    throw new MemoryStoreError('invalid_memory', '个人记忆包含重复的条目编号。')
+    throw new MemoryStoreError('invalid_memory', 'Personal memory contains duplicate entry IDs.')
   }
   const entries = sections.map((section, index) => {
     const value = metadata.find(item => item.fingerprint === fingerprint(section) && item.title === section.title)
@@ -291,19 +291,19 @@ export function applyUserEntries(current: UserDocument, entries: MemoryEntry[]) 
     const trailing = previous?.content ? previous.raw.slice(previous.raw.trimEnd().length) : ''
     const raw = heading + entry.content + trailing
     const parsed = splitSections(raw).sections
-    if (parsed.length !== 1 || parsed[0].title !== entry.title) invalidRequest('个人记忆正文须留在当前主题下。')
+    if (parsed.length !== 1 || parsed[0].title !== entry.title) invalidRequest('Keep personal memory content under its existing topic.')
     return { ...parsed[0], entry }
   })
   // Separators belong to the preceding section when reloaded.
   const markdown = joinSections(current.prefix, sections)
   const { prefix, sections: normalized } = splitSections(markdown)
-  if (normalized.length !== entries.length) invalidRequest('个人记忆正文须留在当前主题下。')
+  if (normalized.length !== entries.length) invalidRequest('Keep personal memory content under its existing topic.')
   return makeUserDocument(markdown, current.revision + 1, prefix, normalized.map((section, index) => ({ ...section, entry: entries[index] })))
 }
 
 export function requireVersion(entry: MemoryEntry | undefined, revision: number): asserts entry is MemoryEntry {
   if (!entry || entry.revision !== revision) {
-    throw new MemoryStoreError('version_conflict', '条目版本已变化，本次未修改。', { latest: entry ?? null })
+    throw new MemoryStoreError('version_conflict', 'The entry revision changed. This update was not saved.', { latest: entry ?? null })
   }
 }
 
@@ -313,10 +313,10 @@ function sameContent(a: MemoryEntry, b: MemoryEntry) {
 
 function checkFields(entry: MemoryEntry, scope: 'user' | 'project') {
   if (!entry.title || !entry.summary || !entry.content || (scope === 'project' ? !isMemoryType(entry.type) : entry.type !== undefined)) {
-    invalidRequest('记忆的标题、简述、正文或类别无效。')
+    invalidRequest('Invalid memory title, summary, content, or category.')
   }
   if (entry.expiresAt !== undefined && (entry.type !== 'project' || !Number.isFinite(Date.parse(entry.expiresAt)))) {
-    invalidRequest('到期时间仅适用于项目事实，且必须是有效时间。')
+    invalidRequest('Only project facts can have a valid expiration date.')
   }
 }
 
@@ -325,12 +325,12 @@ function unionSources(...sources: EntrySource[][]) {
 }
 
 export function applyOperations(current: MemoryEntry[], operations: MemoryOperation[], scope: 'user' | 'project', now: number, sessionId?: string) {
-  if (!operations.length || (scope === 'project' && operations.length !== 1)) invalidRequest('记忆修改数量无效。')
+  if (!operations.length || (scope === 'project' && operations.length !== 1)) invalidRequest('Invalid number of memory changes.')
   const original = new Map(current.map(entry => [entry.entryId, entry]))
   const touched = new Set<string>()
   for (const operation of operations) {
     if (operation.operation === 'write') continue
-    if (touched.has(operation.entryId)) invalidRequest('一组修改只能对同一条目操作一次。')
+    if (touched.has(operation.entryId)) invalidRequest('A batch can change an entry only once.')
     touched.add(operation.entryId)
     requireVersion(original.get(operation.entryId), operation.expectedRevision)
   }
@@ -347,7 +347,7 @@ export function applyOperations(current: MemoryEntry[], operations: MemoryOperat
     const inherited: EntrySource[][] = []
     if (operation.operation === 'update') {
       for (const entryId of operation.mergeFromEntryIds ?? []) {
-        if (scope !== 'user' || !removals.delete(entryId)) invalidRequest('归并来源须在同一批提交中删除一次。')
+        if (scope !== 'user' || !removals.delete(entryId)) invalidRequest('Delete each merge source once in the same batch.')
         inherited.push(original.get(entryId)!.sources)
       }
     }
@@ -376,7 +376,7 @@ export function applyOperations(current: MemoryEntry[], operations: MemoryOperat
     entries.set(entry.entryId, entry)
     receipts.push({ status: 'saved', entryId: entry.entryId, revision: entry.revision })
   }
-  if (operations.length > 1 && removals.size) invalidRequest('整批修改只能删除已归并的个人记忆。')
+  if (operations.length > 1 && removals.size) invalidRequest('A batch can delete only personal entries merged into another entry.')
   const result: MemoryOperationResult = receipts.length === 1 ? receipts[0] : { status: 'saved', operations: receipts }
   return { entries: [...entries.values()], result, receipts }
 }

@@ -15,7 +15,7 @@ test('23/34/35/37/40/42/43 重试、工具续步、模型切换与重启连续�
     const headers = new Headers(init?.headers)
     const session = headers.get('x-deepseek-harness-session-id')
     const purpose = opening.startsWith('GOAL_VERDICT') ? 'goal-judge'
-      : opening.startsWith('Write a short, single-line title') ? 'title'
+      : opening.startsWith('Use only the first user message') ? 'title'
       : opening.startsWith('You summarize conversation history for a coding agent.') ? 'compaction' : 'main'
     routes.push({ purpose, session })
     if (purpose === 'goal-judge') {

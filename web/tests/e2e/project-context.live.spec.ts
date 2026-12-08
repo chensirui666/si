@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { WebServer } from '@agent-learning/server'
 import { expect, test } from './chinese-fixture'
 import { readLiveKey } from './live-key'
+import { fixtureRequest, type RequestBody } from './model-wire'
 import { addWorkspace, authorize, saveKey } from './test-utils'
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
@@ -23,17 +24,18 @@ test('Feature9 live 20：网页首发使用项目说明里的随机标记', asyn
   const source = `<project_instructions path=${JSON.stringify(path)}>\n${instruction}\n</project_instructions>`
   const expectedContext = `<project_context>\n${source}\n</project_context>`
   let correctContext = false
-  const requests: { model: string; messages: { role: string; content: string }[] }[] = []
+  const requests: RequestBody[] = []
   const server = new WebServer({
     port: 0, sessionPath: join(temporary, 'sessions.sqlite'), directoryPicker: async () => cwd, skillHome: join(temporary, 'skill-home'), globalContextDirectory: join(temporary, 'global'),
     browserSecretPath: join(temporary, 'browser-auth.json'), modelAuthPath: join(temporary, 'auth.json'),
     workspacePath: join(temporary, 'workspaces.json'), webSettingsPath: join(temporary, 'settings.json'),
     modelOptions: { fetch: async (url, init) => {
-      const request = JSON.parse(String(init?.body)) as typeof requests[number]
-      if (String(request.messages[0]?.content).startsWith('Write a short, single-line title')) return globalThis.fetch(url, init)
+      const request = fixtureRequest(url, String(init?.body))
+      if (String(request.messages[0]?.content).startsWith('Use only the first user message')) return globalThis.fetch(url, init)
       requests.push(request)
       const system = request.messages[0]
-      const sections = system?.role === 'system' ? system.content.match(/<project_context>[\s\S]*?<\/project_context>/g) : null
+      const sections = system?.role === 'system' && typeof system.content === 'string'
+        ? system.content.match(/<project_context>[\s\S]*?<\/project_context>/g) : null
       correctContext = sections?.length === 1 && sections[0] === expectedContext
       if (!correctContext) return new Response('真实验收只允许发送测试项目说明', { status: 400 })
       return globalThis.fetch(url, init)

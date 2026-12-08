@@ -166,21 +166,21 @@ function missingMatch(text: string, index: number, needle: string, replaceAll: b
     const offset = Math.max(1, line - 2)
     return { offset, limit: Math.max(1, Math.min(lines.length, line + 2) - offset + 1) }
   })
-  const read = ranges.map(({ offset, limit }) => `read(offset=${offset}, limit=${limit})`).join('、')
-  const detail = replaceAll ? 'replaceAll: true 仅支持精确匹配。' : ''
-  const positions = candidates.length ? `候选行号：${candidates.join('、')}。` : ''
-  const message = `第 ${index + 1} 项未找到 oldText。${detail}${positions}可用 ${read} 核对原文。`
+  const read = ranges.map(({ offset, limit }) => `read(offset=${offset}, limit=${limit})`).join(', ')
+  const detail = replaceAll ? 'replaceAll: true requires exact matches. ' : ''
+  const positions = candidates.length ? `Candidate lines: ${candidates.join(', ')}. ` : ''
+  const message = `Edit ${index + 1}: oldText was not found. ${detail}${positions}Use ${read} to verify the source.`
   if (!candidates.length) return { ok: false, message }
   const snippets = ranges.map(({ offset, limit }) => lines.slice(offset - 1, offset + limit - 1)
     .map((line, index) => {
       const prefix = `${offset + index}: `
       return prefix + previewLine(line, 200 - prefix.length)
     }).join('\n'))
-  return { ok: false, message, previews: `可读原文片段（→ 表示 Tab，· 表示空格）\n${snippets.join('\n\n')}` }
+  return { ok: false, message, previews: `Readable source excerpts (→ = tab, · = space)\n${snippets.join('\n\n')}` }
 }
 
 function remaining(count: number) {
-  return count > displayedMatches ? `、…另有 ${count - displayedMatches} 处` : ''
+  return count > displayedMatches ? `, and ${count - displayedMatches} more` : ''
 }
 
 function lineRange(first: number, last: number) {
@@ -189,7 +189,7 @@ function lineRange(first: number, last: number) {
 
 export function applyFileEdits(original: string, edits: EditParams['edits']): EditResult {
   if (!edits.length || edits.some(({ oldText }) => !oldText.length)) {
-    return { ok: false, message: 'edits 至少需要一项，且 oldText 不能为空' }
+    return { ok: false, message: 'Provide at least one edit with nonempty oldText' }
   }
   const bom = original.startsWith('\uFEFF') ? '\uFEFF' : ''
   const content = original.slice(bom.length)
@@ -200,7 +200,7 @@ export function applyFileEdits(original: string, edits: EditParams['edits']): Ed
   for (const [index, { oldText, newText, replaceAll = false }] of edits.entries()) {
     // Matching half a surrogate pair would change bytes outside the edit.
     if (/\p{Surrogate}/u.test(oldText) || /\p{Surrogate}/u.test(newText)) {
-      return { ok: false, message: `第 ${index + 1} 项的 oldText 和 newText 必须是有效的 Unicode 文本` }
+      return { ok: false, message: `Edit ${index + 1}: oldText and newText must be valid Unicode` }
     }
     const needle = oldText.replace(newlinePattern, '\n')
     const exact = findMatches(source.text, needle, replaceAll)
@@ -221,11 +221,11 @@ export function applyFileEdits(original: string, edits: EditParams['edits']): Ed
     }
     if (!matches.count) return missingMatch(source.text, index, needle, replaceAll)
     if (!replaceAll && matches.count > 1) {
-      const lines = matches.spans.map(span => source.line(span.start)).join('、')
-      const next = exact.count ? '若确实要替换全部精确命中，可设 replaceAll: true。' : ''
+      const lines = matches.spans.map(span => source.line(span.start)).join(', ')
+      const next = exact.count ? ' Set replaceAll: true to replace every exact match.' : ''
       return {
         ok: false,
-        message: `第 ${index + 1} 项的 oldText 必须唯一，找到 ${matches.count} 处（行号：${lines}${remaining(matches.count)}）。可补充原文上下文。${next}`,
+        message: `Edit ${index + 1}: oldText must match once. Found ${matches.count} matches (lines: ${lines}${remaining(matches.count)}). Add source context.${next}`,
       }
     }
     const replacementText = newText.replace(newlinePattern, '\n')
@@ -248,7 +248,7 @@ export function applyFileEdits(original: string, edits: EditParams['edits']): Ed
     const replacement = replacements.pop()!
     const { start, end, newText, index, repeatNeedle } = replacement
     if (start < previousEnd) {
-      return { ok: false, message: `第 ${previousIndex + 1} 项和第 ${index + 1} 项的替换范围重叠` }
+      return { ok: false, message: `Edits ${previousIndex + 1} and ${index + 1} overlap` }
     }
     previousEnd = end
     previousIndex = index
@@ -281,7 +281,7 @@ export function applyFileEdits(original: string, edits: EditParams['edits']): Ed
   parts.push(content.slice(cursor))
   chunks.push(parts.join(''))
   const updated = chunks.join('')
-  if (updated === content) return { ok: false, message: '编辑后文件没有变化' }
+  if (updated === content) return { ok: false, message: 'The edits did not change the file' }
   const updatedNewlines = updated.matchAll(newlinePattern)
   let nextNewline = updatedNewlines.next().value
   let line = 1
@@ -293,7 +293,7 @@ export function applyFileEdits(original: string, edits: EditParams['edits']): Ed
     return line
   }
   const positions = locations.map(location => location.deletion
-    ? `删除原第 ${lineRange(location.startLine, location.endLine)} 行的匹配文本`
-    : `修改后第 ${lineRange(updatedLine(location.start), updatedLine(location.end - 1))} 行`)
-  return { ok: true, content: bom + updated, receipt: `完成 ${count} 处替换\n修改位置：${positions.join('、')}${remaining(count)}` }
+    ? `deleted match at original line ${lineRange(location.startLine, location.endLine)}`
+    : `updated line ${lineRange(updatedLine(location.start), updatedLine(location.end - 1))}`)
+  return { ok: true, content: bom + updated, receipt: `Replacements: ${count}\nChanged lines: ${positions.join(', ')}${remaining(count)}` }
 }

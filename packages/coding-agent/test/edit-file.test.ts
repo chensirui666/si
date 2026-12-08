@@ -9,7 +9,7 @@ it('preserves untouched CR and LF at a deletion seam and uses the resulting phys
   ])).toEqual({
     ok: true,
     content: '\uFEFFα\r\nβ\r\n甲\r\n乙',
-    receipt: '完成 2 处替换\n修改位置：删除原第 2 行的匹配文本、修改后第 3–4 行',
+    receipt: 'Replacements: 2\nChanged lines: deleted match at original line 2, updated line 3–4',
   })
 })
 
@@ -17,10 +17,10 @@ it('steps past each literal hit when replacing all overlapping candidates', () =
   const oldText = 'aa'
   const newText = 'X'
   expect(applyFileEdits('aaaaa', [{ oldText, newText }])).toMatchObject({
-    ok: false, message: expect.stringContaining('找到 4 处'),
+    ok: false, message: expect.stringContaining('Found 4 matches'),
   })
   expect(applyFileEdits('aaaaa', [{ oldText, newText, replaceAll: true }])).toMatchObject({
-    ok: true, content: 'XXa', receipt: expect.stringContaining('完成 2 处替换'),
+    ok: true, content: 'XXa', receipt: expect.stringContaining('Replacements: 2'),
   })
 })
 
@@ -33,7 +33,7 @@ it('applies interleaved replaceAll edits in source order across output chunks', 
   expect(result).toMatchObject({
     ok: true,
     content: 'A B\n+\n'.repeat(1300),
-    receipt: expect.stringContaining('完成 2600 处替换\n修改位置：修改后第 1 行、修改后第 1–2 行、修改后第 3 行'),
+    receipt: expect.stringContaining('Replacements: 2600\nChanged lines: updated line 1, updated line 1–2, updated line 3'),
   })
 })
 
@@ -41,13 +41,13 @@ it('finds range overlaps at later replaceAll occurrences', () => {
   expect(applyFileEdits('a b aX', [
     { oldText: 'a', newText: 'A', replaceAll: true },
     { oldText: 'aX', newText: 'AX' },
-  ])).toEqual({ ok: false, message: '第 1 项和第 2 项的替换范围重叠' })
+  ])).toEqual({ ok: false, message: 'Edits 1 and 2 overlap' })
 })
 
 it('does not match away a leading blank line against a nonblank source line', () => {
   const edit = { oldText: '  \nsecond', newText: 'updated' }
   expect(applyFileEdits('first\nsecond\n', [edit])).toMatchObject({
-    ok: false, message: expect.stringContaining('未找到'),
+    ok: false, message: expect.stringContaining('was not found'),
   })
 })
 
@@ -59,9 +59,9 @@ it('consumes the actual leading blank line when its trailing whitespace differs'
 it('treats identical text as a no-op even when the source uses mixed line endings', () => {
   const original = 'a\r\nb\nc\nother\r\n'
   const same = { oldText: 'a\nb\nc', newText: 'a\nb\nc' }
-  expect(applyFileEdits(original, [same])).toMatchObject({ ok: false, message: '编辑后文件没有变化' })
+  expect(applyFileEdits(original, [same])).toMatchObject({ ok: false, message: 'The edits did not change the file' })
   expect(applyFileEdits(original, [same, { oldText: 'other', newText: 'changed' }])).toMatchObject({
-    ok: true, content: 'a\r\nb\nc\nchanged\r\n', receipt: expect.stringContaining('完成 1 处替换'),
+    ok: true, content: 'a\r\nb\nc\nchanged\r\n', receipt: expect.stringContaining('Replacements: 1'),
   })
 })
 
@@ -69,7 +69,7 @@ it('reports the original line of removed text while preserving the rest of that 
   expect(applyFileEdits('keep DELETE this\n', [{ oldText: ' DELETE', newText: '' }])).toMatchObject({
     ok: true,
     content: 'keep this\n',
-    receipt: expect.stringContaining('删除原第 1 行的匹配文本'),
+    receipt: expect.stringContaining('deleted match at original line 1'),
   })
 })
 
@@ -90,7 +90,7 @@ it.each([
   expect(applyFileEdits(original, [
     { oldText, newText: 'X' },
     { oldText: tail, newText: 'Y' },
-  ])).toEqual({ ok: false, message: '第 1 项和第 2 项的替换范围重叠' })
+  ])).toEqual({ ok: false, message: 'Edits 1 and 2 overlap' })
   expect(applyFileEdits(original, [{ oldText, newText: 'X' }])).toMatchObject({ ok: true, content: expected })
 })
 
@@ -104,7 +104,7 @@ it('preserves untargeted line-end whitespace after the fallback anchor', () => {
 
 it('requires the last whitespace-only anchor line to match a blank source line', () => {
   expect(applyFileEdits('abc\r\nright', [{ oldText: 'abc\n\t', newText: 'X' }]))
-    .toMatchObject({ ok: false, message: expect.stringContaining('未找到') })
+    .toMatchObject({ ok: false, message: expect.stringContaining('was not found') })
 })
 
 it.each([

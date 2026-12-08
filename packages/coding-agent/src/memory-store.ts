@@ -61,26 +61,26 @@ const exists = (path: string) => lstat(path).catch(error => {
 async function readManagedFile(path: string) {
   const info = await exists(path)
   if (info === undefined) return
-  if (!info.isFile()) throw new MemoryStoreError('invalid_memory', '记忆文件须为普通文件。')
+  if (!info.isFile()) throw new MemoryStoreError('invalid_memory', 'Memory must be a regular file.')
   // shortcut: bound hand-edited Markdown reads to 1 MB, revisit if the management UI supports larger files.
   const content = await readRegularFile(path, 1_000_000)
-  if (!Buffer.isBuffer(content)) throw new MemoryStoreError('invalid_memory', '记忆文件无法读取。')
+  if (!Buffer.isBuffer(content)) throw new MemoryStoreError('invalid_memory', 'Could not read the memory file.')
   try {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(content)
   } catch {
-    throw new MemoryStoreError('invalid_memory', '记忆文件不是有效的 UTF-8。')
+    throw new MemoryStoreError('invalid_memory', 'The memory file is not valid UTF-8.')
   }
 }
 
 async function checkDirectory(path: string) {
   const info = await exists(path)
-  if (info && !info.isDirectory()) throw new MemoryStoreError('invalid_memory', '记忆路径须为本机目录。')
+  if (info && !info.isDirectory()) throw new MemoryStoreError('invalid_memory', 'The memory path must be a local directory.')
   return info !== undefined
 }
 
 function checkCommit(options: CommitOptions = {}) {
   options.signal?.throwIfAborted()
-  if (options.canCommit?.() === false) throw new MemoryStoreError('write_forbidden', '当前会话无法修改记忆。')
+  if (options.canCommit?.() === false) throw new MemoryStoreError('write_forbidden', 'This session cannot change memory.')
   options.signal?.throwIfAborted()
 }
 
@@ -120,7 +120,7 @@ const projectIdFor = (path: string) => createHash('sha256').update(path).digest(
 const isProjectId = (id: unknown): id is string => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)
 
 function capacityError(details: Record<string, unknown>) {
-  return new MemoryStoreError('capacity_exceeded', '拟保存的记忆超出容量，原内容已保留。', details)
+  return new MemoryStoreError('capacity_exceeded', 'Memory exceeds capacity. The original content was kept.', details)
 }
 
 function checkUserCapacity(previous: UserMemory, next: UserMemory, includeEntries = false) {
@@ -172,7 +172,7 @@ function checkProjectCapacity(current: ProjectMemory, next: ProjectMemory, writt
 }
 
 function availableError() {
-  return new MemoryStoreError('memory_not_available', '只能读取当前项目中有效的记忆文件。')
+  return new MemoryStoreError('memory_not_available', 'Only active memory files in the current project can be read.')
 }
 
 export class MemoryStore {
@@ -226,7 +226,7 @@ export class MemoryStore {
     }
     const entry = parseProjectNote(raw)
     if (!entry) throw availableError()
-    if (this.isExpired(entry, this.now())) throw new MemoryStoreError('memory_expired', '该项目记忆已到期。')
+    if (this.isExpired(entry, this.now())) throw new MemoryStoreError('memory_expired', 'This project memory has expired.')
   }
 
   async readUser(): Promise<UserMemory> {
@@ -234,7 +234,7 @@ export class MemoryStore {
   }
 
   async readEntry(scope: 'user' | 'project', project: MemoryProject | undefined, entryId: string): Promise<MemoryEntry | undefined> {
-    if (!validEntryId(entryId)) invalidRequest('条目编号无效。')
+    if (!validEntryId(entryId)) invalidRequest('Invalid entry ID.')
     if (scope === 'user') return (await this.readUserDocument()).entries.find(entry => entry.entryId === entryId)
     if (!project) return
     const directory = this.projectDirectory(project.projectId)
@@ -245,11 +245,11 @@ export class MemoryStore {
   }
 
   async saveUser(markdown: string, expectedRevision: number): Promise<UserMemory> {
-    if (typeof markdown !== 'string' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) invalidRequest('个人记忆版本或正文无效。')
+    if (typeof markdown !== 'string' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) invalidRequest('Invalid personal memory revision or content.')
     return this.serial(this.userPath, async () => {
       const current = await this.readUserDocument()
       if (expectedRevision !== current.revision) {
-        throw new MemoryStoreError('version_conflict', '个人记忆已更新，本次未修改。', { latest: publicUserMemory(current) })
+        throw new MemoryStoreError('version_conflict', 'Personal memory changed. This update was not saved.', { latest: publicUserMemory(current) })
       }
       if (markdown === current.markdown) return publicUserMemory(current)
       const next = editUserMarkdown(current, markdown, this.now())
@@ -294,7 +294,7 @@ export class MemoryStore {
 
   async deleteProjectEntry(projectId: string, entryId: string, expectedRevision: number): Promise<ProjectMemory | null> {
     const directory = this.projectDirectory(projectId)
-    if (!validEntryId(entryId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) invalidRequest('条目编号或版本无效。')
+    if (!validEntryId(entryId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) invalidRequest('Invalid entry ID or revision.')
     return this.serial(directory, async () => {
       const project = await this.readProjectInfo(projectId)
       if (!project) return null
@@ -325,7 +325,7 @@ export class MemoryStore {
         return result
       })
     }
-    if (!project) invalidRequest('当前工作区没有可写的项目记忆。')
+    if (!project) invalidRequest('This workspace has no writable project memory.')
     const directory = this.projectDirectory(project.projectId)
     return this.serial(directory, async () => {
       checkCommit(options)
@@ -339,7 +339,7 @@ export class MemoryStore {
         await unlink(previous!.path)
       } else {
         const entry = entries.find(item => item.entryId === receipt.entryId)!
-        if (this.isExpired(entry, this.now())) invalidRequest('只能保存仍然有效的项目记忆。')
+        if (this.isExpired(entry, this.now())) invalidRequest('Only active project memory can be saved.')
         const content = formatProjectNote(entry)
         const written = { entry, path: previous?.path ?? join(directory, `${entry.entryId}.md`), bytes: Buffer.byteLength(content) }
         updated.push(written)
@@ -374,7 +374,7 @@ export class MemoryStore {
   }
 
   private projectDirectory(projectId: string) {
-    if (!isProjectId(projectId)) invalidRequest('项目编号无效。')
+    if (!isProjectId(projectId)) invalidRequest('Invalid project ID.')
     return join(this.projectsPath, projectId)
   }
 
@@ -407,7 +407,7 @@ export class MemoryStore {
         throw error
       }
       const { entry } = note
-      if (seen.has(entry.entryId)) throw new MemoryStoreError('invalid_memory', '项目记忆包含重复的条目编号。')
+      if (seen.has(entry.entryId)) throw new MemoryStoreError('invalid_memory', 'Project memory contains duplicate entry IDs.')
       seen.add(entry.entryId)
       const target = this.isExpired(entry, now) ? expired : notes
       target.push(note)
@@ -424,10 +424,10 @@ export class MemoryStore {
     try {
       project = JSON.parse(data) as MemoryProject
     } catch {
-      throw new MemoryStoreError('invalid_memory', '项目记忆的归属信息无法读取。')
+      throw new MemoryStoreError('invalid_memory', 'Could not read project memory ownership.')
     }
     if (project?.projectId !== projectId || typeof project.name !== 'string' || typeof project.path !== 'string' || projectIdFor(project.path) !== projectId) {
-      throw new MemoryStoreError('invalid_memory', '项目记忆的归属信息无效。')
+      throw new MemoryStoreError('invalid_memory', 'Invalid project memory ownership.')
     }
     return project
   }

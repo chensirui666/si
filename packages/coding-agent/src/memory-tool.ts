@@ -34,21 +34,25 @@ const parameters = Type.Object({
   scope: scopeParameter, ...singleOperationFields, operations: Type.Optional(Type.Array(operation, { minItems: 2 })),
 }, { additionalProperties: false })
 
-const description = `Write, update, or delete memory entries. Choose scope user or project. Use the current project for project scope.
+const description = `Change one entry at a time by default. Set operation to write, update, or delete and scope to user or project. The session determines the project.
 
-To write, provide title, summary, and Markdown content. Project entries also require type: feedback, project, or reference.
-To update, provide entryId, expectedRevision, and changes. Unspecified fields keep their values. To delete, provide entryId and expectedRevision.
-Use expiresAt only for time-limited project entries. Set changes.expiresAt to null to remove a deadline.
-If personal memory is full, use operations to submit an atomic batch within the limit. Include mergeFromEntryIds for merged entries and delete those entries in the same batch. Their sources are retained.
-Use the receipt to report the result.`
+For write, provide title, one-sentence summary, and Markdown content. For project scope, also set type to feedback, project, or reference. Omit type for user scope.
+For update, provide entryId, expectedRevision from the entry you read, and changes. Omitted fields stay unchanged.
+For delete, provide entryId and the expectedRevision you read.
+
+Set expiresAt only on project-type entries with a known expiry. Use changes.expiresAt to update it or null to clear it.
+
+If a personal addition exceeds capacity, follow the receipt and retry with scope: user and an operations batch. To merge, put source IDs in mergeFromEntryIds on the update and include a delete for each source in the batch. Source records are preserved. The batch saves only if every operation is valid and the final content fits.
+
+A successful save records the session and time. On capacity errors, follow the receipt and continue the task. For explicit requests to remember, correct, or forget, report the actual outcome.`
 
 const successMessages = {
-  saved: '已保存，这次修改已完成。继续当前任务。',
-  deleted: '已删除，这次修改已完成。继续当前任务。',
-  unchanged: '已有相同记忆，这条已处理。继续当前任务。',
+  saved: 'Saved. Continue the current task.',
+  deleted: 'Deleted. Continue the current task.',
+  unchanged: 'Identical memory already exists. Continue the current task.',
 }
 
-const forbiddenMessage = '当前会话无权写入长期记忆。'
+const forbiddenMessage = 'This session cannot write long-term memory.'
 
 type Scope = Static<typeof scopeParameter>
 type WireOperation = Static<typeof operation>
@@ -61,14 +65,14 @@ function validateOperation(input: WireOperation, scope: Scope, batch: boolean): 
   if (input.operation === 'delete') return input
   const note = input.operation === 'write' ? input : input.changes
   if (scope === 'user' && (note.type !== undefined || note.expiresAt !== undefined)) {
-    invalidRequest('个人记忆的参数不包含 type 或 expiresAt。')
+    invalidRequest('Omit type and expiresAt for personal memory.')
   }
-  if (scope === 'project' && input.operation === 'write' && !note.type) invalidRequest('新增项目记忆时请提供 type。')
+  if (scope === 'project' && input.operation === 'write' && !note.type) invalidRequest('Provide type for a new project memory entry.')
   if (note.type !== undefined && note.type !== 'project' && typeof note.expiresAt === 'string') {
-    invalidRequest('只有 project 类笔记可以设置 expiresAt。')
+    invalidRequest('Only project-type notes can set expiresAt.')
   }
   if (input.operation === 'update' && !batch && input.mergeFromEntryIds) {
-    invalidRequest('归并需要在个人记忆的 operations 中提交。')
+    invalidRequest('Submit merges in a personal memory operations batch.')
   }
   return input
 }
@@ -78,26 +82,26 @@ function receipt(status: string, message: string, isError: boolean, details?: Re
 }
 
 function explainFailure(error: MemoryStoreError, scope: Scope | undefined, operations: readonly MemoryOperation[]) {
-  if (error.code === 'version_conflict') return '条目版本已变化，本次未修改。根据返回的最新条目重新判断是否还需要改。'
+  if (error.code === 'version_conflict') return 'The revision changed. No update was saved. Inspect the returned entry before retrying.'
   if (error.code === 'write_forbidden') return forbiddenMessage
   if (error.code !== 'capacity_exceeded' || !error.details) return error.message
 
   if (scope === 'user') {
     const { usedChars, limitChars, overByChars } = error.details
-    if (operations.length > 1) return `归并后仍超出上限 ${overByChars} 个字符，整批未保存。跳过这次新增，继续任务。`
+    if (operations.length > 1) return `The merged content still exceeds the limit by ${overByChars} characters. The batch was not saved. Skip the addition and continue.`
     if (operations[0]?.operation === 'write') {
-      return `本次未保存。个人记忆已用 ${usedChars}／${limitChars} 字符，写入这条还需腾出 ${overByChars} 个字符。如果能保留有效信息，把精简或归并与待新增项一起放进本次重试的 \`operations\`。找不到可整理的条目时，跳过新增，继续任务。`
+      return `Not saved. Personal memory uses ${usedChars}/${limitChars} characters. Free ${overByChars} characters by shortening or merging entries without losing useful data, then retry both changes in one operations batch. If none can be shortened, skip the addition.`
     }
-    return `更新后会超出上限 ${overByChars} 个字符，原文已保留。能保留有效信息时缩短更新内容，否则继续任务。`
+    return `The update exceeds the limit by ${overByChars} characters. The original is intact. Shorten the update if it preserves useful information, or continue the task.`
   }
 
   const { overByCount, overByDirectoryBytes, overByNoteBytes } = error.details
   const limits = [
-    typeof overByCount === 'number' && `目录条数超限 ${overByCount} 条`,
-    typeof overByDirectoryBytes === 'number' && `目录大小超限 ${overByDirectoryBytes} 字节`,
-    typeof overByNoteBytes === 'number' && `单篇笔记超限 ${overByNoteBytes} 字节`,
-  ].filter(Boolean).join('，')
-  return `本次修改未保存。${limits}。同主题的补充可尝试更新原笔记。大小超限时可精简相关简述或正文，保留有效信息和来源。仍放不下时，结束这次记忆操作，继续当前任务。`
+    typeof overByCount === 'number' && `index exceeds the limit by ${overByCount} entries`,
+    typeof overByDirectoryBytes === 'number' && `index exceeds the limit by ${overByDirectoryBytes} bytes`,
+    typeof overByNoteBytes === 'number' && `note exceeds the limit by ${overByNoteBytes} bytes`,
+  ].filter(Boolean).join(', ')
+  return `Not saved: ${limits}. Update the existing note for the same topic, or shorten the summary or content while preserving useful facts and sources. If it still does not fit, continue the task.`
 }
 
 export function createMemoryTool({ store, project, sessionId, canWrite }: {
@@ -108,31 +112,31 @@ export function createMemoryTool({ store, project, sessionId, canWrite }: {
 }): CodingTool {
   return {
     name: MEMORY_TOOL_NAME, parameters, description, preserveFailure: true,
-    promptSnippet: 'Write, update, or delete memories under the memory rules.',
+    promptSnippet: 'Write, update, or delete long-term memory under the memory rules.',
     async execute(args, { signal }) {
       let scope: Scope | undefined
       let operations: MemoryOperation[] = []
       try {
         signal.throwIfAborted()
         if (!canWrite()) throw new MemoryStoreError('write_forbidden', forbiddenMessage)
-        if (!Check(parameters, args)) invalidRequest('memory 工具参数不符合声明。')
+        if (!Check(parameters, args)) invalidRequest('memory arguments do not match the schema.')
         const { scope: requestScope, operations: batch, ...single } = args
         scope = requestScope
-        if (scope === 'project' && !project) throw new MemoryStoreError('memory_not_available', '当前会话的项目记忆不可用。')
+        if (scope === 'project' && !project) throw new MemoryStoreError('memory_not_available', 'Project memory is unavailable in this session.')
         if (batch) {
           if (scope !== 'user' || Object.keys(single).length || batch.filter(item => item.operation === 'write').length !== 1) {
-            invalidRequest('operations 用于个人记忆的整理和单条新增，请省去单条操作参数。')
+            invalidRequest('Use operations for personal memory cleanup and one addition. Omit single-operation fields.')
           }
           operations = batch.map(item => validateOperation(item, requestScope, true))
         } else {
-          if (!Check(operation, single)) invalidRequest('请按 operation 提供对应的单条修改参数。')
+          if (!Check(operation, single)) invalidRequest('Provide the fields required by the selected operation.')
           operations = [validateOperation(single, requestScope, false)]
         }
         const result = await store.apply(scope, project, operations, { sessionId, signal, canCommit: canWrite })
         return receipt(result.status, successMessages[result.status], false, result)
       } catch (error) {
         if (signal.aborted && error === signal.reason) {
-          throw Object.assign(new Error('任务已取消，记忆修改未提交。', { cause: error }), { code: 'interrupted' })
+          throw Object.assign(new Error('Task cancelled. Memory changes were not saved.', { cause: error }), { code: 'interrupted' })
         }
         if (error instanceof MemoryStoreError) return receipt(error.code, explainFailure(error, scope, operations), true, error.details)
         throw error

@@ -52,16 +52,20 @@ function visibleAssistant({ providerThinkingLevel: _effort, ...message }: Assist
   }) }
 }
 
-function browserMessage({ message, skillInvocation, references, ...stored }: ConversationMessage): BrowserMessage {
-  const entry = { ...stored, ...(references && { references: references.map(({ sourceSessionId, label }) => ({ sourceSessionId, label })) }) }
+function browserMessage({ message, skillInvocation, references, toolDisplay, agentSource, ...stored }: ConversationMessage): BrowserMessage {
+  const source = agentSource && { kind: agentSource.kind, sessionId: agentSource.sessionId, name: agentSource.name }
+  const entry = { ...stored, ...(source && { agentSource: source }),
+    ...(references && { references: references.map(({ sourceSessionId, label }) => ({ sourceSessionId, label })) }) }
   if (skillInvocation) {
     const { name, source, status } = skillInvocation
     return { ...entry, message, skillInvocation: status === 'loaded'
       ? { name, source, status } : { name, source, status, reason: skillInvocation.reason } }
   }
   if (message.role === 'assistant') return { ...entry, message: visibleAssistant(message) }
-  if (message.role !== 'toolResult' || !message.content.some(block => block.type === 'image')) return { ...entry, message }
-  return { ...entry, message: { ...message, content: message.content.filter(block => block.type === 'text') } }
+  if (message.role !== 'toolResult' || toolDisplay === undefined && !message.content.some(block => block.type === 'image')) return { ...entry, message }
+  const content = message.content.flatMap((block, index) => block.type === 'text'
+    ? [index === 0 && toolDisplay !== undefined ? { ...block, text: toolDisplay } : block] : [])
+  return { ...entry, message: { ...message, content } }
 }
 
 type BrowserEvent = Omit<Extract<ServerFrame, { type: 'snapshot' }>, 'sessionId' | 'subscriptionId'>
@@ -265,7 +269,7 @@ export class WebServer {
       createSession: this.options.createSession ?? ((resolveDirectory, persistence, permissionMode, sessionId) => new AgentSession({
         resolveDirectory, persistence, permissionMode, sessionId, extensions, stream, subagents: () => this.sessions.subagents, discoverModels: () => this.modelDiscovery(),
         toolResultsRoot,
-        tools: cwd => createTools(runtime, createWebTools(this.webSettings, runtime, sessionId), cwd, sessionId, toolResultsRoot),
+        tools: (cwd, fileVersions) => createTools(runtime, createWebTools(this.webSettings, runtime, sessionId), cwd, sessionId, toolResultsRoot, fileVersions),
         compaction: this.options.compaction,
         mcp: this.mcp, pluginSkills: () => this.plugins?.skillSnapshot(), questionWait: () => this.readQuestionWaitSettings(),
         memory: {
@@ -273,7 +277,7 @@ export class WebServer {
           settings: () => this.memorySettings.read(true),
         },
         ...(this.schedules && { manageSchedule: (owner, input) => {
-          if (!this.schedules) throw new InputError(503, '定时任务服务暂时不可用')
+          if (!this.schedules) throw new InputError(503, 'Schedule service temporarily unavailable')
           const { outcome, ...plan } = this.schedules.manageFromChat(owner, input)
           return { ...scheduleView(plan), outcome }
         } }),

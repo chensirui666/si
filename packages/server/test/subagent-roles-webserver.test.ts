@@ -65,7 +65,7 @@ it('01 个人角色向主模型提供摘要，子会话采用角色正文、模�
   await app.accept(id, 'roles-01', '使用 test-reviewer 检查测试缺口')
   const parent = await requestNumber(1)
   expect(parent.body.model).toBe('deepseek-flash')
-  expect(roleCatalog(parent)).toBe('- test-reviewer：查找测试缺口')
+  expect(roleCatalog(parent)).toBe('- test-reviewer: 查找测试缺口')
   expect(system(parent)).not.toContain(body)
   expect(system(parent)).not.toContain(path)
   expect(system(parent)).not.toContain('qwen3.6-plus')
@@ -98,10 +98,10 @@ it('02 缺少项目角色开关的旧工作区仍可用，项目角色默认关�
 
   await app.accept(id, 'roles-02', '运行 project-only')
   const parent = await requestNumber(1)
-  expect(roleCatalog(parent)).toBe('- personal-review：个人审查')
+  expect(roleCatalog(parent)).toBe('- personal-review: 个人审查')
   toolCall(parent, 'subagent', { action: 'run', agent: 'project-only', task: '检查配置', background: false })
   const denied = await requestNumber(2)
-  expect(result(denied, 'subagent')).toContain('未启用项目子 Agent 角色')
+  expect(result(denied, 'subagent')).toContain('Project subagent roles are disabled')
   await settle(app, id, denied)
   expect(provider.exchanges).toHaveLength(2)
   expect((await app.snapshot(id)).subagents ?? []).toEqual([])
@@ -120,7 +120,7 @@ it('个人 scout 用 GLM 低档只读搜索并回报行号，通用子 Agent 沿
   await app.accept(id, 'scout-unavailable', '使用个人 scout 搜索代码')
   toolCall(await requestNumber(1), 'subagent', { ...delegate, agent: 'scout', agentScope: 'user' })
   const unavailable = await requestNumber(2)
-  expect(result(unavailable, 'subagent')).toContain('子 Agent 角色模型不可用或不唯一：zai/glm-5.3-flash')
+  expect(result(unavailable, 'subagent')).toContain('Subagent role model is unavailable or ambiguous: zai/glm-5.3-flash')
   await settle(app, id, unavailable)
   expect((await app.snapshot(id)).subagents ?? []).toEqual([])
 
@@ -130,7 +130,7 @@ it('个人 scout 用 GLM 低档只读搜索并回报行号，通用子 Agent 沿
   await app.accept(id, 'scout-search', '先用 scout 查找定义和测试，再交给通用子 Agent', selection)
   const parent = await requestNumber(3)
   expect(parent.body).toMatchObject({ model: 'glm-5.3-flash', reasoning_effort: 'high' })
-  expect(roleCatalog(parent)).toMatch(/^- scout：.+/)
+  expect(roleCatalog(parent)).toMatch(/^- scout: .+/)
   toolCall(parent, 'subagent', { ...delegate, agent: 'scout' })
 
   const scout = await requestNumber(4)
@@ -162,7 +162,7 @@ it('03 启用项目角色后默认采用项目版，明确指定 user 时采用�
 
   await app.accept(id, 'roles-03', '先使用项目 reviewer，再使用个人 reviewer')
   const parent = await requestNumber(1)
-  expect(roleCatalog(parent)).toBe('- reviewer：项目审查')
+  expect(roleCatalog(parent)).toBe('- reviewer: 项目审查')
   toolCall(parent, 'subagent', { action: 'run', agent: 'reviewer', task: '项目检查', background: false })
   const project = await requestNumber(2)
   expect(system(project)).toContain('PROJECT-REVIEW-VERSION')
@@ -183,7 +183,7 @@ it('04 一次工具调用改写角色目录，同一轮模型看到新版，启�
   const relative = 'skill-home/.si/agents'
   await app.accept(id, 'roles-04', '更新角色后立即委派')
   const first = await requestNumber(1)
-  expect(roleCatalog(first).split('\n')).toEqual(['- changed：旧用途', '- discarded：移除的用途'])
+  expect(roleCatalog(first).split('\n')).toEqual(['- changed: 旧用途', '- discarded: 移除的用途'])
   toolCall(first, 'bash', { command: [
     `cat > ${relative}/changed.md <<'ROLE'\n${markdown('changed', '新用途', 'CATALOG-BODY')}ROLE`,
     `cat > ${relative}/added.md <<'ROLE'\n${markdown('added', '新增用途', 'ADDED-BODY')}ROLE`,
@@ -191,7 +191,7 @@ it('04 一次工具调用改写角色目录，同一轮模型看到新版，启�
   ].join('\n') })
 
   const next = await requestNumber(2)
-  expect(roleCatalog(next).split('\n')).toEqual(['- added：新增用途', '- changed：新用途'])
+  expect(roleCatalog(next).split('\n')).toEqual(['- added: 新增用途', '- changed: 新用途'])
   await writeFile(changed, markdown('changed', '新用途', 'LATEST-LAUNCH-BODY'))
   toolCall(next, 'subagent', { action: 'run', agent: 'changed', task: '使用最新说明', background: false })
   const child = await requestNumber(3)
@@ -213,11 +213,11 @@ it('05 主模型看到项目角色后撤销授权，换任务目录也会拒绝�
 
   await app.accept(id, 'roles-05', '请 reviewer 检查另一个目录')
   const parent = await requestNumber(1)
-  expect(roleCatalog(parent)).toBe('- reviewer：原工作区角色')
+  expect(roleCatalog(parent)).toBe('- reviewer: 原工作区角色')
   await writeWorkspaces(directory, { id: workspaceId, path, projectAgentsEnabled: false }, alternative)
   toolCall(parent, 'subagent', { action: 'run', agent: 'reviewer', cwd: other, task: '检查文件', background: false })
   const denied = await requestNumber(2)
-  expect(result(denied, 'subagent')).toContain('未启用项目子 Agent 角色')
+  expect(result(denied, 'subagent')).toContain('Project subagent roles are disabled')
   await settle(app, id, denied)
   expect(provider.exchanges).toHaveLength(2)
   expect((await app.snapshot(id)).subagents ?? []).toEqual([])
@@ -244,7 +244,7 @@ it('06 关闭项目授权并重启后，保留已有子会话历史并拒绝续�
   await reopened.accept(id, 'roles-06-resume', '接着做之前的检查')
   toolCall(await requestNumber(4), 'subagent', { action: 'continue', sessionId: savedChild!.sessionId, message: '新增检查', background: false })
   const denied = await requestNumber(5)
-  expect(result(denied, 'subagent')).toContain('未启用项目子 Agent 角色')
+  expect(result(denied, 'subagent')).toContain('Project subagent roles are disabled')
   await settle(reopened, id, denied)
   expect(provider.exchanges).toHaveLength(5)
 
@@ -269,9 +269,9 @@ it('07 前台与后台通用子 Agent 读取指定目录说明并沿用主会话
   expect(main.body.reasoning_effort).toBe('max')
   const checkChild = (child: Exchange, name: string) => {
     expect(system(child)).toContain(`You are subagent ${name}.`)
-    expect(system(child)).toContain('delegated task')
-    expect(system(child)).toContain('report concise results')
-    expect(system(child)).toContain('contact the parent or sibling agents')
+    expect(system(child)).toContain('Complete the assigned task')
+    expect(system(child)).toContain('report concisely')
+    expect(system(child)).toContain('to the requester')
     expect(system(child)).toContain('team')
     expect(system(child)).toContain('TASK-DIR-INSTRUCTIONS')
     expect(system(child)).toContain(cwd)
@@ -305,7 +305,7 @@ it('08 无效工作目录不会启动子会话，之后仍可正常委派', asyn
   await app.accept(id, 'roles-08', '检查接单失败后的恢复')
   toolCall(await requestNumber(1), 'subagent', { action: 'run', task: '不能启动', cwd, background: false })
   const denied = await requestNumber(2)
-  expect(result(denied, 'subagent')).toContain(`子任务工作目录不可用：${cwd}`)
+  expect(result(denied, 'subagent')).toContain(`Subagent working directory unavailable: ${cwd}`)
   expect(provider.exchanges).toHaveLength(2)
   expect((await app.snapshot(id)).subagents ?? []).toEqual([])
 
@@ -337,7 +337,7 @@ it('09 主模型读取 SI 自带指南，用真实 write 工具注册角色后�
   toolCall(readGuide, 'write', { path, content })
   const created = await requestNumber(3)
   expect(await readFile(path, 'utf8')).toBe(content)
-  expect(roleCatalog(created)).toBe('- test-reviewer：检查测试缺口')
+  expect(roleCatalog(created)).toBe('- test-reviewer: 检查测试缺口')
   toolCall(created, 'subagent', { action: 'run', agent: 'test-reviewer', task: '验证新角色可用', background: false })
   const child = await requestNumber(4)
   expect(system(child)).toContain('CREATE-AND-USE-ROLE-BODY')
@@ -354,7 +354,7 @@ it('后台报告等项目角色重新获得授权后才开启新一轮', async (
   await writeFile(extension, `
     import { writeFile } from 'node:fs/promises'
     export default si => si.on('before_agent_start', async ({ prompt }) => {
-      if (prompt.startsWith('[后台完成报告') && prompt.includes(${JSON.stringify(marker)})) {
+      if (prompt.startsWith('[Background completion report') && prompt.includes(${JSON.stringify(marker)})) {
         await writeFile(${JSON.stringify(attempted)}, '')
       }
     })
@@ -401,7 +401,7 @@ it('后台报告等项目角色重新获得授权后才开启新一轮', async (
   expect(lastUser(probe)).toBe('检查撤权后的项目角色')
   toolCall(probe, 'subagent', { action: 'continue', sessionId: child!.sessionId, message: '项目授权关闭时禁止继续', background: false })
   const denied = await requestNumber(8)
-  expect(result(denied, 'subagent')).toContain('未启用项目子 Agent 角色')
+  expect(result(denied, 'subagent')).toContain('Project subagent roles are disabled')
   expect(provider.exchanges).toHaveLength(8)
   expect((await app.snapshot(id)).subagents).toContainEqual({ ...child, status: 'completed' })
 
@@ -413,7 +413,7 @@ it('后台报告等项目角色重新获得授权后才开启新一轮', async (
   finish(resumed)
   await requestNumber(11)
   const afterAuthorization = provider.exchanges.slice(9, 11)
-  const report = afterAuthorization.find(item => lastUser(item).startsWith('[后台完成报告'))!
+  const report = afterAuthorization.find(item => lastUser(item).startsWith('[Background completion report'))!
   const parent = afterAuthorization.find(item => item !== report)!
   expect(lastUser(report)).toContain(marker)
   expect(system(report)).toContain('PROJECT-ROLE-AUTH-REPORT')
