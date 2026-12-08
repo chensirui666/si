@@ -43,6 +43,7 @@ const context: ModelContext = {
 - web_search：搜索网页，返回标题、链接和相关片段。
 - web_fetch：获取指定公网网页的正文。
 - subagent：委派、续用和管理独立子 Agent。
+- todo_write：Use a checklist to track progress on multi-stage tasks. Skip it for simple tasks. List short, ordered items that are easy to verify as you go. Group actions that serve the same outcome in one item. Split out outcomes worth checking on their own, decisions that require user input, and prerequisites that could block later work. Submit the full list each time and revise it when the scope or sequence changes. Update statuses as work progresses and mark items completed only after verifying their outcomes.
 - cronjob_manage：管理当前会话的重复定时任务。仅在用户明确请求时创建或变更。支持每天、工作日、每周指定星期几。信息不足先询问，明确只执行一次时说明目前仅支持重复任务。根据保存回执报告实际结果。
 - ask_user_question：缺少会影响结果的关键信息、偏好或选择时，向用户提出一组简洁的问题。依赖答案的操作必须在读取结果之后安排，不能与提问放在同一批调用。答案按题号返回，空 selected 且省略 custom 表示用户跳过该题。pending 表示等待超时，用户仍可补答。跳过或超时后继续不依赖缺失答案的工作，只有明确答复才能确认用户的选择。
 - codemode：用 JavaScript 组合工具并筛选结果。脚本用 await 处理有先后依赖的调用。

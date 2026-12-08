@@ -1909,8 +1909,9 @@ it('取消不写入登记，旧登记兼容，符号链接复用目录，目录�
   for (const request of requests) {
     expect(request.messages[0].content).toContain('## 记录长期记忆')
     expect(request.messages[0].content.split('\n\n## 长期记忆\n')[0]).toBe(systemPrompt.split('\n\n## 长期记忆\n')[0])
-    expect(request.tools).toHaveLength(15)
+    expect(request.tools).toHaveLength(16)
     expect(request.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'ask_user_question' }) }))
+    expect(request.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'todo_write' }) }))
     expect(request.tools.at(-1)).toMatchObject({ function: { name: 'memory' } })
   }
   expect(requests[1].messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'write-1' })
@@ -2928,7 +2929,7 @@ describe('权限管理', () => {
     expect((await app.change(input.clientMessageId, 'normal')).status).toBe(200)
     expect((await app.send(input.clientMessageId)).status).toBe(202)
     const second = await app.idle(input.clientMessageId)
-    expect(app.provider.calls[2]?.tools?.map(tool => tool.name)).toEqual(['read', 'bash', 'process', 'edit', 'write', 'find', 'grep', 'ls', 'web_search', 'web_fetch', 'codemode'])
+    expect(app.provider.calls[2]?.tools?.map(tool => tool.name)).toEqual(['read', 'bash', 'process', 'edit', 'write', 'find', 'grep', 'ls', 'web_search', 'web_fetch', 'todo_write', 'codemode'])
     expect(await readFile(app.path, 'utf8')).toBe('改过')
     expect(second.messages.find(entry => entry.message.role === 'toolResult' && entry.message.toolCallId === 'bash-1')?.message)
       .toMatchObject({ isError: false, content: [{ text: expect.stringContaining('改过') }] })

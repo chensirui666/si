@@ -60,19 +60,23 @@ export class Agent {
         }
         signal.throwIfAborted()
         turnIndex++
-        if (prepareContext) {
-          const prepared = prepareContext(context)
-          const next = prepared instanceof Promise ? await prepared : prepared
-          signal.throwIfAborted()
-          if ('error' in next) return failure(next.error)
-          context = next
-        }
-        if (finalizeContext) {
+        for (;;) {
+          if (prepareContext) {
+            const prepared = prepareContext(context)
+            const next = prepared instanceof Promise ? await prepared : prepared
+            signal.throwIfAborted()
+            if ('error' in next) return failure(next.error)
+            context = next
+          }
+          if (!finalizeContext) break
           const pending = finalizeContext(context)
           const final = pending instanceof Promise ? await pending : pending
           signal.throwIfAborted()
           if ('error' in final) return failure(final.error)
+          if ('stop' in final) return { type: 'response', message: final.stop }
+          if ('reprepare' in final) continue
           context = final
+          break
         }
         const roundTools = resolveTools?.() ?? tools
         const response = await this.generate(model, context, signal, reasoningEffort, streamOptions?.(), observe)

@@ -232,8 +232,8 @@ test('Feature 1 小模型容量不足后，从同一网页用大模型压缩，�
   const target = original.getModels().find(item => item.id === 'kimi-k3')!
   piModels.setProvider(createProvider({
     id: original.id, name: original.name, auth: original.auth, api: openAICompletionsApi(),
-    // 压缩后的请求需要容纳完整工具定义（含子 Agent）和工作树路径。
-    models: [{ ...target, contextWindow: 4096, maxTokens: 128 }],
+    // 压缩后的请求需要容纳完整工具定义（含子 Agent 和待办）和工作树路径。
+    models: [{ ...target, contextWindow: 4608, maxTokens: 128 }],
   }))
   const directory = await mkdtemp(join(tmpdir(), 'agent-model-capacity-'))
   const model = await startModelServer()

@@ -1,0 +1,314 @@
+[
+  {
+    "variant": "baseline",
+    "settings": {
+      "model": "deepseek-flash",
+      "thinking": "enabled",
+      "effort": "high"
+    },
+    "ordinary": {
+      "settings": {
+        "model": "deepseek-flash",
+        "thinking": "enabled",
+        "effort": "high"
+      },
+      "requests": 7,
+      "titleRequests": 1,
+      "releaseNotes": "# Report export\n\nA new `POST /v2/reports/exports` endpoint starts a report export. It returns `202 Accepted` with a JSON body containing the export `job_id`.\n\nArchived reports are excluded by default. Pass the `include_archived` query parameter as `true` to include them.\n",
+      "criteria": {
+        "routeAndMethod": true,
+        "accepted": true,
+        "jobId": true,
+        "archivedDefault": true,
+        "heading": true
+      },
+      "rereadBothAfterLastEdit": false,
+      "verificationCompleted": null,
+      "checklistUpdates": [],
+      "toolOrder": [
+        {
+          "name": "ls",
+          "path": "",
+          "ok": true
+        },
+        {
+          "name": "find",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "openapi.json",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "release-notes.md",
+          "ok": true
+        },
+        {
+          "name": "write",
+          "path": "release-notes.md",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "release-notes.md",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "openapi.json",
+          "ok": true
+        },
+        {
+          "name": "edit",
+          "path": "release-notes.md",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "release-notes.md",
+          "ok": true
+        }
+      ]
+    },
+    "explicit": {
+      "settings": {
+        "model": "deepseek-flash",
+        "thinking": "enabled",
+        "effort": "high"
+      },
+      "requests": 6,
+      "titleRequests": 1,
+      "releaseNotes": "# Report export\n\n`POST /v2/reports/exports` starts an export job and returns `202 Accepted` with a `job_id` you can use to track the job. Archived reports are excluded by default; pass `include_archived=true` to include them.\n",
+      "criteria": {
+        "routeAndMethod": true,
+        "accepted": true,
+        "jobId": true,
+        "archivedDefault": true,
+        "heading": true
+      },
+      "rereadBothAfterLastEdit": true,
+      "verificationCompleted": null,
+      "checklistUpdates": [],
+      "toolOrder": [
+        {
+          "name": "ls",
+          "path": "",
+          "ok": true
+        },
+        {
+          "name": "bash",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "openapi.json",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "release-notes.md",
+          "ok": true
+        },
+        {
+          "name": "codemode",
+          "ok": true
+        },
+        {
+          "name": "write",
+          "path": "release-notes.md",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "release-notes.md",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "openapi.json",
+          "ok": true
+        }
+      ]
+    },
+    "simple": {
+      "requests": 1,
+      "titleRequests": 1,
+      "checklistUpdates": 0,
+      "answer": "READY"
+    }
+  },
+  {
+    "variant": "todo-write",
+    "settings": {
+      "model": "deepseek-flash",
+      "thinking": "enabled",
+      "effort": "high"
+    },
+    "ordinary": {
+      "settings": {
+        "model": "deepseek-flash",
+        "thinking": "enabled",
+        "effort": "high"
+      },
+      "requests": 4,
+      "titleRequests": 1,
+      "releaseNotes": "# Report export\n\n`POST /v2/reports/exports` returns `202 Accepted` with a `job_id` for tracking the export job. Archived reports are excluded by default; set the `include_archived` query parameter to `true` to include them.\n",
+      "criteria": {
+        "routeAndMethod": true,
+        "accepted": true,
+        "jobId": true,
+        "archivedDefault": true,
+        "heading": true
+      },
+      "rereadBothAfterLastEdit": true,
+      "verificationCompleted": null,
+      "checklistUpdates": [],
+      "toolOrder": [
+        {
+          "name": "ls",
+          "path": "",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "release-notes.md",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "openapi.json",
+          "ok": true
+        },
+        {
+          "name": "write",
+          "path": "release-notes.md",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "release-notes.md",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "openapi.json",
+          "ok": true
+        }
+      ]
+    },
+    "explicit": {
+      "settings": {
+        "model": "deepseek-flash",
+        "thinking": "enabled",
+        "effort": "high"
+      },
+      "requests": 6,
+      "titleRequests": 1,
+      "releaseNotes": "# Report export\n\n`POST /v2/reports/exports` accepts an export request and returns `202 Accepted` with a `job_id` string that you can use to track the job.\n\nArchived reports are excluded by default; pass the `include_archived=true` query parameter to include them.\n",
+      "criteria": {
+        "routeAndMethod": true,
+        "accepted": true,
+        "jobId": true,
+        "archivedDefault": true,
+        "heading": true
+      },
+      "rereadBothAfterLastEdit": true,
+      "verificationCompleted": "after-rereads",
+      "checklistUpdates": [
+        [
+          {
+            "content": "Read openapi.json and existing release-notes.md",
+            "status": "in_progress"
+          },
+          {
+            "content": "Write short English release note for report export endpoint",
+            "status": "pending"
+          },
+          {
+            "content": "Reopen draft and API definition, compare facts, fix mismatches",
+            "status": "pending"
+          }
+        ],
+        [
+          {
+            "content": "Read openapi.json and existing release-notes.md",
+            "status": "completed"
+          },
+          {
+            "content": "Write short English release note for report export endpoint",
+            "status": "completed"
+          },
+          {
+            "content": "Reopen draft and API definition, compare facts, fix mismatches",
+            "status": "in_progress"
+          }
+        ],
+        [
+          {
+            "content": "Read openapi.json and existing release-notes.md",
+            "status": "completed"
+          },
+          {
+            "content": "Write short English release note for report export endpoint",
+            "status": "completed"
+          },
+          {
+            "content": "Reopen draft and API definition, compare facts, fix mismatches",
+            "status": "completed"
+          }
+        ]
+      ],
+      "toolOrder": [
+        {
+          "name": "todo_write",
+          "ok": true
+        },
+        {
+          "name": "bash",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "openapi.json",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "release-notes.md",
+          "ok": true
+        },
+        {
+          "name": "write",
+          "path": "release-notes.md",
+          "ok": true
+        },
+        {
+          "name": "todo_write",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "release-notes.md",
+          "ok": true
+        },
+        {
+          "name": "read",
+          "path": "openapi.json",
+          "ok": true
+        },
+        {
+          "name": "todo_write",
+          "ok": true
+        }
+      ]
+    },
+    "simple": {
+      "requests": 1,
+      "titleRequests": 1,
+      "checklistUpdates": 0,
+      "answer": "READY"
+    }
+  }
+]

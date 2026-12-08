@@ -62,8 +62,11 @@ for (const mode of ['node', 'vite'] as const) {
       expect(new URL(first.path!, provider.baseURL).pathname).toMatch(/\/v1\/messages$/)
       expect(first.authorized).toBe(true)
       expect(first.body).toMatchObject({ model: 'deepseek-flash', stream: true, thinking: { type: 'enabled' }, reasoning_effort: 'high' })
-      expect(first.body.tools).toHaveLength(15)
-      expect(first.body.tools).toEqual(expect.arrayContaining([expect.objectContaining({ function: expect.objectContaining({ name: 'subagent' }) })]))
+      expect(first.body.tools).toHaveLength(16)
+      expect(first.body.tools).toEqual(expect.arrayContaining([
+        expect.objectContaining({ function: expect.objectContaining({ name: 'subagent' }) }),
+        expect.objectContaining({ function: expect.objectContaining({ name: 'todo_write' }) }),
+      ]))
       expect(first.body.messages).toEqual([
         expect.objectContaining({ role: 'system', content: expect.stringContaining(`<cwd>\n${await realpath(temporary)}\n</cwd>`) }),
         { role: 'user', content: original },

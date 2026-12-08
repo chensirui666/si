@@ -78,9 +78,11 @@ export type AgentRunInput = {
   userMessage?: ModelMessage
   streamOptions?(): Pick<ModelStreamOptions, 'onProviderStreamEvent' | 'onProviderResponse' | 'snapshotPartials'> | undefined
   resolveTools?(): ExecutableTool[]
-  finalizeContext?(context: ModelContext): ModelContext | { error: string } | Promise<ModelContext | { error: string }>
+  finalizeContext?(context: ModelContext): FinalizedContext | Promise<FinalizedContext>
   prepareContext?(context: ModelContext): ModelContext | { error: string } | Promise<ModelContext | { error: string }>
 }
+
+type FinalizedContext = ModelContext | { error: string } | { reprepare: true } | { stop: AssistantMessage }
 
 export type AgentEvent =
   | { type: 'model'; event: ModelEvent; context: ModelContext }

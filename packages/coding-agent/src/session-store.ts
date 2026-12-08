@@ -11,6 +11,7 @@ import { skillCommand } from './skills.js'
 import { ATTACHMENT_TTL_MS, type AttachmentScope, type MessageAttachment, type StagedAttachment } from './session-attachments.js'
 import type { AgentInputSource, PendingSubmission, UserQuestionBatch } from './collaboration.js'
 import { ASK_USER_QUESTION_TOOL_NAME } from './user-question-tool.js'
+import { isTodoList, TODO_WRITE_TOOL_NAME } from './todo-write.js'
 import type { ReferenceSource } from './session-references.js'
 import { numberedSessionTitle, temporarySessionTitle } from './session-title.js'
 import type { CompactionRecord, ConversationMessage, NestedToolCallRecord, PlanState, RunRecord, SubmissionAccepted, SubmissionInput } from './types.js'
@@ -972,6 +973,8 @@ export class SessionStore {
           remainingCalls--
         } else throw new Error('Invalid message')
         if (message.role !== 'toolResult' && entry.toolCall !== undefined) throw new Error('Invalid tool result reference')
+        if (entry.todoList !== undefined && (message.role !== 'toolResult' || message.toolName !== TODO_WRITE_TOOL_NAME
+          || message.isError || !isTodoList(entry.todoList))) delete entry.todoList
         const restored = storedMessage(entry)
         seen.set(entry.id, { entry: restored, runId: run.id, index })
         lastId = entry.id

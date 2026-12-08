@@ -39,6 +39,7 @@ import { createMcpTools, mcpToolIdentity, mcpToolKey, type McpToolSource } from 
 import { createCronjobTool, CRONJOB_TOOL_NAME, type ManageSchedule } from './cronjob-tool.js'
 import type { AgentInputSource, InteractionState, PendingSubmission, QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult, SubmissionPending, UserQuestion, UserQuestionBatch } from './collaboration.js'
 import { ASK_USER_QUESTION_TOOL_NAME, createUserQuestionTool, validateQuestionAnswers } from './user-question-tool.js'
+import { createTodoWriteTool, todoCheckPrompt, todoDetails, TODO_WRITE_TOOL_NAME } from './todo-write.js'
 import { sameSubmissionSources, type SubmissionInput } from './types.js'
 import type { CompactionRecord, ExtensionNotice, SubmissionAccepted, SubmissionHandled, SessionSubscriptionEvent, ConversationMessage, ConversationSnapshot, ConversationUpdate, ModelFrame, PlanState, RunRecord, RunningState, SaveFailure } from './types.js'
 
@@ -264,7 +265,7 @@ export class AgentSession {
       if (selected && selection && !model) selected.defaultReasoningEffort = selection.reasoningEffort
       const ctx = this.extensionContext(path, selected, signal)
       const reserved = [...defaultTools, ...this.options.tools?.(path, this.fileVersions) ?? []].map(tool => tool.name)
-      reserved.push(CODEMODE_TOOL)
+      reserved.push(CODEMODE_TOOL, TODO_WRITE_TOOL_NAME)
       if (this.options.subagents) reserved.push(SUBAGENT_TOOL, TEAM_TOOL)
       if (this.options.mcp) reserved.push(MCP_TOOL_SEARCH_NAME)
       if (this.options.manageSchedule) reserved.push(CRONJOB_TOOL_NAME)
@@ -1050,7 +1051,8 @@ export class AgentSession {
     const selectedSkill = namedSkill ? skills.find(skill => skill.name === namedSkill) : undefined
     const skillInvocation = selectedSkill ? await loadSkill(selectedSkill) : undefined
     const userId = goalWork?.id ?? randomUUID()
-    const tools = (this.options.tools?.(cwd, this.fileVersions) ?? []).filter(tool => tool.name !== ASK_USER_QUESTION_TOOL_NAME && tool.name !== CODEMODE_TOOL)
+    const tools = (this.options.tools?.(cwd, this.fileVersions) ?? []).filter(tool =>
+      tool.name !== ASK_USER_QUESTION_TOOL_NAME && tool.name !== CODEMODE_TOOL && tool.name !== TODO_WRITE_TOOL_NAME)
     const storage = this.options.persistence
     const subagents = storage && this.options.subagents?.()
     if (!manual && subagents && storage) {
@@ -1065,6 +1067,7 @@ export class AgentSession {
       }))
       if (!storage.summary.subagent) this.roleCatalog = await subagents.roleCatalog(storage.summary.workspaceId)
     }
+    if (!manual && !scheduled && storage && !storage.summary.subagent) tools.push(createTodoWriteTool())
     const manageSchedule = this.options.manageSchedule
     if (!manual && !scheduled && storage && !storage.summary.subagent && manageSchedule) {
       const { id: sessionId, workspaceId } = storage.summary
@@ -1832,6 +1835,10 @@ export class AgentSession {
     let activeTools: typeof running.activeTools = []
     let terminalEntry: ConversationMessage | undefined
     let savedToolResult: ConversationMessage | undefined
+    let latestTodos: ConversationMessage['todoList']
+    let todoCheck: { reply: AssistantMessage; messageId: string; reminder: ModelContext['messages'][number] } | undefined
+    let reminded = false
+    let checkingTodo = false
     let stagedSteering: Awaited<ReturnType<AgentSession['prepareSteering']>> = []
     let status: RunRecord['status'] = 'failed'
 
@@ -1913,18 +1920,24 @@ export class AgentSession {
       if (this.estimate({ ...this.configuration, messages: [] }) > inputBudget) {
         return { error: files.length ? new ProjectContextOverflow().message : '系统提示和工具定义超出当前模型容量，请切换模型。' }
       }
-      if (!scheduled && this.steeringForRun(runId).length) stagedSteering = await this.prepareSteering(model, runId, signal)
-      const staged = stagedSteering.map(({ entry }) => entry)
-      let context = this.context(undefined, staged)
-      const fingerprint = JSON.stringify(context.messages)
+      const stageSteering = async () => {
+        stagedSteering = await this.prepareSteering(model, runId, signal)
+        if (stagedSteering.length) todoCheck = undefined
+      }
+      if (!scheduled && this.steeringForRun(runId).length) await stageSteering()
+      const requestContext = () => this.context(undefined, stagedSteering.map(({ entry }) => entry))
+      let context = requestContext()
+      const estimated = todoCheck ? { ...context, messages: [...context.messages, todoCheck.reminder] } : context
+      const fingerprint = JSON.stringify(estimated.messages)
       const margin = Math.min(16_384, Math.floor(inputBudget / 8))
       const trigger = Math.min(this.options.compaction?.triggerTokens ?? Infinity, inputBudget - margin)
-      if (this.pressure(context, model) >= trigger && attemptedInput !== fingerprint) {
+      if (this.pressure(estimated, model) >= trigger && attemptedInput !== fingerprint) {
         attemptedInput = fingerprint
         await this.compact(model, reasoningEffort, 'auto', { ...running, assistantMessageId: messageId }, signal)
         signal.throwIfAborted()
         modelPhase()
-        context = this.context(undefined, staged)
+        if (todoCheck && this.steeringForRun(runId).length) await stageSteering()
+        context = requestContext()
       }
       if (memoryStore && memorySettings?.enabled && !this.memoryUser) {
         const document = await memoryStore.readUser().catch(() => undefined)
@@ -1942,11 +1955,19 @@ export class AgentSession {
 
     // Snapshot mode and executable tools together after all asynchronous preparation.
     const finalizeContext: AgentRunInput['finalizeContext'] = prepared => {
+      // Steering can arrive during compaction, memory reads, or asynchronous context hooks.
+      if (todoCheck && this.steeringForRun(runId).length) return { reprepare: true }
+      const skipCheck = (check: NonNullable<typeof todoCheck>) => {
+        todoCheck = undefined
+        this.steeringBoundaryClosed = true
+        messageId = check.messageId
+        return { stop: check.reply }
+      }
       const files = this.projectContext?.files ?? []
       configure(files)
       const base = () => ({ ...prepared, ...this.configuration, tools: this.configuration.tools })
       let context: ModelContext = base()
-      if (!withinBudget(context)) return { error: capacityError }
+      if (!withinBudget(context)) return todoCheck ? skipCheck(todoCheck) : { error: capacityError }
       if (this.memoryEnabled) {
         const baseKey = this.configKey()
         const candidate = (context: ModelContext, block: string) => ({ ...context, systemPrompt: `${context.systemPrompt ?? ''}\n\n${block}` })
@@ -1985,6 +2006,13 @@ export class AgentSession {
         this.configurationKeyBeforeMemory = baseKey
         this.configuration.systemPrompt = context.systemPrompt
       }
+      if (todoCheck) {
+        const hasTodoTool = context.tools?.some(tool => tool.name === TODO_WRITE_TOOL_NAME)
+          && !this.toolDenial(TODO_WRITE_TOOL_NAME, {}, roundPlanning, false)
+        const checkContext = { ...context, messages: [...context.messages, todoCheck.reminder] }
+        if (!hasTodoTool || !withinBudget(checkContext)) return skipCheck(todoCheck)
+        context = checkContext
+      }
       usedCompaction = replayableCompaction(this.latestCompaction(), this.hiddenMemoryPath())
       for (const index of omittedToolImageIndexes(context)) {
         const result = context.messages[index]
@@ -2012,7 +2040,7 @@ export class AgentSession {
     const resolveNestedTools = (): CodingTool[] => {
       const policy = this.effectiveToolPolicy(Boolean(this.state.plan))
       if (policy.unconfirmed) return []
-      const excluded = new Set([CODEMODE_TOOL, MCP_TOOL_SEARCH_NAME, ASK_USER_QUESTION_TOOL_NAME, CRONJOB_TOOL_NAME, TEAM_TOOL])
+      const excluded = new Set([CODEMODE_TOOL, MCP_TOOL_SEARCH_NAME, ASK_USER_QUESTION_TOOL_NAME, CRONJOB_TOOL_NAME, TEAM_TOOL, TODO_WRITE_TOOL_NAME])
       const local = roundTools.filter(tool => !excluded.has(tool.name) && !tool.mcpBinding
         && (!policy.readOnly || tool.name === SUBAGENT_TOOL || readOnlyTools.has(tool.name) || this.isMemorySourceTool(tool.name))
         && (!policy.planning || tool.name === SUBAGENT_TOOL || planReadTools.has(tool.name) || this.isMemorySourceTool(tool.name)
@@ -2077,13 +2105,21 @@ export class AgentSession {
       }
       return upstream(model, context, options)
     }
-    const agent = new Agent({ stream: withModelRetry(submitSteering, retry => {
+    const retrying = withModelRetry(submitSteering, retry => {
       preview = { messages: [], activeContent: [] }
       const current = this.state.messages.find(entry => entry.id === messageId)?.message
       const incomplete = current?.role === 'assistant' && current.content.some(block => block.type === 'text' && block.text.trim())
       this.updateTask({ ...running, assistantMessageId: messageId, phase: 'model', activeTools: [],
         retry: { ...retry, ...(incomplete && { incomplete: true }) } })
-    }) })
+    })
+    const agent = new Agent({ stream: (model, context, options) => {
+      checkingTodo = todoCheck !== undefined
+      if (!checkingTodo) return retrying(model, context, options)
+      // The provider may already have received a reminder when the response stream fails.
+      todoCheck = undefined
+      reminded = true
+      return submitSteering(model, context, options)
+    } })
     const uncommittedArchives = new Map<ToolResultMessage, string>()
     const assistantEntry = (message: AssistantMessage): ConversationMessage => ({
       id: messageId, message, ...(memoryStore && !this.memoryEnabled && { memoryExcluded: true }),
@@ -2153,7 +2189,9 @@ export class AgentSession {
       }
       const assistantIndex = this.state.messages.findIndex(entry => entry.id === messageId)
       const preceding = this.state.messages.filter(entry => entry.toolCall?.assistantMessageId === messageId && entry.toolCall.contentIndex < event.contentIndex).length
-      this.updateTask(currentTask(), savedToolResult ?? this.toolResult(messageId, event), assistantIndex + 1 + preceding)
+      const result = savedToolResult ?? this.toolResult(messageId, event)
+      if (result.todoList) latestTodos = result.todoList
+      this.updateTask(currentTask(), result, assistantIndex + 1 + preceding)
       savedToolResult = undefined
     })
 
@@ -2195,13 +2233,21 @@ export class AgentSession {
     }
     const afterStep: AgentRunInput['afterStep'] = async (reply, hasTools) => {
       if (signal.aborted) return false
-      if (!this.steeringForRun(runId).length) {
-        if (!hasTools) this.steeringBoundaryClosed = true
+      const hasSteering = this.steeringForRun(runId).length > 0
+      if (hasTools) return hasSteering
+      const unchecked = !hasSteering && reply.stopReason === 'stop' && !reminded
+        && latestTodos?.some(todo => todo.status !== 'completed')
+        && roundTools.some(tool => tool.name === TODO_WRITE_TOOL_NAME)
+        && !this.toolDenial(TODO_WRITE_TOOL_NAME, {}, Boolean(this.state.plan), false)
+        ? latestTodos : undefined
+      if (!hasSteering && !unchecked) {
+        this.steeringBoundaryClosed = true
         return false
       }
-      if (!hasTools) {
-        try { saveReply(terminalEntry ?? { id: messageId, message: reply }) }
-        catch (error) { this.noteFailure(error, 'finish'); throw error }
+      try { saveReply(terminalEntry ?? { id: messageId, message: reply }) }
+      catch (error) { this.noteFailure(error, 'finish'); throw error }
+      if (unchecked) todoCheck = {
+        reply, messageId, reminder: { role: 'user', content: todoCheckPrompt(unchecked), timestamp: Date.now() },
       }
       return true
     }
@@ -2262,7 +2308,7 @@ export class AgentSession {
       let result = await agent.run({ ...nextInput(), userMessage: user.message })
       for (;;) {
         while (result.type === 'response' && result.message.stopReason === 'error' && result.message.errorCode === 'context_overflow'
-          && !recovered && !signal.aborted) {
+          && !checkingTodo && !recovered && !signal.aborted) {
           recovered = true
           if (this.options.persistence && terminalEntry) {
             try { saveReply(terminalEntry) }
@@ -2363,11 +2409,13 @@ export class AgentSession {
 
   private toolResult(messageId: string, event: Extract<AgentEvent, { type: 'tool_result' }>): ConversationMessage {
     const fileOperation = event.details.find(isFileOperation)
+    const todoList = !event.result.isError && event.result.toolName === TODO_WRITE_TOOL_NAME ? todoDetails(event.details) : undefined
     return {
       id: randomUUID(), toolCall: { assistantMessageId: messageId, contentIndex: event.contentIndex,
         ...(event.actualArguments && { actualArguments: event.actualArguments }) }, message: event.result,
       ...(event.result.isError && (event.errorCode === 'interrupted' || event.errorCode === 'permission_denied' || event.errorCode === 'hook_blocked') && { toolErrorCode: event.errorCode }),
       ...(fileOperation && { fileOperation }),
+      ...(todoList && { todoList }),
     }
   }
 
