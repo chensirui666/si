@@ -92,7 +92,7 @@ npx playwright install chromium
 npm test
 ```
 
-根 `npm test` 先构建后端并运行上述七个包的测试，再运行网页单元测试、真实 Chromium 组件测试、两种实际入口 E2E。E2E 前会执行完整构建。默认测试使用临时签名与模型配置。
+根 `npm test` 先构建后端并运行上述七个包的测试，再运行网页单元测试、真实 Chromium 组件测试、两种实际入口 E2E。根测试在前面已构建后端，进入 E2E 前只需构建网页。独立运行 `npm --prefix web run test:e2e` 时会先完整构建。默认测试使用临时签名与模型配置。
 
 真实服务商验收需显式提供已有 dotenv 文件位置，文件包含 `DEEPSEEK` 或 `DEEPSEEK_API_KEY`。Key 只读入内存，再经真实设置页面保存到测试临时目录；不改原文件、不输出 Key、不保存包含凭据的浏览器 trace。未提供时该项明确跳过，不能据此声称通过真实模型验收。
 
