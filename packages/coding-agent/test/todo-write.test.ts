@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { AssistantMessage, JsonObject, ModelContext, ModelEventStream } from '@agent-learning/model'
 import { Type } from 'typebox'
 import { expect, it, vi } from 'vitest'
@@ -21,7 +22,7 @@ const call = (id: string, name: string, args: JsonObject = {}): AssistantMessage
 const write = (id: string, todos: JsonObject[]) => call(id, 'todo_write', { todos })
 const input = (id: string) => ({ clientMessageId: id, modelId: 'deepseek-flash', text: id })
 
-type Options = Pick<ConstructorParameters<typeof AgentSession>[0], 'compaction' | 'permissionMode'>
+type Options = Pick<ConstructorParameters<typeof AgentSession>[0], 'compaction' | 'permissionMode' | 'extensions'>
 async function fixture(run: (context: Awaited<ReturnType<typeof setup>>) => Promise<void>, options?: Options) {
   const context = await setup(options)
   try { await run(context) }
@@ -31,7 +32,10 @@ async function fixture(run: (context: Awaited<ReturnType<typeof setup>>) => Prom
 async function setup(options?: Options) {
   const cwd = await mkdtemp(join(tmpdir(), 'si-todo-'))
   const summary = { id: 'todo-chat', workspaceId: 'work', name: 'Todo chat', createdAt: new Date().toISOString() }
-  const store = SessionStore.open(join(cwd, 'sessions.sqlite'))
+  const path = join(cwd, 'sessions.sqlite')
+  const store = SessionStore.open(path)
+  let storeOpen = true
+  const closeStore = () => { if (storeOpen) { storeOpen = false; store.close() } }
   store.save(summary.id, { summary })
   const requests: { context: ModelContext; reply(message: AssistantMessage): void }[] = []
   const session = new AgentSession({
@@ -51,6 +55,12 @@ async function setup(options?: Options) {
       })
       return { result: () => result, async *[Symbol.asyncIterator]() {
         const message = await result
+        if (message.failure?.kind === 'stream-read') {
+          const partial = text('I am checking the draft.', 'pending')
+          yield { type: 'start', partial }
+          yield { type: 'text_start', contentIndex: 0, partial }
+          yield { type: 'text_delta', contentIndex: 0, delta: 'I am checking the draft.', partial }
+        }
         if (message.stopReason === 'aborted' || message.stopReason === 'error') {
           yield { type: 'error', reason: message.stopReason, error: message }
         } else yield { type: 'done', reason: message.stopReason as 'stop' | 'toolUse' | 'length', message }
@@ -73,12 +83,12 @@ async function setup(options?: Options) {
   const savedTodos = () => history().messages.filter(entry => entry.message.role === 'toolResult'
     && entry.message.toolName === 'todo_write')
   return {
-    session, store, history, request, requests, savedTodos, snapshot,
+    session, store, path, summary, closeStore, history, request, requests, savedTodos, snapshot,
     reply: async (index: number, message: AssistantMessage) => (await request(index)).reply(message),
     idle: () => vi.waitFor(async () => expect((await snapshot()).running).toBeNull()),
     async close() {
       await session.close()
-      store.close()
+      closeStore()
       await rm(cwd, { recursive: true, force: true })
     },
   }
@@ -193,4 +203,117 @@ it.each(['read-only', 'plan'] as const)('does not offer the tool in %s mode', as
     await reply(0, text('Result'))
     await idle()
   }, mode === 'read-only' ? { permissionMode: mode } : undefined)
+})
+
+const compactionOptions = { compaction: { triggerTokens: 5000, keepRecentTokens: 100 } }
+
+it('keeps the original answer when permission changes during reminder preparation', async () => {
+  await fixture(async ({ session, request, requests, reply, idle, history }) => {
+    await session.submit(input('Prepare release notes'))
+    await reply(0, write('create', openTodos))
+    const draft = 'Draft is ready. '.repeat(1800)
+    await reply(1, text(draft))
+    expect((await request(2)).context.tools).toBeUndefined()
+    session.selectPermissionMode('read-only')
+    await reply(2, text('Summary'))
+    await idle()
+    expect(requests).toHaveLength(3)
+    expect(history().runs).toMatchObject([{ status: 'completed' }])
+    expect(history().messages.at(-1)?.message).toMatchObject({ stopReason: 'stop', content: [{ text: draft }] })
+  }, compactionOptions)
+})
+
+it('delivers steering accepted during reminder compaction before deciding again', async () => {
+  await fixture(async ({ session, request, reply, idle, history }) => {
+    await session.submit(input('Prepare release notes'))
+    await reply(0, write('create', openTodos))
+    await reply(1, text('Draft is ready. '.repeat(1800)))
+    expect((await request(2)).context.tools).toBeUndefined()
+    const steer = 'Include the supported route.'
+    expect(await session.submit({ ...input(steer), mode: 'steer' })).toMatchObject({ kind: 'steering' })
+    await reply(2, text('Summary'))
+    const followup = (await request(3)).context
+    expect(followup.messages.at(-1)?.content).toBe(steer)
+    expect(JSON.stringify(followup.messages)).not.toContain(reminder)
+    await reply(3, text('Added the route.'))
+    let next = await request(4)
+    if (!next.context.tools) {
+      next.reply(text('Summary after steering'))
+      next = await request(5)
+    }
+    expect(next.context.messages.at(-1)?.content).toEqual(expect.stringContaining(reminder))
+    next.reply(text('Verification remains blocked.'))
+    await idle()
+    expect(history().messages.filter(entry => entry.steering)).toHaveLength(1)
+  }, compactionOptions)
+})
+
+it('does not resend a reminder after output followed by a retryable stream failure', async () => {
+  await fixture(async ({ session, request, requests, reply, idle, history }) => {
+    await session.submit(input('Prepare release notes'))
+    await reply(0, write('create', openTodos))
+    await reply(1, text('Draft is ready.'))
+    expect((await request(2)).context.messages.at(-1)?.content).toEqual(expect.stringContaining(reminder))
+    await reply(2, { ...text('I am checking the draft.', 'error'), failure: { kind: 'stream-read', retryAt: Date.now() } })
+    await idle()
+    expect(requests).toHaveLength(3)
+    expect(history().runs).toMatchObject([{ status: 'failed' }])
+    expect(history().messages.slice(-2).map(entry => entry.message)).toMatchObject([
+      { stopReason: 'stop', content: [{ text: 'Draft is ready.' }] },
+      { stopReason: 'error', content: [{ text: 'I am checking the draft.' }] },
+    ])
+  })
+})
+
+it('restores the chat and ignores an invalid persisted checklist snapshot', async () => {
+  await fixture(async ({ session, path, summary, closeStore, reply, idle, savedTodos }) => {
+    await session.submit(input('Prepare release notes'))
+    await reply(0, write('create', openTodos))
+    await reply(1, write('replace', doneTodos))
+    await reply(2, text('Release notes verified.'))
+    await idle()
+    const receiptId = savedTodos()[1].id
+    await session.close()
+    closeStore()
+    const database = new DatabaseSync(path)
+    try {
+      database.prepare("UPDATE messages SET data = json_set(data, '$.todoList[0].status', 'unrecognized') WHERE id = ?")
+        .run(receiptId)
+    } finally { database.close() }
+
+    const restored = SessionStore.open(path)
+    try {
+      const entries = restored.loadSession(summary.id)!.messages
+      expect(entries.find(entry => entry.message.role === 'toolResult')?.todoList).toEqual(openTodos)
+      expect(entries.find(entry => entry.id === receiptId)).not.toHaveProperty('todoList')
+      expect(entries.at(-1)?.message).toMatchObject({ content: [{ text: 'Release notes verified.' }] })
+    } finally { restored.close() }
+  })
+})
+
+it('reprepares the request if steering arrives in a context hook after input collection', async () => {
+  const hookStarted = Promise.withResolvers<void>()
+  const releaseHook = Promise.withResolvers<void>()
+  const draft = 'Draft is ready.'
+  const steer = 'Mention the 202 response.'
+  await fixture(async ({ session, request, reply, idle }) => {
+    try {
+      await session.submit(input('Prepare release notes'))
+      await reply(0, write('create', openTodos))
+      await reply(1, text(draft))
+      await hookStarted.promise
+      expect(await session.submit({ ...input(steer), mode: 'steer' })).toMatchObject({ kind: 'steering' })
+    } finally { releaseHook.resolve() }
+    expect((await request(2)).context.messages.at(-1)?.content).toBe(steer)
+    await reply(2, write('done', doneTodos))
+    await reply(3, text('Finished.'))
+    await idle()
+  }, { extensions: [{ path: 'late-steer-test', entry(si) {
+    si.on('context', async ({ messages }) => {
+      const last = messages.at(-1)
+      if (last?.role !== 'assistant' || !last.content.some(block => block.type === 'text' && block.text === draft)) return
+      hookStarted.resolve()
+      await releaseHook.promise
+    })
+  } }] })
 })

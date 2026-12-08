@@ -1834,8 +1834,9 @@ export class AgentSession {
     let terminalEntry: ConversationMessage | undefined
     let savedToolResult: ConversationMessage | undefined
     let latestTodos: ConversationMessage['todoList']
-    let todoReminder: ModelContext['messages'][number] | undefined
+    let todoCheck: { reply: AssistantMessage; messageId: string; reminder: ModelContext['messages'][number] } | undefined
     let reminded = false
+    let checkingTodo = false
     let stagedSteering: Awaited<ReturnType<AgentSession['prepareSteering']>> = []
     let status: RunRecord['status'] = 'failed'
 
@@ -1917,23 +1918,23 @@ export class AgentSession {
       if (this.estimate({ ...this.configuration, messages: [] }) > inputBudget) {
         return { error: files.length ? new ProjectContextOverflow().message : '系统提示和工具定义超出当前模型容量，请切换模型。' }
       }
-      if (!scheduled && this.steeringForRun(runId).length) stagedSteering = await this.prepareSteering(model, runId, signal)
-      const staged = stagedSteering.map(({ entry }) => entry)
-      if (staged.length) todoReminder = undefined
-      const requestContext = () => {
-        const context = this.context(undefined, staged)
-        if (todoReminder) context.messages.push(todoReminder)
-        return context
+      const stageSteering = async () => {
+        stagedSteering = await this.prepareSteering(model, runId, signal)
+        if (stagedSteering.length) todoCheck = undefined
       }
+      if (!scheduled && this.steeringForRun(runId).length) await stageSteering()
+      const requestContext = () => this.context(undefined, stagedSteering.map(({ entry }) => entry))
       let context = requestContext()
-      const fingerprint = JSON.stringify(context.messages)
+      const estimated = todoCheck ? { ...context, messages: [...context.messages, todoCheck.reminder] } : context
+      const fingerprint = JSON.stringify(estimated.messages)
       const margin = Math.min(16_384, Math.floor(inputBudget / 8))
       const trigger = Math.min(this.options.compaction?.triggerTokens ?? Infinity, inputBudget - margin)
-      if (this.pressure(context, model) >= trigger && attemptedInput !== fingerprint) {
+      if (this.pressure(estimated, model) >= trigger && attemptedInput !== fingerprint) {
         attemptedInput = fingerprint
         await this.compact(model, reasoningEffort, 'auto', { ...running, assistantMessageId: messageId }, signal)
         signal.throwIfAborted()
         modelPhase()
+        if (todoCheck && this.steeringForRun(runId).length) await stageSteering()
         context = requestContext()
       }
       if (memoryStore && memorySettings?.enabled && !this.memoryUser) {
@@ -1952,11 +1953,19 @@ export class AgentSession {
 
     // Snapshot mode and executable tools together after all asynchronous preparation.
     const finalizeContext: AgentRunInput['finalizeContext'] = prepared => {
+      // Steering can arrive during compaction, memory reads, or asynchronous context hooks.
+      if (todoCheck && this.steeringForRun(runId).length) return { reprepare: true }
+      const skipCheck = (check: NonNullable<typeof todoCheck>) => {
+        todoCheck = undefined
+        this.steeringBoundaryClosed = true
+        messageId = check.messageId
+        return { stop: check.reply }
+      }
       const files = this.projectContext?.files ?? []
       configure(files)
       const base = () => ({ ...prepared, ...this.configuration, tools: this.configuration.tools })
       let context: ModelContext = base()
-      if (!withinBudget(context)) return { error: capacityError }
+      if (!withinBudget(context)) return todoCheck ? skipCheck(todoCheck) : { error: capacityError }
       if (this.memoryEnabled) {
         const baseKey = this.configKey()
         const candidate = (context: ModelContext, block: string) => ({ ...context, systemPrompt: `${context.systemPrompt ?? ''}\n\n${block}` })
@@ -1994,6 +2003,13 @@ export class AgentSession {
         // Memory data can change each round, so calibrate against the underlying task configuration.
         this.configurationKeyBeforeMemory = baseKey
         this.configuration.systemPrompt = context.systemPrompt
+      }
+      if (todoCheck) {
+        const hasTodoTool = context.tools?.some(tool => tool.name === TODO_WRITE_TOOL_NAME)
+          && !this.toolDenial(TODO_WRITE_TOOL_NAME, {}, roundPlanning, false)
+        const checkContext = { ...context, messages: [...context.messages, todoCheck.reminder] }
+        if (!hasTodoTool || !withinBudget(checkContext)) return skipCheck(todoCheck)
+        context = checkContext
       }
       usedCompaction = replayableCompaction(this.latestCompaction(), this.hiddenMemoryPath())
       for (const index of omittedToolImageIndexes(context)) {
@@ -2085,16 +2101,23 @@ export class AgentSession {
         for (const entry of entries) this.updateTask(this.state.running, entry)
         this.publishInteraction()
       }
-      if (todoReminder) reminded = true
       return upstream(model, context, options)
     }
-    const agent = new Agent({ stream: withModelRetry(submitSteering, retry => {
+    const retrying = withModelRetry(submitSteering, retry => {
       preview = { messages: [], activeContent: [] }
       const current = this.state.messages.find(entry => entry.id === messageId)?.message
       const incomplete = current?.role === 'assistant' && current.content.some(block => block.type === 'text' && block.text.trim())
       this.updateTask({ ...running, assistantMessageId: messageId, phase: 'model', activeTools: [],
         retry: { ...retry, ...(incomplete && { incomplete: true }) } })
-    }) })
+    })
+    const agent = new Agent({ stream: (model, context, options) => {
+      checkingTodo = todoCheck !== undefined
+      if (!checkingTodo) return retrying(model, context, options)
+      // The provider may already have received a reminder when the response stream fails.
+      todoCheck = undefined
+      reminded = true
+      return submitSteering(model, context, options)
+    } })
     const uncommittedArchives = new Map<ToolResultMessage, string>()
     const assistantEntry = (message: AssistantMessage): ConversationMessage => ({
       id: messageId, message, ...(memoryStore && !this.memoryEnabled && { memoryExcluded: true }),
@@ -2134,7 +2157,6 @@ export class AgentSession {
         }
         this.publish({ type: 'model', messageId, event: published })
         if (terminal) {
-          if (terminal.stopReason !== 'error' || terminal.errorCode !== 'context_overflow') todoReminder = undefined
           terminalEntry = assistantEntry(terminal)
           const saved = this.state.messages.find(entry => entry.id === messageId)
           if (saved && terminalEntry.memoryExcluded) saved.memoryExcluded = true
@@ -2222,7 +2244,9 @@ export class AgentSession {
       }
       try { saveReply(terminalEntry ?? { id: messageId, message: reply }) }
       catch (error) { this.noteFailure(error, 'finish'); throw error }
-      if (unchecked) todoReminder = { role: 'user', content: todoCheckPrompt(unchecked), timestamp: Date.now() }
+      if (unchecked) todoCheck = {
+        reply, messageId, reminder: { role: 'user', content: todoCheckPrompt(unchecked), timestamp: Date.now() },
+      }
       return true
     }
     try {
@@ -2282,7 +2306,7 @@ export class AgentSession {
       let result = await agent.run({ ...nextInput(), userMessage: user.message })
       for (;;) {
         while (result.type === 'response' && result.message.stopReason === 'error' && result.message.errorCode === 'context_overflow'
-          && !recovered && !signal.aborted) {
+          && !checkingTodo && !recovered && !signal.aborted) {
           recovered = true
           if (this.options.persistence && terminalEntry) {
             try { saveReply(terminalEntry) }

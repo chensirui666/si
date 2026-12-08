@@ -13,9 +13,12 @@ const item = Type.Object({
 
 export type TodoItem = Static<typeof item>
 
-const parameters = Type.Object({
-  todos: Type.Array(item, { description: 'The complete replacement list. Use an empty array to clear it.' }),
-}, { additionalProperties: false })
+const todoList = Type.Array(item, { description: 'The complete replacement list. Use an empty array to clear it.' })
+const parameters = Type.Object({ todos: todoList }, { additionalProperties: false })
+
+export function isTodoList(value: unknown): value is TodoItem[] {
+  return Check(todoList, value) && value.every(todo => todo.content.trim().length > 0)
+}
 
 const snapshot = Symbol('todo snapshot')
 type TodoDetails = { kind: typeof snapshot; todos: TodoItem[] }
@@ -30,7 +33,7 @@ export function createTodoWriteTool(): CodingTool {
     preserveFailure: true,
     async execute(args, { signal, recordDetails }) {
       signal.throwIfAborted()
-      if (!Check(parameters, args) || args.todos.some(todo => !todo.content.trim())) {
+      if (!Check(parameters, args) || !isTodoList(args.todos)) {
         throw new Error('Provide a todos array with non-empty content and a valid status for each item.')
       }
       const detail: TodoDetails = { kind: snapshot, todos: args.todos }

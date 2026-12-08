@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { expect, test } from './chinese-fixture'
 import { startModelServer } from './model-server'
 import { addWorkspace, authorize, observe, ready, saveKey, startBackend, stop } from './test-utils'
@@ -64,6 +65,21 @@ test('显示已确认的待办，刷新及重启后恢复，新任务接收后�
     await page.reload()
     await ready(page, observed, beforeRestart, false)
     await expect(toggle).toBeVisible()
+
+    const receipt = observed.snapshots.at(-1)?.snapshot.messages.find(entry => entry.todoList)
+    expect(receipt).toBeDefined()
+    await stop(backend.child)
+    const database = new DatabaseSync(join(directory, 'sessions.sqlite'))
+    try {
+      database.prepare("UPDATE messages SET data = json_set(data, '$.todoList[0].status', 'unrecognized') WHERE id = ?")
+        .run(receipt!.id)
+    } finally { database.close() }
+    backend = await startBackend(secret, port, provider.baseURL)
+    const beforeRecovery = observed.snapshots.length
+    await page.reload()
+    await ready(page, observed, beforeRecovery, false)
+    await expect(checklist).toHaveCount(0)
+    await expect(page.getByText('缺少完整的接口定义，逐条核对仍未完成。', { exact: true })).toBeVisible()
 
     await editor.fill('请打招呼')
     await send.click()
