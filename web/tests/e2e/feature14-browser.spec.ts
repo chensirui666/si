@@ -62,6 +62,7 @@ function controlledModel(url: () => string) {
     ['browser_click', { element: '保存', target: 'button#save' }],
     ['tool_search', { query: 'browser_snapshot', limit: 1 }],
     ['browser_snapshot', {}],
+    ['read', { path: 'index.html' }],
     ['edit', { path: 'index.html', edits: [{ oldText: 'SAVE_FAILED', newText: 'SAVED_OK' }] }],
     ['browser_navigate', {}],
     ['browser_click', { element: '保存', target: 'button#save' }],
