@@ -1,4 +1,5 @@
-import type { ModelThinkingLevel } from '@earendil-works/pi-ai'
+import type { CacheRetention, ModelThinkingLevel } from '@earendil-works/pi-ai'
+export type { CacheRetention } from '@earendil-works/pi-ai'
 import type { CredentialStatus } from '@agent-learning/credentials'
 import type { TSchema } from 'typebox'
 
@@ -7,6 +8,11 @@ export type ModelMessage = SystemMessage | UserMessage | AssistantMessage | Tool
 export type SystemMessage = {
   role: 'system'
   content: string | TextContent[]
+  /** A complete prompt and tool set. The latest snapshot replaces earlier system state. */
+  snapshot?: true
+  sections?: Record<string, string | null>
+  toolsAdded?: Tool[]
+  toolsRemoved?: { name: string }[]
   timestamp: number
 }
 
@@ -81,9 +87,13 @@ export type JsonObject = {
 }
 
 export type ModelUsage = {
+  /** Total input, including reported cache reads and writes. */
   input?: number
   output?: number
+  /** Provider-reported total, when available. */
   total?: number
+  cacheRead?: number
+  cacheWrite?: number
 }
 
 export type ModelFailureKind =
@@ -120,10 +130,29 @@ export type ModelSelection = {
 export type ModelStreamOptions = {
   signal?: AbortSignal
   reasoningEffort?: ReasoningEffort
+  sessionId?: string
+  cacheRetention?: CacheRetention
   snapshotPartials?: boolean
+  /** Checkpoints dispatch, first output and changes to reported usage. */
+  onRequestProgress?(request: ModelRequestProgress): void
+  /** Called before the terminal stream event, once per dispatched request. */
+  onRequestSettled?(request: ModelRequest): void
   onProviderStreamEvent?(data: unknown): void | Promise<void>
   onProviderResponse?(response: { status: number; headers: Record<string, string> }): void | Promise<void>
 }
+
+/** One dispatched request, including attempts that failed before returning content. */
+export type ModelRequest = Pick<AssistantMessage, 'model' | 'api' | 'provider' | 'usage'> & {
+  id: string
+  sessionId?: string
+  startedAt: number
+  firstOutputAt?: number
+  endedAt: number
+  durationMs: number
+  stopReason: ModelStopReason
+}
+
+export type ModelRequestProgress = Omit<ModelRequest, 'stopReason'> & { stopReason: 'pending' }
 
 export type ModelDiscovery = {
   models: ModelInfo[]
@@ -138,6 +167,7 @@ export type ContextEstimate = {
 }
 
 export type ModelContext = {
+  /** Legacy opening prompt and declarations. A system snapshot takes precedence on the wire. */
   systemPrompt?: string
   messages: ModelMessage[]
   tools?: Tool[]

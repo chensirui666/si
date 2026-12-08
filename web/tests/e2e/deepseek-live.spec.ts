@@ -117,7 +117,7 @@ test('真实 DeepSeek 从原图读取并准确抄出缩图中的三段小字', a
     workspacePath: join(temporary, 'workspaces.json'), webSettingsPath: join(temporary, 'settings.json'),
     modelOptions: { fetch: async (url, init) => {
       const body = fixtureRequest(url, String(init?.body))
-      if (!String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) modelRequests.push(body)
+      if (!String(body.messages[0]?.content).startsWith('Write a short, single-line title')) modelRequests.push(body)
       return globalThis.fetch(url, init)
     } },
   })
@@ -274,7 +274,7 @@ test('T1 live: 网页两次读取真实文件，显示工具结果且回答随�
     workspacePath: join(temporary, 'workspaces.json'), webSettingsPath: join(temporary, 'settings.json'),
     modelOptions: { fetch: async (url, init) => {
       const body = fixtureRequest(url, String(init?.body))
-      if (!String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) modelRequests.push(body)
+      if (!String(body.messages[0]?.content).startsWith('Write a short, single-line title')) modelRequests.push(body)
       return globalThis.fetch(url, init)
     } },
   })
@@ -327,7 +327,7 @@ for (const scenario of ['loop', 'write-once'] as const) test(`Feature6 live ${sc
     workspacePath: join(temporary, 'workspaces.json'), webSettingsPath: join(temporary, 'settings.json'),
     modelOptions: { fetch: async (url, init) => {
       const body = fixtureRequest(url, String(init?.body))
-      if (!String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) requests.push(body)
+      if (!String(body.messages[0]?.content).startsWith('Write a short, single-line title')) requests.push(body)
       return globalThis.fetch(url, init)
     } },
   })

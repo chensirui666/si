@@ -251,7 +251,8 @@ describe('DeepSeek Flash Messages', () => {
       { type: 'text', text: '你好' },
       { type: 'toolCall', id: 'call-1', name: 'read', arguments: { a: 1 } },
     ])
-    expect(result).toMatchObject({ stopReason: 'toolUse', responseId: 'response-1', responseModel: 'reported-model', usage: { input: 12, output: 7, total: 19 } })
+    expect(result).toMatchObject({ stopReason: 'toolUse', responseId: 'response-1', responseModel: 'reported-model' })
+    expect(result.usage).toEqual({ input: 12, output: 7 })
     expect(result.durationMs).toBeGreaterThanOrEqual(0)
     expect(await resultPromise).toBe(result)
     expect(events.at(-1)).toEqual({ type: 'done', reason: 'toolUse', message: result })
@@ -944,6 +945,8 @@ it('sends the selected thinking level to Gemini 4 Hydrogen and records the respo
     return response([{
       modelVersion: 'gemini-4-hydrogen',
       candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
+      usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 3, thoughtsTokenCount: 2, totalTokenCount: 125,
+        ...(sent.length === 1 && { cachedContentTokenCount: 0 }) },
     }], false)
   })
   try {
@@ -959,6 +962,8 @@ it('sends the selected thinking level to Gemini 4 Hydrogen and records the respo
     ])
     expect(low).toMatchObject({ model: 'gemini-4-hydrogen', responseModel: 'gemini-4-hydrogen', stopReason: 'stop' })
     expect(high.responseModel).toBe(low.responseModel)
+    expect(low.usage).toEqual({ input: 120, output: 5, total: 125, cacheRead: 0 })
+    expect(high.usage).toEqual({ input: 120, output: 5, total: 125 })
   } finally { vi.unstubAllGlobals() }
 })
 
@@ -1193,4 +1198,355 @@ it('takes a per-delta snapshot for message Hooks even when the consumer is behin
   expect(events.flatMap(event => event.type === 'text_delta' ? [[event.delta, event.partial.content[0]]] : [])).toEqual([
     ['早', { type: 'text', text: '早' }], ['上', { type: 'text', text: '早上' }],
   ])
+})
+
+const readTool = { name: 'read', description: 'Read a file.', parameters: Type.Object({ path: Type.String() }) }
+const issueTool = { name: 'issue_read', description: 'Read a ticket.', parameters: Type.Object({ id: Type.Number() }) }
+const issueV2 = { ...issueTool, description: 'Read an issue.' }
+const opening: modelApi.SystemMessage = {
+  role: 'system', snapshot: true, content: 'Session instructions.', sections: { rules: '<rules>Original rules.</rules>' },
+  toolsAdded: [readTool], timestamp: 0,
+}
+const added: modelApi.SystemMessage = { role: 'system', content: '', toolsAdded: [issueTool], timestamp: 4 }
+const removed: modelApi.SystemMessage = { role: 'system', content: '', toolsRemoved: [{ name: issueTool.name }], timestamp: 7 }
+const enableIssue = { type: 'tool_addition', tool: { type: 'tool_reference', name: issueTool.name } }
+
+function callHistory(model: ModelInfo, tool: modelApi.Tool, id: string): modelApi.ModelMessage[] {
+  return [
+    { role: 'assistant', model: model.id, api: model.api, provider: model.provider, stopReason: 'toolUse', timestamp: 2,
+      content: [{ type: 'toolCall', id, name: tool.name, arguments: {} }] },
+    { role: 'toolResult', toolCallId: id, toolName: tool.name, content: [{ type: 'text', text: 'Historical result' }], isError: false, timestamp: 3 },
+  ]
+}
+
+type RequestBody = {
+  system?: { type: string; text: string; cache_control?: unknown }[]
+  tools?: Record<string, unknown>[]
+  messages: WireMessage[]
+}
+
+function messageBlocks(request: RequestBody, role?: string) {
+  return request.messages.filter(message => !role || message.role === role)
+    .flatMap(message => typeof message.content === 'string' ? [] : message.content)
+}
+
+const inputWithOpening = [opening, ...context.messages]
+
+it('anchors Flash activation to the right tool batch when call IDs repeat', async () => {
+  let request!: RequestBody
+  const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
+    request = JSON.parse(String(init?.body))
+    return messagesResponse([messagesStart(), ...textFrames('ok'), ...messagesEnd()])
+  } })
+  const firstBatch = callHistory(selected, readTool, '1')
+  const secondBatch = callHistory(selected, readTool, '1')
+  const followup = { role: 'user' as const, content: 'Follow-up after the second batch.', timestamp: 5 }
+  await run(selected, { messages: [...inputWithOpening, ...firstBatch, ...context.messages, ...secondBatch, added, followup] }).result()
+
+  expect(request.messages.map(message => message.role)).toEqual(['user', 'assistant', 'user', 'user', 'assistant', 'user', 'system', 'user'])
+  expect(request.messages[2].content).toMatchObject([toolResultBlock('1', 'Historical result')])
+  expect(request.messages.slice(-3)).toMatchObject([
+    { role: 'user', content: [toolResultBlock('1', 'Historical result')] },
+    { role: 'system', content: [enableIssue] },
+    { role: 'user', content: [{ type: 'text', text: followup.content }] },
+  ])
+})
+
+it('keeps Flash activation after the original batch when Pi rewrites an OpenAI Responses call ID', async () => {
+  let request!: RequestBody
+  const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
+    request = JSON.parse(String(init?.body))
+    return messagesResponse([messagesStart(), ...textFrames('ok'), ...messagesEnd()])
+  } })
+  const responses = modelApi.findModel('chat-latest', 'openai')!
+  const id = 'call_search|fc_' + 'a'.repeat(80)
+  const followup = { role: 'user' as const, content: 'Follow-up after the search.', timestamp: 5 }
+  const search = { ...readTool, name: 'tool_search' }
+  await run(selected, { messages: [...inputWithOpening, ...callHistory(selected, readTool, 'earlier'),
+    ...context.messages, ...callHistory(responses, search, id), added, followup] }).result()
+
+  const rewrittenId = 'call_search_fc_' + 'a'.repeat(49)
+  expect(request.messages.slice(-4)).toMatchObject([
+    { role: 'assistant', content: [{ type: 'tool_use', id: rewrittenId, name: 'tool_search' }] },
+    { role: 'user', content: [toolResultBlock(rewrittenId, 'Historical result')] },
+    { role: 'system', content: [enableIssue] },
+    { role: 'user', content: [{ type: 'text', text: followup.content }] },
+  ])
+})
+
+it('04, 11, 17: Claude keeps the opening and natively adds, replaces and removes tools in history', async () => {
+  const claude = modelApi.findModel('claude-sonnet-5-5', 'anthropic')!
+  const requests: RequestBody[] = []
+  const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
+    requests.push(JSON.parse(String(init?.body)))
+    return messagesResponse([messagesStart(), ...textFrames('ok'), ...messagesEnd()])
+  } })
+  const original = [...inputWithOpening, ...callHistory(claude, readTool, 'toolu_read')]
+  const withAddition = [...original, added]
+  const withCall = [...withAddition, ...callHistory(claude, issueTool, 'toolu_issue'), ...context.messages]
+  const replacement = { ...removed, toolsAdded: [issueV2] }
+  const schemaChange = { ...replacement, toolsAdded: [{ ...issueV2, parameters: Type.Object({ ticket_code: Type.String() }) }] }
+  for (const messages of [original, withAddition, [...withCall, replacement], [...withCall, replacement, removed], [...withCall, schemaChange]]) {
+    const result = await run(claude, { messages }, { cacheRetention: 'long', sessionId: 'claude-session' }).result()
+    expect(result.stopReason).toBe('stop')
+  }
+  for (const payload of requests) {
+    expect(payload.system).toEqual(requests[0].system)
+    expect(payload.tools).toEqual(requests[0].tools)
+  }
+  expect(requests[0].system?.[0]).toMatchObject({ cache_control: { type: 'ephemeral', ttl: '1h' } })
+  expect(requests[0].tools?.map(tool => tool.name)).toContain('read')
+  expect(requests[0].tools?.map(tool => tool.name)).not.toContain('issue_read')
+  const additions = (request: RequestBody) => messageBlocks(request, 'system').filter(block => block.type === 'tool_addition')
+  const definition = (description: string) => ({ type: 'tool_addition', tool: { type: 'tool_definition',
+    definition: { name: 'issue_read', description, input_schema: { type: 'object', properties: { id: { type: 'number' } }, required: ['id'] } } } })
+  expect(additions(requests[1])).toMatchObject([definition(issueTool.description)])
+  expect(additions(requests[2])).toMatchObject([definition(issueTool.description), definition(issueV2.description)])
+  expect(messageBlocks(requests[3], 'system').filter(block => block.type === 'tool_removal')).toMatchObject([
+    { type: 'tool_removal', tool: { type: 'tool_reference', name: 'issue_read' } },
+  ])
+  expect(messageBlocks(requests[3], 'assistant')).toContainEqual(expect.objectContaining({ type: 'tool_use', id: 'toolu_issue' }))
+  expect(messageBlocks(requests[3], 'user')).toContainEqual(expect.objectContaining({ type: 'tool_result', tool_use_id: 'toolu_issue' }))
+  expect(additions(requests[4]).at(-1)).toMatchObject({ tool: { definition: {
+    name: issueV2.name, description: issueV2.description, input_schema: { required: ['ticket_code'], properties: { ticket_code: { type: 'string' } } },
+  } } })
+})
+
+it('05, 12, 17, 34: Flash loads after results and rebuilds stale tool definitions while keeping session routing', async () => {
+  const requests: { body: RequestBody; sessionId: string | null }[] = []
+  const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
+    requests.push({ body: JSON.parse(String(init?.body)), sessionId: new Headers(init?.headers).get('x-deepseek-harness-session-id') })
+    return messagesResponse([messagesStart(), ...textFrames('ok'), ...messagesEnd()])
+  } })
+  const original = [...inputWithOpening, ...callHistory(selected, readTool, 'read-1')]
+  const withAddition = [...original, added]
+  const withCall = [...withAddition, ...callHistory(selected, issueTool, 'issue-1'), ...context.messages]
+  const updatedSchema = { ...issueV2, parameters: Type.Object({ ticket_code: Type.String() }) }
+  for (const messages of [original, withAddition, withAddition, [...withCall, removed],
+    [...withCall, { ...added, toolsAdded: [issueV2] }], [...withCall, { ...added, toolsAdded: [updatedSchema] }]]) {
+    expect(await run(selected, { messages }, { cacheRetention: 'long', sessionId: 'flash-session' }).result()).toMatchObject({ stopReason: 'stop' })
+  }
+  await run(selected, { messages: inputWithOpening }, { cacheRetention: 'none', sessionId: 'auxiliary' }).result()
+  const [before, enabled, replay, deleted, updated, replacedSchema] = requests.map(request => request.body)
+  expect(requests.map(request => request.sessionId)).toEqual([...Array(6).fill('flash-session'), 'auxiliary'])
+  for (const { body } of requests) {
+    expect(body.system).toEqual(before.system)
+    expect(JSON.stringify(body)).not.toContain('cache_control')
+  }
+  expect(enabled.tools).toMatchObject([before.tools![0], { name: 'issue_read', description: issueTool.description,
+    input_schema: issueTool.parameters, defer_loading: true }])
+  expect(enabled.messages.slice(0, before.messages.length)).toEqual(before.messages)
+  expect(enabled.messages.slice(-2)).toMatchObject([
+    { role: 'user', content: [toolResultBlock('read-1', 'Historical result')] },
+    { role: 'system', content: [enableIssue] },
+  ])
+  expect(enabled).toEqual(replay)
+  expect(deleted.tools).toEqual(before.tools)
+  expect(updated.tools).toMatchObject([before.tools![0], { name: 'issue_read', description: issueV2.description, input_schema: issueV2.parameters }])
+  expect(updated.tools?.[1]).not.toHaveProperty('defer_loading')
+  expect(replacedSchema.tools).toMatchObject([before.tools![0], { name: issueTool.name, input_schema: updatedSchema.parameters }])
+  for (const body of [deleted, updated, replacedSchema]) {
+    expect(messageBlocks(body).filter(block => block.type === 'tool_addition')).toEqual([])
+    expect(messageBlocks(body, 'assistant')).toContainEqual(expect.objectContaining({ type: 'tool_use', id: 'issue-1' }))
+    expect(messageBlocks(body, 'user')).toContainEqual(expect.objectContaining({ type: 'tool_result', tool_use_id: 'issue-1' }))
+  }
+})
+
+it('30, 32 model layer: Flash removes stale MCP disclosures and restores write access against the read-only opening', async () => {
+  const edit = { name: 'edit', description: 'Edit a file.', parameters: Type.Object({}) }
+  const readonly: modelApi.SystemMessage = { ...opening, content: 'Read-only session.', sections: {} }
+  const messages = [{ ...opening, sections: { mcp: '<mcp_servers>Old server.</mcp_servers>' }, toolsAdded: [readTool, edit] },
+    ...context.messages, ...callHistory(selected, edit, 'old-edit'), added,
+    ...callHistory(selected, issueTool, 'old-mcp'), readonly, ...context.messages]
+  const requests: RequestBody[] = []
+  const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
+    requests.push(JSON.parse(String(init?.body)))
+    return messagesResponse([messagesStart(), ...textFrames('ok'), ...messagesEnd()])
+  } })
+  await run(selected, { messages }).result()
+  await run(selected, { messages: [...messages, { role: 'system', content: '', timestamp: 7,
+    sections: { writes: '<writes>Use edit for file changes.</writes>' }, toolsAdded: [edit] }] }).result()
+  expect(requests[0].system).toEqual([{ type: 'text', text: 'Read-only session.' }])
+  expect(requests[0].tools?.map(tool => tool.name)).toEqual([readTool.name])
+  expect(messageBlocks(requests[0], 'system')).toEqual([])
+  expect(messageBlocks(requests[0], 'assistant')).toContainEqual(expect.objectContaining({ type: 'tool_use', id: 'old-mcp' }))
+  expect(messageBlocks(requests[0], 'user')).toContainEqual(expect.objectContaining({ type: 'tool_result', tool_use_id: 'old-mcp' }))
+  expect(requests[1].system).toEqual(requests[0].system)
+  expect(requests[1].messages.slice(0, -1)).toEqual(requests[0].messages)
+  expect(requests[1].tools).toMatchObject([requests[0].tools![0], { name: 'edit', defer_loading: true }])
+  expect(requests[1].messages.at(-1)).toMatchObject({ role: 'system', content: [
+    { type: 'text', text: expect.stringContaining('Use edit for file changes.') },
+    { type: 'tool_addition', tool: { type: 'tool_reference', name: 'edit' } },
+  ] })
+})
+
+it('36, 37: DeepSeek Pro folds Flash history into current tools and named prompt sections', async () => {
+  const pro = modelApi.findModel('deepseek-v4-pro')!
+  const requests: RequestBody[] = []
+  const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
+    requests.push(JSON.parse(String(init?.body)))
+    return response([chunk({ content: 'ok' }), chunk({}, 'stop')])
+  } })
+  const enabled = [...inputWithOpening, added, ...callHistory(selected, issueTool, 'flash-issue'), ...context.messages,
+    { role: 'system' as const, content: '', sections: { rules: '<rules>New rules.</rules>' }, timestamp: 6 }]
+  for (const messages of [enabled, [...enabled, removed]]) {
+    expect(await run(pro, { messages }, { reasoningEffort: 'max' }).result()).toMatchObject({ stopReason: 'stop' })
+  }
+  expect(requests.map(body => body.tools?.map(tool => recordToolName(tool)))).toEqual([['read', 'issue_read'], ['read']])
+  for (const body of requests) {
+    expect(body.messages.filter(message => message.role === 'system')).toMatchObject([
+      { content: 'Session instructions.\n\n<rules>New rules.</rules>' },
+    ])
+    expect(body.messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: 'assistant', tool_calls: [expect.objectContaining({ id: 'flash-issue' })] }),
+      expect.objectContaining({ role: 'tool', tool_call_id: 'flash-issue' }),
+    ]))
+    expect(JSON.stringify(body)).not.toMatch(/tool_addition|tool_removal|defer_loading|Original rules/)
+  }
+})
+
+function recordToolName(tool: Record<string, unknown>) {
+  return (tool.function as { name: string }).name
+}
+
+it.each([
+  [{ input_tokens: 300, cache_read_input_tokens: 600, cache_creation_input_tokens: 100, output_tokens: 15 },
+    { input: 1000, cacheRead: 600, cacheWrite: 100, output: 15 }],
+  [{ input_tokens: 400, cache_read_input_tokens: 600, cache_creation_input_tokens: 0, output_tokens: 0 },
+    { input: 1000, cacheRead: 600, cacheWrite: 0, output: 0 }],
+  [{ input_tokens: 120 }, { input: 120 }],
+  [{ input_tokens: 120, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, { input: 120, cacheRead: 0, cacheWrite: 0 }],
+  [{ input_tokens: 0, cache_read_input_tokens: 0, total_tokens: 0 }, { input: 0, cacheRead: 0, total: 0 }],
+])('38, 39: projects Messages raw usage %j', async (raw, expected) => {
+  const onRequestSettled = vi.fn()
+  const run = modelApi.createModelStream(credentials, { fetch: async () => messagesResponse([messagesStart(raw as Record<string, number>), ...messagesEnd()]) })
+  expect((await run(selected, context, { onRequestSettled }).result()).usage).toEqual(expected)
+  expect(onRequestSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ usage: expected, stopReason: 'stop' }))
+})
+
+it.each([
+  [{ prompt_tokens: 1000, prompt_cache_hit_tokens: 600 }, { completion_tokens: 20, total_tokens: 1020 }, { input: 1000, cacheRead: 600, output: 20, total: 1020 }],
+  [{ prompt_tokens: 1000, prompt_tokens_details: { cached_tokens: 600, cache_write_tokens: 100 } },
+    { completion_tokens: 20, prompt_tokens_details: { cached_tokens: 0 } }, { input: 1000, cacheRead: 0, cacheWrite: 100, output: 20 }],
+  [{ prompt_tokens: 0, cached_tokens: 0 }, { completion_tokens: 0, total_tokens: 0 }, { input: 0, cacheRead: 0, output: 0, total: 0 }],
+])('38, 39: merges DeepSeek Pro usage frames without adding cached input twice', async (first, last, expected) => {
+  const pro = modelApi.findModel('deepseek-v4-pro')!
+  const run = modelApi.createModelStream(credentials, { fetch: async () => response([
+    { ...chunk({ content: 'ok' }), usage: first },
+    { ...chunk({}, 'stop'), usage: last },
+  ]) })
+  expect((await run(pro, context).result()).usage).toEqual(expected)
+})
+
+it.each([
+  ['text', blockStart(0, { type: 'text', text: '' }), blockDelta(0, { type: 'text_delta', text: '' }), blockDelta(0, { type: 'text_delta', text: 'Hello' })],
+  ['thinking', blockStart(0, { type: 'thinking', thinking: '', signature: '' }), blockDelta(0, { type: 'thinking_delta', thinking: '' }), blockDelta(0, { type: 'thinking_delta', thinking: 'Consider' })],
+  ['tool call', { type: 'ping' }, { type: 'ping' }, toolStart(0, 'read-call', 'read')],
+] as const)('measures the first nonempty %s fragment from dispatch', async (kind, start, empty, fragment) => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance'] })
+  vi.setSystemTime(1000)
+  const onRequestSettled = vi.fn()
+  const run = modelApi.createModelStream({ readApiKey: async () => {
+    vi.advanceTimersByTime(400)
+    return 'test-private-key'
+  } }, { fetch: async () => {
+    vi.advanceTimersByTime(200)
+    return messagesResponse([messagesStart({ input_tokens: 120 }), start, empty, fragment, blockStop(0), ...messagesEnd()])
+  } })
+  expect((await run(selected, context, { onRequestSettled, onProviderStreamEvent: () => {
+    vi.advanceTimersByTime(100)
+  } }).result()).stopReason).toBe('stop')
+  const firstOutputAt = kind === 'tool call' ? 1700 : 1900
+  expect(onRequestSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    id: expect.any(String), startedAt: 1400, firstOutputAt, endedAt: firstOutputAt + 400, durationMs: firstOutputAt - 1000,
+    usage: { input: 120 }, stopReason: 'stop',
+  }))
+})
+
+it('settles only dispatched calls, keeping reported usage on cancellation and using a fresh ID on retry', async () => {
+  const controller = new AbortController()
+  const onRequestSettled = vi.fn<(request: modelApi.ModelRequest) => void>()
+  const fetcher = vi.fn(async () => messagesResponse([
+    messagesStart({ input_tokens: 100, cache_read_input_tokens: 0 }), ...textFrames('Hello'), ...messagesEnd(),
+  ]))
+  const run = modelApi.createModelStream(credentials, { fetch: fetcher })
+  const aborted = AbortSignal.abort()
+  await run(selected, context, { signal: aborted, onRequestSettled }).result()
+  expect(fetcher).not.toHaveBeenCalled()
+  expect(onRequestSettled).not.toHaveBeenCalled()
+  const option = { onRequestSettled, sessionId: 'conversation' }
+  const canceled = await run(selected, context, { ...option, signal: controller.signal, onProviderStreamEvent: value => {
+    if ((value as MessagesEvent).type === 'message_start') controller.abort()
+  } }).result()
+  fetcher.mockImplementationOnce(async () => new Response('{}', { status: 500 }))
+  const failed = await run(selected, context, option).result()
+  const finished = await run(selected, context, option).result()
+  expect([canceled.stopReason, failed.stopReason, finished.stopReason]).toEqual(['aborted', 'error', 'stop'])
+  const [first, second, last] = onRequestSettled.mock.calls.map(([request]) => request)
+  expect(new Set([first.id, second.id, last.id]).size).toBe(3)
+  expect(onRequestSettled.mock.calls.map(([request]) => request.sessionId)).toEqual(Array(3).fill('conversation'))
+  expect(first).toMatchObject({ stopReason: 'aborted', usage: { input: 100, cacheRead: 0 } })
+  expect(first.firstOutputAt).toBeUndefined()
+  expect(second).toMatchObject({ stopReason: 'error', usage: undefined, firstOutputAt: undefined })
+  expect(last).toMatchObject({ stopReason: 'stop', usage: { input: 100, cacheRead: 0 }, firstOutputAt: expect.any(Number) })
+})
+
+it('settles both HTTP requests when Pi downgrades a rejected Claude strict tool declaration', async () => {
+  const claude = modelApi.findModel('claude-sonnet-5-5', 'anthropic')!
+  const calls: RequestBody[] = []
+  const onRequestSettled = vi.fn<(request: modelApi.ModelRequest) => void>()
+  const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
+    calls.push(JSON.parse(String(init?.body)))
+    if (calls.length === 1) return new Response(JSON.stringify({
+      type: 'error', error: { type: 'invalid_request_error', message: 'The compiled grammar is too large' },
+    }), { status: 400, headers: { 'content-type': 'application/json' } })
+    return messagesResponse([messagesStart({ input_tokens: 25 }), ...textFrames('ok'), ...messagesEnd()])
+  } })
+  const tools = [{ ...readTool, constrainedSampling: { type: 'json_schema', strict: 'prefer' } as const }]
+  expect((await run(claude, { ...context, tools }, { onRequestSettled }).result()).stopReason).toBe('stop')
+  expect(calls).toHaveLength(2)
+  expect(calls[0].tools?.[0]).toHaveProperty('strict', true)
+  expect(calls[1].tools?.[0]?.strict).not.toBe(true)
+  const [rejected, accepted] = onRequestSettled.mock.calls.map(([request]) => request)
+  expect(rejected).toMatchObject({ stopReason: 'error', usage: undefined })
+  expect(accepted).toMatchObject({ stopReason: 'stop', usage: { input: 25 } })
+  expect(rejected.id).not.toBe(accepted.id)
+  expect(rejected.endedAt).toBeLessThanOrEqual(accepted.startedAt)
+})
+
+it('tracks actual Gemini HTTP dispatches and keeps cached token reports distinct from omission', async () => {
+  const server = createServer((request, response) => {
+    request.resume()
+    request.on('end', () => {
+      response.setHeader('content-type', 'text/event-stream')
+      const read = request.url?.includes('gemini-4-hydrogen') ? { cachedContentTokenCount: 0 } : {}
+      for (const data of [
+        { usageMetadata: { promptTokenCount: 120, ...read }, candidates: [{ content: { role: 'model', parts: [{ text: 'Hello' }] } }] },
+        { usageMetadata: { candidatesTokenCount: 3, thoughtsTokenCount: 2, totalTokenCount: 125 }, candidates: [{ finishReason: 'STOP' }] },
+      ]) {
+        response.write('data: ' + JSON.stringify(data) + '\n\n')
+      }
+      response.end()
+    })
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    const baseURL = 'http://127.0.0.1:' + (server.address() as { port: number }).port
+    const run = modelApi.createModelStream(credentials, { baseURL })
+    const modelIds = ['gemini-4-hydrogen', 'gemini-3.7-flash']
+    await Promise.all(modelIds.map(async (modelId, index) => {
+      const model = modelApi.findModel(modelId, 'google')!
+      const onRequestSettled = vi.fn()
+      const result = await run(model, context, { sessionId: modelId, onRequestSettled }).result()
+      const expected = { input: 120, output: 5, total: 125, ...(index === 0 && { cacheRead: 0 }) }
+      expect(result.usage).toEqual(expected)
+      expect(onRequestSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        model: modelId, sessionId: modelId, startedAt: expect.any(Number), firstOutputAt: expect.any(Number), usage: expected,
+      }))
+    }))
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+  }
 })

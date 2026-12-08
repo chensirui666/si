@@ -5,6 +5,11 @@ const sessionId = 'session-a'
 const initialState = { ...disconnected, sessionId }
 const empty = { seq: 0, permissionMode: 'normal' as const, messages: [], running: null, compactions: [], contextUsage: null, activeContent: [] }
 const ready = () => applyFrame(initialState, { type: 'snapshot', sessionId, subscriptionId: 'current', snapshot: empty }, 'current').state
+const modelUsage = {
+  turns: 1, steps: 2, requests: 3, llmMs: 6400, averageFirstOutputMs: 1000, outputTokensPerSecond: 45,
+  inputTokens: 150, outputTokens: 53, cacheReadTokens: 60, cacheWriteTokens: 4, cacheHitRate: 0.6,
+  cacheCoverage: { requests: 2, inputTokens: 100 },
+}
 
 describe('conversation state', () => {
   it('目标更新使用订阅序号，结束结论只追加一次，空值移除目标', () => {
@@ -71,6 +76,37 @@ describe('conversation state', () => {
     expect(applyFrame(state, { ...accepted, update: { ...accepted.update, seq: 2 } }, 'current').resubscribe).toBe(true)
     expect(applyFrame(state, { ...accepted, update: { seq: 1, change: { type: 'model', messageId: 'two', event: { type: 'text_delta', contentIndex: 0, delta: 'hello' } } } }, 'current').resubscribe).toBe(true)
   })
+})
+
+it('累计用量来自当前会话的快照和有序更新，重连采用累计原值', () => {
+  const scope = { sessionId, subscriptionId: 'current' }
+  const snapshot = { type: 'snapshot', ...scope, snapshot: { ...empty, modelUsage } }
+  const state = applyFrame(initialState, snapshot, 'current').state
+  expect(state.snapshot?.modelUsage).toEqual(modelUsage)
+
+  const reported = { ...modelUsage, cacheReadTokens: 0, cacheWriteTokens: null, cacheHitRate: 0 }
+  const frame = { type: 'update', ...scope, update: { seq: 1, modelUsage: reported, change: { type: 'task', running: null } } }
+  expect(applyFrame(state, { ...frame, sessionId: 'session-b' }, 'current').state).toBe(state)
+  expect(applyFrame(state, { ...frame, subscriptionId: 'old' }, 'current').state).toBe(state)
+  const updated = applyFrame(state, frame, 'current').state
+  expect(updated.snapshot?.modelUsage).toEqual(reported)
+  expect(applyFrame(updated, frame, 'current').state).toBe(updated)
+
+  const invalid = { ...frame, update: { ...frame.update, seq: 2, modelUsage: { ...reported, cacheHitRate: Infinity } } }
+  expect(applyFrame(updated, invalid, 'current')).toEqual({ state: updated, resubscribe: true })
+  const reconnect = { ...snapshot, subscriptionId: 'reconnected', snapshot: { ...snapshot.snapshot, modelUsage: reported } }
+  const connected = applyFrame({ ...updated, connection: 'awaitingSnapshot' }, reconnect, 'reconnected').state
+  expect(connected.snapshot?.modelUsage).toEqual(reported)
+})
+
+it('隐藏系统快照与增量不会被接收到展示历史', () => {
+  const hidden = { id: 'sys', message: { role: 'system', content: 'Hidden system data', timestamp: 1, snapshot: true } }
+  const user = { id: 'user', message: { role: 'user', content: '用户正文', timestamp: 2 } }
+  const scope = { sessionId, subscriptionId: 'current' }
+  const state = applyFrame(initialState, { type: 'snapshot', ...scope, snapshot: { ...empty, messages: [hidden, user] } }, 'current').state
+  expect(state.snapshot?.messages).toEqual([user])
+  const frame = { type: 'update', ...scope, update: { seq: 1, change: { type: 'task', running: null, message: hidden } } }
+  expect(applyFrame(state, frame, 'current')).toEqual({ state, resubscribe: true })
 })
 
 it('完整应用三类块、块终值和最终回复，不提前读取或重复累积内容', () => {
@@ -223,7 +259,9 @@ it('accepted 的任务编号不属于所收用户时重取快照', () => {
 })
 
 it('独立压缩记录与容量按序更新，成功收尾仍忙碌，重复帧不产生第二条记录', () => {
-  let state = ready()
+  let state = applyFrame(initialState, {
+    type: 'snapshot', sessionId, subscriptionId: 'current', snapshot: { ...empty, modelUsage },
+  }, 'current').state
   const running = { kind: 'compaction', runId: 'c1', phase: 'compaction' }
   const record = { id: 'c1', clientMessageId: 'draft', trigger: 'manual', status: 'running', startedAt: 1 }
   const push = (seq: number, change: unknown, contextUsage?: unknown) => applyFrame(state, { type: 'update', sessionId, subscriptionId: 'current', update: { seq, change, ...(contextUsage === undefined ? {} : { contextUsage }) } }, 'current')
@@ -240,6 +278,7 @@ it('独立压缩记录与容量按序更新，成功收尾仍忙碌，重复帧�
   state = result.state
   expect(state.snapshot?.compactions).toEqual([withFiles])
   expect(state.snapshot?.contextUsage).toEqual(capacity)
+  expect(state.snapshot?.modelUsage).toEqual(modelUsage)
   expect(state.snapshot?.messages).toEqual([])
   expect(push(2, { type: 'compaction', record: success, running }).state).toBe(state)
   result = push(3, { type: 'task', running: null })

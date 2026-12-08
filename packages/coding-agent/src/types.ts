@@ -1,5 +1,6 @@
 import type { GoalCheck, GoalRun, GoalView } from './goals.js'
 import type { AssistantMessage, JsonObject, ModelMessage, ModelUsage, ModelFailureKind, ContextEstimate, ModelSelection, ToolCall } from '@agent-learning/model'
+import type { SessionModelUsage } from './model-usage.js'
 
 import type { ExtensionMessage } from './extensions/runtime.js'
 import type { SkillInvocation } from './skills.js'
@@ -26,13 +27,14 @@ type ToolLocation = {
 
 export type ConversationMessage = {
   id: string
-  memoryExcluded?: true // Assistant output generated with the memory-disabled model view.
+  memoryExcluded?: true // Model output or goal guidance produced without long-term memory.
   clientMessageId?: string
   steering?: true
   goalContinuation?: true
   agentSource?: AgentInputSource
   runId?: string
   toolCall?: ToolLocation
+  mcpActivationFor?: string
   toolErrorCode?: string
   imageOmitted?: true
   skillInvocation?: SkillInvocation
@@ -121,6 +123,7 @@ export type ConversationSnapshot = Partial<SubagentView> & {
   activeContent: ActiveContent[]
   compactions: CompactionRecord[]
   contextUsage: ContextUsage | null
+  modelUsage?: SessionModelUsage
   runs?: RunRecord[]
   saveFailures?: SaveFailure[]
   nestedToolCalls?: NestedToolCallRecord[]
@@ -129,6 +132,7 @@ export type ConversationSnapshot = Partial<SubagentView> & {
 export type ConversationUpdate = {
   seq: number
   contextUsage?: ContextUsage | null
+  modelUsage?: SessionModelUsage
   modelSelection?: ModelSelection
   run?: RunRecord
   saveFailure?: SaveFailure

@@ -6,7 +6,7 @@
 
 ## 位置
 
-[`buildModelHistory`](../../../packages/coding-agent/src/compaction.ts#L25-L36) 把这条 `UserMessage.content` 放在 `ModelContext.messages` 的最前面。[`AgentSession.context`](../../../packages/coding-agent/src/agent-session.ts#L91-L93) 用这份消息历史发起普通任务请求。
+普通任务通过 `AgentSession.contextFromHistory` 组装消息。旧摘要可以回填时，`buildModelHistory` 把这条 `UserMessage` 放在 `ModelContext.messages` 最前面。关闭长期记忆时，只有确认生成时已关闭长期记忆的摘要才能继续回填。 [会话组装](../../../packages/coding-agent/src/agent-session.ts#L1467) · [历史与摘要](../../../packages/coding-agent/src/compaction.ts#L241)
 
 ```ts
 const message: UserMessage = {
@@ -19,7 +19,7 @@ const message: UserMessage = {
 ## 原文
 
 ```text
-此处之前的对话历史已压缩为以下摘要：
+Earlier conversation is summarized below. Continue from the recent messages and apply any newer corrections.
 
 <summary>
 ${summary}

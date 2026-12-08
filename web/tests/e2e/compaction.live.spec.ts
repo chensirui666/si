@@ -84,7 +84,7 @@ test('Feature7/10 live 68/21：两次压缩并实测用量，服务重启后继�
     workspacePath: join(temporary, 'workspaces.json'), webSettingsPath: join(temporary, 'settings.json'),
     modelOptions: { fetch: async (url, init) => {
       const body = fixtureRequest(url, String(init?.body))
-      if (!String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) requests.push(body as WireRequest)
+      if (!String(body.messages[0]?.content).startsWith('Write a short, single-line title')) requests.push(body as WireRequest)
       return globalThis.fetch(url, init)
     } },
   })
@@ -300,7 +300,7 @@ test('Feature8 live 38–39: 两段会话按各自的真实文件和历史接续
     workspacePath: join(temporary, 'workspaces.json'), webSettingsPath: join(temporary, 'settings.json'),
     modelOptions: { fetch: async (url, init) => {
       const body = fixtureRequest(url, String(init?.body))
-      if (!String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) requests.push(body as WireRequest)
+      if (!String(body.messages[0]?.content).startsWith('Write a short, single-line title')) requests.push(body as WireRequest)
       return globalThis.fetch(url, init)
     } },
   })

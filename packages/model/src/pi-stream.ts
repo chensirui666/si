@@ -4,31 +4,14 @@ import type { AssistantMessage as PiMessage } from '@earendil-works/pi-ai'
 import { isContextOverflow } from '@earendil-works/pi-ai/utils/overflow'
 import { toPiContext } from './context.js'
 import { piModels } from './catalog.js'
-import { deepSeekMessagesPayload, isDeepSeekMessages, trackDeepSeekMessages } from './deepseek-messages.js'
+import { isDeepSeekMessages, prepareDeepSeekMessages, trackDeepSeekMessages } from './deepseek-messages.js'
 import { classifyModelFailure, observeModelFetch, providerCodes, record } from './model-failure.js'
 import { AssistantEventStream } from './event-stream.js'
+import { observeGoogleDispatch, trackModelRequests } from './request-metrics.js'
 import type { AssistantMessage, ModelContext, ModelEventStream, ModelInfo, ModelStreamOptions, ModelUsage, ToolCall } from './types.js'
 
-function reportedUsage(value: unknown, seen: Set<keyof ModelUsage>) {
-  const event = record(value)
-  const usage = [
-    record(event.usage), record(record(event.message).usage),
-    record(record(event.response).usage), record(event.usageMetadata),
-  ]
-  for (const field of usage) {
-    if (['input_tokens', 'prompt_tokens', 'promptTokenCount'].some(key => typeof field[key] === 'number')) seen.add('input')
-    if (['output_tokens', 'completion_tokens', 'candidatesTokenCount'].some(key => typeof field[key] === 'number')) seen.add('output')
-    if (['total_tokens', 'totalTokenCount'].some(key => typeof field[key] === 'number')) seen.add('total')
-  }
-}
-
-function assistant(message: PiMessage, seen: Set<keyof ModelUsage>, toolInputs?: ReturnType<typeof trackDeepSeekMessages>['inputs']): AssistantMessage {
-  const { content, model, provider, api, timestamp, durationMs, responseId, responseModel, providerThinkingLevel, usage, stopReason } = message
-  const reported: ModelUsage = {}
-  const input = usage.input + usage.cacheRead + usage.cacheWrite
-  for (const [field, count] of [['input', input], ['output', usage.output], ['total', usage.totalTokens]] as const) {
-    if (Number.isFinite(count) && (count > 0 || count === 0 && seen.has(field))) reported[field] = count
-  }
+function assistant(message: PiMessage, usage: ModelUsage | undefined, toolInputs?: ReturnType<typeof trackDeepSeekMessages>['inputs']): AssistantMessage {
+  const { content, model, provider, api, timestamp, durationMs, responseId, responseModel, providerThinkingLevel, stopReason } = message
   return {
     content: content.map(block => {
       if (block.type !== 'toolCall') return block
@@ -39,7 +22,7 @@ function assistant(message: PiMessage, seen: Set<keyof ModelUsage>, toolInputs?:
     }),
     role: 'assistant', model, provider, api, timestamp, durationMs, responseId, responseModel, providerThinkingLevel,
     stopReason: stopReason === 'deferred' ? 'error' : stopReason,
-    ...(Object.keys(reported).length && { usage: reported }),
+    ...(usage && { usage }),
   }
 }
 
@@ -50,14 +33,14 @@ export function createModelStream(credentials: Pick<Credentials, 'readApiKey'>, 
     const events = new AssistantEventStream(options?.snapshotPartials)
     const controller = new AbortController()
     const signal = options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
-    const seen = new Set<keyof ModelUsage>()
+    const requests = trackModelRequests(model, options)
     let output: AssistantMessage = {
       role: 'assistant', content: [], api: model.api, provider: model.provider, model: model.id,
       stopReason: 'pending', timestamp: Date.now(),
     }
     let timer: ReturnType<typeof setTimeout> | undefined
     let timedOut = false
-    const transport: Parameters<typeof observeModelFetch>[1] = {}
+    const transport: Parameters<typeof observeModelFetch>[1] = { onDispatch: requests.dispatch, onTransportEnd: requests.transportEnded }
     let googleRequest = false
     let reading = false
     let streamFailure: unknown
@@ -90,7 +73,9 @@ export function createModelStream(credentials: Pick<Credentials, 'readApiKey'>, 
         codes: providerCodes(streamFailure), streamFailure: streamFailure !== undefined, timedOut,
         fallback: setupMessage ? 'configuration' : undefined,
       }) : undefined
-      events.push({ type: 'error', reason, error: { ...output, stopReason: reason, errorMessage,
+      requests.settle(reason)
+      const usage = requests.usage
+      events.push({ type: 'error', reason, error: { ...output, stopReason: reason, errorMessage, ...(usage && { usage }),
         ...(failure && { failure }), ...(overflow && { errorCode: 'context_overflow' }) } })
     }
     void (async () => {
@@ -113,21 +98,27 @@ export function createModelStream(credentials: Pick<Credentials, 'readApiKey'>, 
         let responseModel: string | undefined
         const google = target.api === 'google-generative-ai'
         const deepseek = isDeepSeekMessages(target) ? trackDeepSeekMessages() : undefined
-        const upstream = piModels.streamSimple(target, toPiContext(context, target), {
+        const piContext = toPiContext(context, target)
+        const flash = deepseek && prepareDeepSeekMessages(piContext, effort)
+        const startProviderStream = () => piModels.streamSimple(target, flash?.context ?? piContext, {
           apiKey, fetch: google ? configuration.fetch : observeModelFetch(configuration.fetch, transport, Boolean(deepseek) || target.api === 'mistral-conversations', options?.onProviderResponse),
           signal, maxTokens: model.maxTokens, maxRetries: 0, timeoutMs: 300_000,
+          sessionId: options?.sessionId, cacheRetention: options?.cacheRetention,
+          // Replay the locally owned transcript, even when Pi can continue a provider thread.
+          ...(target.api === 'anthropic-messages' && { disableContinuation: true }),
           ...(google && { onPayload: () => { googleRequest = true } }),
-          ...(deepseek && { cacheRetention: 'none' as const, onPayload: (payload: unknown) => deepSeekMessagesPayload(payload, context.tools, effort) }),
+          ...(flash && { onPayload: flash.onPayload, ...(options?.sessionId && { headers: { 'x-deepseek-harness-session-id': options.sessionId } }) }),
           ...(effort && effort !== 'off' && { reasoning: effort }),
           onProviderStreamEvent: async value => {
+            const receivedAt = Date.now()
             // Give SI's snapshot consumer the previous Pi event before Pi mutates its partial again.
             if (deepseek && options?.snapshotPartials) await new Promise<void>(resolve => setImmediate(resolve))
             resetTimeout()
+            requests.observe(value, receivedAt)
             if (options?.onProviderStreamEvent) {
               await options.onProviderStreamEvent(value)
               signal.throwIfAborted()
             }
-            reportedUsage(value, seen)
             deepseek?.observe(value)
             const event = record(value)
             if (event.type === 'response.failed' || event.type === 'error' || event.error !== undefined) {
@@ -139,20 +130,26 @@ export function createModelStream(credentials: Pick<Credentials, 'readApiKey'>, 
             }
           },
         })
+        const upstream = google ? observeGoogleDispatch(() => {
+          try { requests.dispatch() } catch (error) { transport.error = error; controller.abort(error) }
+        }, startProviderStream) : startProviderStream()
         for await (const event of upstream) {
           resetTimeout()
           if (event.type === 'done') {
-            output = assistant(event.message, seen, deepseek?.inputs)
+            output = assistant(event.message, requests.usage, deepseek?.inputs)
             output.responseModel ??= responseModel
             if (signal.aborted) fail()
             else if (deepseek && !deepseek.complete) fail({ ...event.message, errorMessage: 'Model stream ended before message_stop' })
             else if (event.reason === 'deferred') fail(undefined, '模型未返回同步结果。')
-            else events.push({ type: 'done', reason: event.reason, message: output })
+            else {
+              requests.settle(event.reason)
+              events.push({ type: 'done', reason: event.reason, message: output })
+            }
             return
           }
-          if (event.type === 'error') { output = assistant(event.error, seen, deepseek?.inputs); fail(event.error); return }
+          if (event.type === 'error') { output = assistant(event.error, requests.usage, deepseek?.inputs); fail(event.error); return }
           if (event.type === 'start') reading = true
-          output = assistant(event.partial, seen, deepseek?.inputs)
+          output = assistant(event.partial, requests.usage, deepseek?.inputs)
           if (event.type === 'toolcall_end') {
             const call = output.content[event.contentIndex]
             if (call?.type === 'toolCall') events.push({ ...event, toolCall: call, partial: output })

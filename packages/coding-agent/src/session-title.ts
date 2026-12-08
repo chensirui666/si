@@ -7,7 +7,7 @@ export function temporarySessionTitle(text: string): string {
   return Array.from(text.trim().replace(/\s+/gu, ' ')).slice(0, MAX_TITLE_CHARACTERS).join('')
 }
 
-const titlePrompt = '你是会话标题生成器。只根据首条用户消息生成一个简短的单行标题。沿用用户的语言。只输出标题，无需引号、Markdown、编号或解释。'
+const titlePrompt = 'Write a short, single-line title from the first user message. Match the user’s language. Return only the title.'
 
 export async function generateSessionTitle(call: typeof stream, model: ModelInfo, text: string, signal: AbortSignal): Promise<string | undefined> {
   if (!text.trim() || signal.aborted) return

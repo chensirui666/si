@@ -50,7 +50,7 @@ export type AgentObservations = {
   tool_execution_end: { toolCallId: string; toolName: string; result: ToolResultMessage; isError: boolean }
 }
 
-export type AgentRunInput = {
+export type AgentRunInput = Pick<ModelStreamOptions, 'sessionId' | 'cacheRetention'> & {
   model: ModelInfo
   reasoningEffort?: ReasoningEffort
   context: ModelContext
@@ -71,7 +71,7 @@ export type AgentRunInput = {
   finalizeToolResult?(result: ToolResultMessage, details: readonly unknown[], sourceHandled: boolean, contentRewritten: boolean): Promise<ToolResultMessage>
   observe?<K extends keyof AgentObservations>(type: K, event: AgentObservations[K]): void | Promise<void>
   userMessage?: ModelMessage
-  streamOptions?(): Pick<ModelStreamOptions, 'onProviderStreamEvent' | 'onProviderResponse' | 'snapshotPartials'> | undefined
+  streamOptions?(): Pick<ModelStreamOptions, 'onProviderStreamEvent' | 'onProviderResponse' | 'onRequestProgress' | 'onRequestSettled' | 'snapshotPartials'> | undefined
   resolveTools?(): ExecutableTool[]
   finalizeContext?(context: ModelContext): ModelContext | { error: string } | Promise<ModelContext | { error: string }>
   prepareContext?(context: ModelContext): ModelContext | { error: string } | Promise<ModelContext | { error: string }>

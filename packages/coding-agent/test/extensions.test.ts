@@ -149,7 +149,7 @@ it('transforms and handles input, observes the loop, rewrites the actual call an
   expect(report).toHaveBeenCalledTimes(6)
   expect(calls).toEqual(['actual.txt'])
   expect(inputs).toHaveLength(3)
-  expect(inputs[0]).toMatchObject({ systemPrompt: 'overridden', messages: [
+  expect({ ...inputs[0], messages: inputs[0].messages.filter(message => message.role !== 'system') }).toMatchObject({ systemPrompt: 'overridden', messages: [
     { content: 'transformed' }, { content: 'initial extra' }, { content: 'only this request' },
   ] })
   expect(inputs[1].messages.find(message => message.role === 'toolResult')).toMatchObject({

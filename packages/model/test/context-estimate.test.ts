@@ -13,6 +13,44 @@ const assistant: AssistantMessage = {
 const tools = [{ name: 'read', description: 'Read file', parameters: Type.Object({ path: Type.String() }) }]
 
 describe('model-visible context estimates', () => {
+  it.each(['', 'reasoning_content'])('uses the DeepSeek Pro wire representation for thinking with signature %j', async signature => {
+    const target = modelApi.findModel('deepseek-v4-pro')!
+    const thought = 'An earlier thought. '.repeat(1000)
+    const context: ModelContext = { messages: [
+      { role: 'user', content: 'First question.', timestamp: 0 },
+      { ...assistant, model: target.id, content: [{ type: 'thinking', thinking: thought, thinkingSignature: signature }, { type: 'text', text: 'Answer.' }] },
+      { role: 'user', content: 'Next question.', timestamp: 2 },
+    ] }
+    let messages!: { role: string; reasoning_content?: string }[]
+    const stream = modelApi.createModelStream({ readApiKey: async () => 'fixture' }, { fetch: async (_url, init) => {
+      messages = JSON.parse(String(init?.body)).messages
+      return new Response('data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+    } })
+    await stream(target, context).result()
+    expect(messages.find(message => message.role === 'assistant')?.reasoning_content).toBe(signature ? thought : '')
+    const wireTokens = messages.reduce((sum, message) => sum + 4 + Math.ceil(JSON.stringify(message).length / 4), 0)
+    expect(modelApi.estimateContextTokens(context, target).messageTokens).toBe(wireTokens)
+  })
+
+  it('counts the native opening, repeated named updates and wire tool changes, while Pro folds the updates', () => {
+    const opening = { role: 'system' as const, snapshot: true as const, timestamp: 1, content: '',
+      sections: { rules: 'Opening rules. '.repeat(600) }, toolsAdded: tools }
+    const update = { role: 'system' as const, content: '', timestamp: 2, sections: { rules: 'Revised rules. '.repeat(300) } }
+    const deferred = { name: 'lookup', description: 'Find a record.', parameters: Type.Object({ query: Type.String({ description: 'Query. '.repeat(300) }) }) }
+    const second = { ...update, timestamp: 3, sections: { rules: 'Current rules. '.repeat(300) }, toolsAdded: [deferred] }
+    const flash = modelApi.findModel('deepseek-flash')!
+    const pro = modelApi.findModel('deepseek-v4-pro')!
+    const first = modelApi.estimateContextTokens({ messages: [opening] }, flash)
+    const next = modelApi.estimateContextTokens({ messages: [opening, update, second], systemPrompt: 'Ignored provisional text' }, flash)
+    const folded = modelApi.estimateContextTokens({ messages: [opening, update, second] }, pro)
+    expect(first.systemTokens).toBeGreaterThan(2000)
+    expect(next.systemTokens).toBeGreaterThan(first.systemTokens + 2000)
+    expect(next.toolsTokens).toBeGreaterThan(first.toolsTokens + 450)
+    expect(folded.systemTokens).toBeLessThan(first.systemTokens)
+    expect(next.messageTokens).toBe(0)
+    const removed = modelApi.estimateContextTokens({ messages: [opening, second, { ...update, toolsRemoved: [{ name: deferred.name }] }] }, flash)
+    expect(removed.toolsTokens).toBe(first.toolsTokens)
+  })
   it('includes historical thinking only when tools make it model-visible', () => {
     const plain = { ...assistant, content: assistant.content.filter(block => block.type !== 'thinking') }
     expect(modelApi.estimateMessageTokens(assistant, false)).toBe(modelApi.estimateMessageTokens(plain, false))
@@ -67,6 +105,14 @@ describe('model-visible context estimates', () => {
     expect(turn).toEqual(original)
   })
 
+  it('excludes local tool argument errors from the Flash estimate', () => {
+    const model = modelApi.findModel('deepseek-flash')!
+    const call = { type: 'toolCall' as const, id: 'r1', name: 'read', arguments: {} }
+    const turn: AssistantMessage = { ...assistant, stopReason: 'toolUse', content: [call] }
+    expect(modelApi.estimateMessageTokens({ ...turn, content: [{ ...call, argumentsError: 'Invalid JSON. '.repeat(100) }] }, true, model))
+      .toBe(modelApi.estimateMessageTokens(turn, true, model))
+  })
+
   it('counts image inputs independently of their encoded byte length', () => {
     const text: ToolResultMessage = {
       role: 'toolResult', toolCallId: 'r1', toolName: 'read', isError: false, timestamp: 1,
@@ -77,6 +123,24 @@ describe('model-visible context estimates', () => {
     ] }, true)
     expect(estimate('AAAA')).toBeGreaterThan(modelApi.estimateMessageTokens(text, true))
     expect(estimate('AAAA'.repeat(1024 * 1024))).toBe(estimate('AAAA'))
+  })
+
+  it.each([['deepseek-flash', 'deepseek'], ['claude-sonnet-5-5', 'anthropic'], ['gemini-4-hydrogen', 'google']] as const)
+  ('ignores local message metadata when estimating %s', (id, provider) => {
+    const model = modelApi.findModel(id, provider)!
+    const user = { role: 'user' as const, content: 'Read the image.', timestamp: 1 }
+    const upload = { ...user, content: [{ type: 'text' as const, text: user.content }, { type: 'image' as const, mimeType: 'image/png' as const, data: 'AAAA' }] }
+    const turn: AssistantMessage = { ...assistant, model: model.id, api: model.api, provider: model.provider, stopReason: 'toolUse',
+      content: [{ type: 'toolCall', id: 'r1', name: 'read', arguments: {} }] }
+    const result: ToolResultMessage = { role: 'toolResult', toolCallId: 'r1', toolName: 'read', isError: false, timestamp: 1,
+      content: [{ type: 'text', text: 'Read screenshot.png' }, upload.content[1]] }
+    const timestamp = 1234567890123
+    const localId = 'local-only-'.repeat(100)
+    for (const input of [user, upload]) {
+      const messages = [input, turn, result]
+      const withMetadata = [{ ...input, timestamp, uploadMessageId: localId }, turn, { ...result, timestamp, imageResultId: localId }]
+      expect(modelApi.estimateContextTokens({ messages: withMetadata }, model)).toEqual(modelApi.estimateContextTokens({ messages }, model))
+    }
   })
 
   it.each([

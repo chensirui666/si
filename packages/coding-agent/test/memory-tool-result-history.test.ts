@@ -46,7 +46,7 @@ it('omits only Code Mode parents of memory-sensitive child calls and retains the
   const disabled = buildModelHistory(entries, undefined, true, undefined, hiddenPath, nested)
   expect(disabled.slice(1)).toMatchObject(texts.map((text, index) => ({
     role: 'toolResult', toolCallId: 'call-' + index, toolName: names[index],
-    content: [{ type: 'text', text: index < 5 ? expect.stringContaining('已省略') : text }],
+    content: [{ type: 'text', text: index < 5 ? expect.stringContaining('was omitted') : text }],
   })))
   expect(entries).toEqual(original)
 })

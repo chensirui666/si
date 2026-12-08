@@ -71,7 +71,7 @@ export function createCodeModeTool(discover?: (tools: readonly ExecutableTool[])
       + 'Text tools return strings. Calls reject on failure. Return a value or use text(value) and image(block) to emit output. '
       + 'For delegation, use tools.subagent({action:"run", background:false, tasks:[...]}). The returned tasks are in request order. Each item has sessionId (when created), status, and reply or error.'
       + (discover ? ' Use await searchTools(query, {limit:8}) to find MCP tools, await describeTool(name) for the input schema, then await callTool(name, args).' : ''),
-    promptSnippet: '用 JavaScript 组合工具并筛选结果。脚本用 await 处理有先后依赖的调用。',
+    promptSnippet: 'Combine tools in JavaScript. Await dependent calls.',
     nestedExecution: true,
     executionMode: 'sequential',
     validateArguments: args => Check(parameters, args) && Boolean(args.code.trim()),

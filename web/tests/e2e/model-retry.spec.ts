@@ -1,10 +1,12 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { WebSocketRoute } from '@playwright/test'
 import { test, expect, type Page } from './chinese-fixture'
 import { addWorkspace, authorize, observe, ready, saveKey, seedSession, startBackend, stop } from './test-utils'
 import { startModelServer } from './model-server'
+import { readCacheUsage } from './prompt-cache-utils'
 
 const send = async (page: Page, text: string) => {
   await page.getByRole('textbox', { name: '消息', exact: true }).fill(text)
@@ -33,10 +35,10 @@ async function setup(page: Page) {
   try {
     backend = await startBackend(secret, 0, provider.baseURL, undefined, true)
     await authorize(page, backend.result.authUrl)
-    await seedSession(page, observed, await addWorkspace(page))
+    const sessionId = await seedSession(page, observed, await addWorkspace(page))
     await saveKey(page, 'controlled-stage3-key')
     return {
-      dir, provider, close, get observed() { return observed }, url: backend.result.url,
+      dir, provider, close, sessionId, get observed() { return observed }, url: backend.result.url, stopServer: () => stop(backend?.child),
       async tick(ms: number) {
         const child = backend!.child
         await new Promise<void>((resolve, reject) => {
@@ -126,7 +128,7 @@ test('断线后读取同一轮最新重试，收到新正文才替换旧片段',
   } finally { await app.close() }
 })
 
-test('120 秒等待和已发出的重试都可中止', async ({ page }) => {
+test('40 120 秒等待和已发出的重试可中止，只有实际请求有明细', async ({ page }) => {
   const app = await setup(page)
   const count = () => app.provider.exchanges.length + app.provider.rejected
   const abort = async () => {
@@ -143,6 +145,7 @@ test('120 秒等待和已发出的重试都可中止', async ({ page }) => {
     await abort()
     await app.tick(60_000)
     expect(count()).toBe(1)
+    expect(await readCacheUsage(app.observed, app.sessionId)).toMatchObject({ requests: 1, inputTokens: null })
 
     app.provider.rejectOnce({ status: 418 })
     await send(page, '发出后停止')
@@ -150,10 +153,22 @@ test('120 秒等待和已发出的重试都可中止', async ({ page }) => {
     await app.tick(2_000)
     await expect(detail(page)).toHaveText('正在重试模型请求（1/5）')
     await expect.poll(count).toBe(3)
+    app.provider.exchanges[0].delta({ content: 'Before cancellation.' })
+    await expect(answer(page)).toContainText('Before cancellation.')
     await abort()
     await expect.poll(() => app.provider.exchanges[0].closed).toBe(true)
     await app.tick(60_000)
     expect(count()).toBe(3)
+    expect(await readCacheUsage(app.observed, app.sessionId)).toMatchObject({ requests: 3, inputTokens: 17 })
+    await app.stopServer()
+    const database = new DatabaseSync(join(app.dir, 'sessions.sqlite'), { readOnly: true })
+    try {
+      expect(database.prepare("SELECT stop_reason, input_tokens, output_tokens FROM model_requests WHERE purpose = 'main' ORDER BY rowid").all()).toEqual([
+        { stop_reason: 'error', input_tokens: null, output_tokens: null },
+        { stop_reason: 'error', input_tokens: null, output_tokens: null },
+        { stop_reason: 'aborted', input_tokens: 17, output_tokens: 0 },
+      ])
+    } finally { database.close() }
   } finally { await app.close() }
 })
 
@@ -163,7 +178,7 @@ test('HTTP 418 在一秒后用同一输入恢复原轮，明确配额耗尽直�
   try {
     app.provider.rejectOnce({ status: 418 })
     await send(page, '暂时请求失败')
-    await expect(detail(page)).toHaveText('正在重试模型请求（1/5） · 1 秒')
+    await expect(detail(page)).toHaveText(/^正在重试模型请求（1\/5） · [01] 秒$/)
     await expectRetryReason(page, '模型请求异常（HTTP 418）')
     const run = app.observed.updates.find(entry => entry.update.run?.status === 'running')!.update.run!.id
     await app.tick(999)

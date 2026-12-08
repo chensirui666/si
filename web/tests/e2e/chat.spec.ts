@@ -295,7 +295,7 @@ for (const mode of ['node', 'vite'] as const) {
       await expect(page.getByRole('alert')).toHaveCount(0)
       await expect(second.getByRole('alert')).toHaveCount(0)
       await expect(editor).toHaveText('设置变化期间保留的草稿')
-      expect(observed.snapshots.every(frame => JSON.stringify(frame.snapshot) === JSON.stringify(emptySnapshot))).toBe(true)
+      for (const { snapshot } of observed.snapshots) expect(snapshot).toEqual(emptySnapshot)
       expect(observed.submissions).toEqual([])
       expect(otherObserved.submissions).toEqual([])
       await page.screenshot({ path: testInfo.outputPath(`${mode}-stage2-ready.png`), fullPage: true })

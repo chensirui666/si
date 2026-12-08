@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { WebServer } from '@agent-learning/server'
 import { expect, test } from './chinese-fixture'
 import { startModelServer } from './model-server'
+import { readCacheUsage } from './prompt-cache-utils'
 import { eventStream, fixtureRequest, fixtureStream } from './model-wire'
 import { addWorkspace, authorize, observe, ready, saveKey, seedSession } from './test-utils'
 
@@ -24,9 +25,9 @@ function compactionServer(temporary: string, modelOptions: NonNullable<Construct
   })
 }
 
-test('手动压缩后的对话容量在刷新和服务重启后保留', async ({ page }) => {
+test('44 手动压缩保留累计用量，容量重估并在刷新和服务重启后保留', async ({ page }) => {
   const temporary = await mkdtemp(join(tmpdir(), 'agent-compaction-meter-'))
-  const model = await startModelServer()
+  const model = await startModelServer({ promptTokens: 8000 })
   const createServer = (port = 0) => compactionServer(temporary, { baseURL: model.baseURL }, port)
   let server = createServer()
   try {
@@ -37,7 +38,18 @@ test('手动压缩后的对话容量在刷新和服务重启后保留', async ({
     await saveKey(page, 'controlled-stage3-key')
     const editor = page.getByRole('textbox', { name: '消息', exact: true })
     const send = page.getByRole('button', { name: '发送', exact: true })
+    const readUsage = () => readCacheUsage(observed, sessionId)
+    const summary = page.locator('.session-usage-summary')
+    const detail = page.getByRole('region', { name: '主对话累计用量' })
+    let beforeCompaction: Awaited<ReturnType<typeof readUsage>> | undefined
+    let oldCapacity: number | undefined
     for (const [index, prompt] of ['过去的工作记录。'.repeat(300), '这是需要保留的近期工作。', '/compact'].entries()) {
+      if (prompt === '/compact') {
+        beforeCompaction = await readUsage()
+        expect(beforeCompaction).toMatchObject({ turns: 2, steps: 2, requests: 2 })
+        oldCapacity = observed.updates.filter(({ update }) => update.contextUsage?.tokens !== undefined).at(-1)?.update.contextUsage?.tokens
+        await expect(summary).toContainText('2 轮 · 2 步')
+      }
       const previousUpdates = observed.updates.length
       await editor.fill(prompt)
       await send.click()
@@ -52,6 +64,11 @@ test('手动压缩后的对话容量在刷新和服务重启后保留', async ({
     const usage = observed.updates.filter(({ update }) =>
       update.change.type === 'task' && update.change.running === null).at(-1)?.update.contextUsage
     expect(usage?.tokens).toBeGreaterThan(0)
+    expect(usage?.tokens).toBeLessThan(oldCapacity!)
+    expect(await readUsage()).toEqual(beforeCompaction)
+    await summary.click()
+    await expect(detail).toBeVisible()
+    await expect(summary).toContainText('2 轮 · 2 步')
     expect(usage?.contextWindow).toBeGreaterThan(0)
     const { systemTokens, toolsTokens, messageTokens } = usage!.breakdown
     expect(usage!.tokens).toBe(systemTokens! + toolsTokens! + messageTokens)
@@ -68,6 +85,8 @@ test('手动压缩后的对话容量在刷新和服务重启后保留', async ({
       expect(opened.sessionId).toBe(sessionId)
       await expect(usedRing).toBeVisible()
       expect(opened.snapshot.contextUsage).toEqual(usage)
+      expect(opened.snapshot.modelUsage).toEqual(beforeCompaction)
+      await expect(summary).toContainText('2 轮 · 2 步')
       expect(observed.submissions).toHaveLength(3)
       expect(model.exchanges).toHaveLength(3)
       expect(model.titleExchanges).toHaveLength(1)
@@ -95,7 +114,7 @@ test('重开会话后发送短消息，在模型回复前沿用上次的上下�
   const finishReply: ((content: string) => void)[] = []
   const controlledFetch: typeof fetch = async (url, init) => {
     const body = fixtureRequest(url, String(init?.body))
-    const title = String(body.messages[0]?.content).startsWith('你是会话标题生成器。')
+    const title = String(body.messages[0]?.content).startsWith('Write a short, single-line title')
     return new Response(new ReadableStream<Uint8Array>({ start(controller) {
       const upstream = fixtureStream(url, frame => controller.enqueue(new TextEncoder().encode(frame)), {
         id: 'meter-calibration', model: 'deepseek-flash', usage: { prompt_tokens: promptTokens, completion_tokens: 9, total_tokens: promptTokens + 9 },

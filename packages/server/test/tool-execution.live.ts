@@ -41,7 +41,7 @@ for (const scenario of cases) it(`T2–T8 live: ${scenario.name} 执行、回填
     modelOptions: { fetch: async (url, init) => {
       const body = JSON.parse(String(init?.body))
       const title = body.messages.some((message: { role: string; content: unknown }) => message.role === 'system'
-        && typeof message.content === 'string' && message.content.startsWith('你是会话标题生成器。'))
+        && typeof message.content === 'string' && message.content.startsWith('Write a short, single-line title'))
       if (!title) requests.push(body)
       return globalThis.fetch(url, init)
     } },

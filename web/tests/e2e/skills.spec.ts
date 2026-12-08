@@ -130,7 +130,7 @@ test('Skill 从正式入口发现、显式与自动加载、重试恢复，以�
     await submit('按规则创建项目 Skill 和个人 Skill')
     const create = await request(3)
     const system = String(create.body.messages[0].content)
-    const docs = /Skill 规则见 (\/[^\n]+\/docs\/skills\.md)。/.exec(system)?.[1]
+    const docs = /Read (\/[^\n]+\/docs\/skills\.md) before changing a skill\./.exec(system)?.[1]
     expect(docs).toBeTruthy()
     expect(system).not.toContain('## 文件格式')
     calls(create, { name: 'read', args: { path: docs } }, { name: 'read', args: { path: automatic } })
@@ -160,8 +160,9 @@ test('Skill 从正式入口发现、显式与自动加载、重试恢复，以�
     expect((await catalog(workspaceId, resumed.url)).skills.map(item => item.name)).toContain('follow-up')
     await submit('/skill:follow-up 核对新建')
     const next = await request(7)
-    expect(next.body.messages[0].content).toContain('<name>follow-up</name>')
-    expect(next.body.messages.at(-1)?.content).toContain('FOLLOW-UP-BODY')
+    expect(next.body.messages[0].content).toBe(wrote.body.messages[0].content)
+    expect(next.body.messages.filter(message => message.role === 'system').at(-1)?.content).toContain('<name>follow-up</name>')
+    expect(next.body.messages.filter(message => message.role === 'user').at(-1)?.content).toContain('FOLLOW-UP-BODY')
     await complete(next, '已按新规则核对。')
 
     const denied = join(cwd, 'script-effect.txt')
@@ -236,8 +237,9 @@ test('个人 Skill 按文件启停，同一聊天只向模型加载当前选中�
       const begin = observed.updates.length
       await send.click()
       await expect.poll(() => model.exchanges.length).toBe(index + 1)
-      expect(model.exchanges[index].body.messages.at(-1)?.content).toContain(marker)
-      expect(model.exchanges[index].body.messages.at(-1)?.content).not.toContain(marker === alpha ? beta : alpha)
+      const latestUser = model.exchanges[index].body.messages.filter(message => message.role === 'user').at(-1)?.content
+      expect(latestUser).toContain(marker)
+      expect(latestUser).not.toContain(marker === alpha ? beta : alpha)
       model.exchanges[index].delta({ content: `Verified ${index}` })
       model.exchanges[index].finish()
       await expect(page.locator('.message-list')).toContainText(`Verified ${index}`)

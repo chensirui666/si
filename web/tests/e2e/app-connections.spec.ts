@@ -20,10 +20,10 @@ const keyPath = '/api/settings/composio'
 
 function mockModel() {
   return observeMcpModelRequests(async (url, init) => {
-    if (String(init?.body).includes('你是会话标题生成器。')) return new Response('', { status: 400 })
+    if (String(init?.body).includes('Write a short, single-line title')) return new Response('', { status: 400 })
     const request = fixtureRequest(url, String(init?.body)) as McpModelRequest
     const messages = request.messages
-    const last = messages.at(-1)
+    const last = messages.filter(message => message.role !== 'system').at(-1)
     const prompt = messages.slice().reverse().find(message => message.role === 'user')?.content ?? ''
     const label = prompt.match(/fixture-(\w+-\d+)/)?.[1] ?? 'read-0'
     const name = label.startsWith('send') ? gmailSend : label.startsWith('slack') ? slackRead : gmailRead

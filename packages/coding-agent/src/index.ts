@@ -22,6 +22,7 @@ export type {
   SessionSubscriptionEvent,
 } from './types.js'
 export { SessionStore, SessionReadError, SessionWriteError, type SessionPersistence, type SessionTranscript } from './session-store.js'
+export type { SessionModelUsage } from './model-usage.js'
 export type { ScheduleRule, ScheduledPlan, ScheduledSubmission, ScheduledRun, ScheduledRunView } from '@agent-learning/scheduler'
 export type { ScheduleToolContext } from './cronjob-tool.js'
 export {

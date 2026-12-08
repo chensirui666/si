@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { Agent } from '@agent-learning/agent'
 import type { AgentEvent, AgentRunInput } from '@agent-learning/agent'
-import { IMAGE_BUDGET_BYTES, defaultSelection, estimateContextTokens, findModel, omittedToolImageIndexes, sameSelection, stream } from '@agent-learning/model'
+import { IMAGE_BUDGET_BYTES, defaultSelection, estimateContextTokens as estimateModelContextTokens, findModel, omittedToolImageIndexes, sameSelection, stream } from '@agent-learning/model'
 import type { AssistantMessage, ContextEstimate, JsonObject, ModelContext, ModelDiscovery, ModelEvent, ModelInfo, ModelSelection, ModelStreamOptions, ReasoningEffort, ToolResultMessage } from '@agent-learning/model'
 import { ToolResultRetention } from './tool-result-retention.js'
 import { getBashCapture } from './tool-runtime.js'
@@ -18,8 +18,9 @@ import type { SessionSummary } from './sessions.js'
 import { discoverSkills, loadSkill, skillCommand, type SkillSummary } from './skills.js'
 import type { PluginManager } from './plugins/manager.js'
 import { withModelRetry } from './model-retry.js'
-import { extractPlan, planCommandArgument, planGitArgs, planInstruction, planReadTools } from './plan-mode.js'
-import { buildSystemPrompt, escapePromptAttribute } from './system-prompt.js'
+import { approvedPlanInstruction, extractPlan, planCommandArgument, planExecutionEnded, planGitArgs, planInstruction, planReadTools } from './plan-mode.js'
+import { buildSystemSections, escapePromptAttribute } from './system-prompt.js'
+import { foldSystemHistory, normalPermissionInstruction, projectSystemHistory, readOnlyInstruction, systemChange } from './system-history.js'
 import { defaultTools, protectMemoryRead, type CodingTool } from './tools.js'
 import { createMemoryTool, MEMORY_TOOL_NAME } from './memory-tool.js'
 import { createMemorySourceTool, MEMORY_SOURCE_TOOL_NAME } from './memory-source-tool.js'
@@ -32,6 +33,7 @@ import { access, rm } from 'node:fs/promises'
 import { ATTACHMENT_TTL_MS, type AttachmentScope, type SessionAttachments } from './session-attachments.js'
 import { ReferenceInputError, prepareSessionReferences, removeReferenceSnapshots } from './session-references.js'
 import { generateSessionTitle, temporarySessionTitle } from './session-title.js'
+import type { ModelRequestPurpose } from './model-usage.js'
 import type { McpToolIdentity } from './mcp/manager.js'
 import { createMcpToolSearch, discoverMcpCandidates, isMcpToolSearchDetails, MCP_TOOL_SEARCH_NAME } from './mcp/tool-search.js'
 import { createMcpTools, mcpToolIdentity, mcpToolKey, type McpToolSource } from './mcp/tools.js'
@@ -49,6 +51,8 @@ import type { NestedToolCallRecord, SubagentView } from './types.js'
 
 type DelegatedInput = Pick<DelegatedItemWrite, 'id' | 'index'> & {
   source: AgentInputSource
+  planning?: boolean
+  readOnly?: boolean
 }
 
 function assistantOutcome(entry: ConversationMessage | undefined) {
@@ -66,6 +70,14 @@ type UsageSample = UsageAnchor & { key: string; estimated?: true }
 
 function estimateTotal({ systemTokens, toolsTokens, messageTokens }: ContextEstimate) {
   return systemTokens + toolsTokens + messageTokens
+}
+
+function visibleConversationMessage(entry: ConversationMessage) {
+  return !entry.extension && entry.message.role !== 'system'
+}
+
+function estimateContextTokens(context: ModelContext, model?: ModelInfo) {
+  return estimateModelContextTokens(context, model)
 }
 
 function fingerprint(value: unknown) {
@@ -136,7 +148,9 @@ export class AgentSession {
   private configurationKeyBeforeMemory?: string
   private projectContext?: { cwd: string; files: ProjectContextFile[] }
   private memoryEnabled = false
-  private memoryUser?: { generation: number; document: UserMemory }
+  private modelUsageChanged = false
+  private planningStep = false
+  private delegatedReadOnly = false
   private sample?: UsageSample
   private gateSample?: UsageSample
   private meterHeader?: Pick<ContextEstimate, 'systemTokens' | 'toolsTokens'> & { key: string }
@@ -182,6 +196,7 @@ export class AgentSession {
     this.toolResultRetention = new ToolResultRetention(options.toolResultsRoot)
     if (options.extensions?.length) this.runtime = new ExtensionRuntime(options.extensions, options.reportExtensionError)
     const history = options.persistence?.history
+    this.refreshModelUsage()
     this.state.permissionMode = history?.permissionMode ?? options.permissionMode ?? 'normal'
     if (history) {
       this.goal = history.goal
@@ -322,7 +337,8 @@ export class AgentSession {
   }
 
   get toolPolicy() {
-    return { permission: this.state.permissionMode, planning: Boolean(this.state.plan), unconfirmed: this.permissionUnconfirmed }
+    return { permission: this.delegatedReadOnly ? 'read-only' as const : this.state.permissionMode,
+      planning: this.planningStep || Boolean(this.state.plan), unconfirmed: this.permissionUnconfirmed }
   }
 
   private effectiveToolPolicy(planning: boolean) {
@@ -343,8 +359,6 @@ export class AgentSession {
     const local = [...tools, ...(this.runtime?.tools() ?? []).filter(tool => tool.name !== ASK_USER_QUESTION_TOOL_NAME)].filter(tool =>
       (!scheduled || tool.name !== CRONJOB_TOOL_NAME) && (!child || tool.name === TEAM_TOOL || child.allowedTools.includes(tool.name)))
     if (effective.readOnly) return { local: local.filter(tool => tool.name === CODEMODE_TOOL || collaboration(tool.name) || readOnlyTools.has(tool.name) || tool.name === ASK_USER_QUESTION_TOOL_NAME || this.isMemorySourceTool(tool.name)) }
-    if (effective.planning) return { local: local.flatMap(tool => tool.name === CODEMODE_TOOL || collaboration(tool.name) || planReadTools.has(tool.name) || tool.name === ASK_USER_QUESTION_TOOL_NAME || this.isMemorySourceTool(tool.name)
-      ? [tool] : tool.name === 'bash' && tool.planVersion ? [tool.planVersion] : []) }
     const mcp = this.options.mcp
     if (child) {
       const allowed = new Set(child.mcpToolKeys)
@@ -360,7 +374,7 @@ export class AgentSession {
     if (!mcp || !servers?.length || local.some(tool => tool.name === MCP_TOOL_SEARCH_NAME)) return { local }
 
     const saved = this.options.persistence?.store.listMcpToolLoads(this.sessionId)
-    const loaded = saved ? new Set(saved.map(mcpToolKey)) : this.loadedMcpTools
+    const loaded = new Set(saved ? saved.map(mcpToolKey) : this.loadedMcpTools.keys())
     const bindings = loaded.size ? mcp.listToolsForAgent(this).filter(binding => loaded.has(mcpToolKey(mcpToolIdentity(binding)))) : []
     const checkPermission = (name: string, args: JsonObject) => {
       const denial = this.toolDenial(name, args, Boolean(this.state.plan), false)
@@ -401,7 +415,7 @@ export class AgentSession {
     const summary = this.options.persistence?.summary
     const child = summary?.subagent
     if (child) return [
-      `你是子 Agent「${escapePromptAttribute(summary!.name)}」，为主 Agent 工作。完成交给你的任务，简洁作答。最终答复会报告给发起者。工作中可用 team 联系主 Agent 或同级子 Agent。`,
+      'You are subagent ' + escapePromptAttribute(summary!.name) + '. Complete the delegated task and report concise results. Use team to contact the parent or sibling agents.',
       child.role?.systemPrompt,
     ].filter(Boolean).join('\n\n')
     if (!tools.some(tool => tool.name === SUBAGENT_TOOL) || !this.roleCatalog.length) return ''
@@ -409,13 +423,13 @@ export class AgentSession {
       `- ${escapePromptAttribute(name)}：${escapePromptAttribute(description.slice(0, 500))}`), '</subagent_roles>'].join('\n')
   }
 
-  private configure(cwd: string, { local, remote, servers }: AvailableTools, files: ProjectContextFile[], skills: readonly SkillSummary[]) {
+  private configure(cwd: string, { local, remote, servers }: AvailableTools, files: ProjectContextFile[], skills: readonly SkillSummary[],
+    sections = buildSystemSections(cwd, local, this.options.documentationRoot, files, skills, this.options.skillHome, servers)) {
     const tools = remote ? [...local, ...remote] : local
     const declarations = tools.map(({ name, description, parameters }) => ({ name, description, parameters }))
     this.configurationKeyBeforeMemory = undefined
     this.configuration = {
-      systemPrompt: [buildSystemPrompt(cwd, local, this.options.documentationRoot, files, skills, this.options.skillHome, servers),
-        this.agentPrompt(local)].filter(Boolean).join('\n\n'),
+      systemPrompt: [...Object.values(sections), this.agentPrompt(local)].filter(Boolean).join('\n\n'),
       ...(declarations.length ? { tools: declarations } : {}),
     }
     return tools
@@ -446,7 +460,7 @@ export class AgentSession {
     }
     const selection = this.state.modelSelection
     if (!selection) throw new SessionSubmitError('invalid', '请先选择执行方案使用的模型。')
-    const text = ['请执行已确认的方案。', '', 'Plan:', ...plan.steps.map((step, index) => `${index + 1}. ${step}`)].join('\n')
+    const text = ['Execute the approved plan.', '', 'Plan:', ...plan.steps.map((step, index) => `${index + 1}. ${step}`)].join('\n')
     const result = await this.submitMessage({ ...selection, clientMessageId: `plan:${planId}`, text }, planId)
     if (result.kind !== 'message') throw new Error('未接收计划执行轮')
     return result
@@ -683,7 +697,7 @@ export class AgentSession {
     if (!work || work.kind === 'running' || work.kind === 'judge' || !this.matchesGoalWork(work)) return
     const selection = this.state.modelSelection
     if (!selection) return
-    const recovery = '服务之前中断。先核对磁盘、运行记录和此前工具的实际结果。已有调用但结果未知时先核对状态，避免重复写入或产生重复外部操作。关键结果无法确认时请使用提问工具等待用户。'
+    const recovery = 'The service was interrupted. Check files, run records, and actual tool outcomes before repeating work. Verify unknown outcomes. Ask the user if a critical result cannot be confirmed.'
     this.startingPendingId = work.id
     try {
       const memory = this.options.memory
@@ -692,8 +706,8 @@ export class AgentSession {
       const reason = work.kind !== 'recover' && (!memory || work.memoryExcluded === true || settings?.enabled)
         ? work.reason : undefined
       const text = work.kind === 'recover' ? recovery : reason
-        ? '根据已保存的本轮判断继续目标：' + reason
-        : '根据现有会话和工作区状态继续目标，先核对已有进展。'
+        ? 'Continue the goal using this saved assessment: ' + reason
+        : 'Continue the goal. Verify progress against the conversation and workspace first.'
       const submissionWork: GoalWork = memory && !reason ? { ...work, memoryExcluded: true } : work
       if (!this.closed && !this.queueFrozen && !this.groupStopping && !this.runAdmissionBusy
         && this.state.plan?.state !== 'review' && !this.queuePaused && this.matchesGoalWork(work) && !this.queued().length) {
@@ -749,7 +763,7 @@ export class AgentSession {
       const hiddenPath = this.hiddenMemoryPath(settings?.enabled ?? false)
       const visibleHistory = omitMemory(history, hiddenPath, this.state.nestedToolCalls)
       const summary = assistantOutcome(visibleHistory.find(({ id }) => id === summaryMessageId)).output ?? ''
-      const verdict = await judgeGoal(this.options.stream ?? stream, model, goal, summary, visibleHistory, controller.signal, Boolean(hiddenPath))
+      const verdict = await judgeGoal(this.auxiliaryStream('goal-judge', run.id), model, goal, summary, visibleHistory, controller.signal, Boolean(hiddenPath))
       if (controller.signal.aborted || this.closed || this.queueFrozen || !this.matchesGoalWork(work)) return
       const current = applyGoalVerdict(this.goal!, verdict)
       const next: GoalWork | undefined = current.status === 'active' ? {
@@ -1290,7 +1304,7 @@ export class AgentSession {
     if (!storage.first) this.options.onTitleChanged?.()
     if (!this.options.titleStream || !text.trim()) return
     const controller = new AbortController()
-    const pending = generateSessionTitle(this.options.titleStream, model, text, controller.signal).then(title => {
+    const pending = generateSessionTitle(this.auxiliaryStream('title', undefined, this.options.titleStream), model, text, controller.signal).then(title => {
       if (!title || title === fallback || controller.signal.aborted) return
       if (storage.store.save(storage.summary.id, { name: { value: title, expected: fallback } })) {
         this.options.onTitleChanged?.()
@@ -1311,6 +1325,49 @@ export class AgentSession {
       throw new SessionSubmitError('invalid', '所选模型不支持此推理强度')
     }
     return model
+  }
+
+  private auxiliaryStream(purpose: Exclude<ModelRequestPurpose, 'main'>, runId?: string, upstream = this.options.stream ?? stream): typeof stream {
+    const sessionId = purpose + ':' + randomUUID()
+    const save: NonNullable<ModelStreamOptions['onRequestProgress']> = request =>
+      { this.options.persistence?.store.saveModelRequest(this.sessionId, { ...request, purpose, runId }) }
+    return (model, context, options) => upstream(model, context, {
+      ...options, sessionId, cacheRetention: 'none',
+      onRequestProgress: save,
+      onRequestSettled: request => {
+        try { this.options.persistence?.store.saveModelRequest(this.sessionId, { ...request, purpose, runId }) }
+        catch { console.error('无法保存辅助模型调用明细') }
+      },
+    })
+  }
+
+  private mainRequestObservers(runId: string, stepId: string): Pick<ModelStreamOptions, 'onRequestProgress' | 'onRequestSettled'> {
+    const store = this.options.persistence?.store
+    if (!store) return {}
+    const onRequestProgress: NonNullable<ModelStreamOptions['onRequestProgress']> = request => {
+      try { store.saveModelRequest(this.sessionId, { ...request, purpose: 'main', runId, stepId }) }
+      catch (error) { this.noteFailure(error, 'finish'); throw error }
+    }
+    return { onRequestProgress, onRequestSettled: request => {
+      try {
+        store.saveModelRequest(this.sessionId, { ...request, purpose: 'main', runId, stepId })
+        this.modelUsageChanged = true
+      } catch (error) {
+        if (error instanceof SessionWriteError && this.state.running?.runId === runId) this.noteFailure(error, 'finish')
+        else console.error('无法保存主模型调用明细')
+      }
+    } }
+  }
+
+  private settleModelStep(runId: string, stepId: string) {
+    const store = this.options.persistence?.store
+    if (!store) return
+    try {
+      if (store.settleModelStep(this.sessionId, runId, stepId)) this.modelUsageChanged = true
+    } catch (error) {
+      if (error instanceof SessionWriteError && this.state.running?.runId === runId) this.noteFailure(error, 'finish')
+      else console.error('无法结算模型步用量')
+    }
   }
 
   private checkModelSelection(input: SubmissionInput, selection: ModelSelection, directory?: ModelDiscovery, delegated = false) {
@@ -1410,8 +1467,11 @@ export class AgentSession {
       contextMeterState = null
       if (model) {
         const history = this.historyMessages()
+        const activationIndex = data.mcpActivation ? history.findIndex(entry => entry.id === data.mcpActivation!.id) : -1
+        if (activationIndex >= 0) history.splice(activationIndex, 1)
         const before = beforeMessageId ? history.findIndex(entry => entry.id === beforeMessageId) : -1
         if (data.messages) history.splice(before < 0 ? history.length : before, 0, ...data.messages)
+        if (data.mcpActivation) history.push(data.mcpActivation)
         contextMeterState = {
           selection: defaultSelection(model), compactionId: compaction?.id, lastMessageId: history.at(-1)?.id,
           ...this.measureContext(this.contextFromHistory(history, compaction), model, contextChanged),
@@ -1421,6 +1481,7 @@ export class AgentSession {
     storage.store.save(storage.summary.id, { runId: data.run?.id ?? this.state.running?.runId, contextMeterState, ...data })
     if (data.run) this.storedRuns.set(data.run.clientMessageId, data.run)
     for (const message of data.messages ?? []) this.savedMessages.add(message.id)
+    if (data.mcpActivation) this.savedMessages.add(data.mcpActivation.id)
   }
 
   private noteFailure(error: unknown, stage: SaveFailure['stage'], toolCall?: SaveFailure['toolCall']) {
@@ -1441,7 +1502,6 @@ export class AgentSession {
   private async loadMemorySettings() {
     const current = await this.options.memory?.settings().catch(() => undefined)
     this.memoryEnabled = current?.enabled ?? false
-    if (!this.memoryEnabled || this.memoryUser?.generation !== current?.generation) this.memoryUser = undefined
     return current
   }
 
@@ -1470,8 +1530,10 @@ export class AgentSession {
 
   private contextFromHistory(history: ConversationMessage[], compaction: ReturnType<typeof this.latestCompaction>): ModelContext {
     const hiddenPath = this.hiddenMemoryPath()
+    const running = this.state.running
+    const activeApproval = Boolean(compaction && running?.kind === 'task' && this.goalRun(running.runId)?.approvedPlanId)
     const messages = (retainBoundary = false) => buildModelHistory(history, compaction, !!this.options.persistence,
-      this.options.attachments, hiddenPath, this.state.nestedToolCalls, retainBoundary)
+      this.options.attachments, hiddenPath, this.state.nestedToolCalls, retainBoundary, activeApproval)
     const context: ModelContext = {
       ...this.configuration, messages: messages(),
       ...(this.state.running?.kind === 'task' && { currentUserMessageId: this.state.running.runId }),
@@ -1514,7 +1576,7 @@ export class AgentSession {
     const breakdown = estimateContextTokens(context, model)
     // Admission assembles a provisional prompt and tool list. Keep the last complete header until a main request settles.
     const header = this.meterHeader
-    if (header?.key === this.modelKey(model)) {
+    if (header?.key === this.modelKey(model) && !context.messages.some(message => message.role === 'system' && message.snapshot)) {
       breakdown.systemTokens = header.systemTokens
       breakdown.toolsTokens = header.toolsTokens
     }
@@ -1555,8 +1617,13 @@ export class AgentSession {
       }
       return
     }
+    const context = this.context()
+    if (context.messages.some(message => message.role === 'system' && message.snapshot)) {
+      this.state.contextUsage = this.measureContext(context, model).usage
+      return
+    }
     // Older sessions can recover the effective messages, but have no saved prompt or tool estimates.
-    const { messageTokens } = estimateContextTokens({ messages: this.context().messages }, model)
+    const { messageTokens } = estimateContextTokens({ messages: context.messages }, model)
     this.state.contextUsage = { tokens: messageTokens, contextWindow: model.contextWindow, breakdown: { messageTokens } }
   }
 
@@ -1582,7 +1649,8 @@ export class AgentSession {
     return options
   }
 
-  private async compact(model: ModelInfo, reasoningEffort: ReasoningEffort | undefined, trigger: CompactionRecord['trigger'], running: NonNullable<RunningState>, signal: AbortSignal, initial?: CompactionRecord) {
+  private async compact(model: ModelInfo, reasoningEffort: ReasoningEffort | undefined, trigger: CompactionRecord['trigger'], running: NonNullable<RunningState>, signal: AbortSignal, initial?: CompactionRecord,
+    requestContext = (compaction?: Extract<CompactionRecord, { status: 'success' }>) => this.context(compaction)) {
     const record = initial ?? this.newCompaction(trigger)
     const working: NonNullable<RunningState> = { ...running, phase: 'compaction' }
     this.state.running = working
@@ -1614,7 +1682,7 @@ export class AgentSession {
         if (this.estimate(context) + model.maxTokens > model.contextWindow) throw new Error('摘要请求预计超出模型容量。')
         let terminal: AssistantMessage | undefined
         try {
-          for await (const event of (this.options.stream ?? stream)(model, context, { signal, reasoningEffort, ...this.providerHooks(ctx, model, running.runId) })) {
+          for await (const event of this.auxiliaryStream('compaction', running.runId)(model, context, { signal, reasoningEffort, ...this.providerHooks(ctx, model, running.runId) })) {
             if (event.type === 'done' || event.type === 'error') { terminal = structuredClone(event.type === 'done' ? event.message : event.error); break }
           }
         } catch (error) { if (!terminal) throw error }
@@ -1627,13 +1695,12 @@ export class AgentSession {
         const candidate: Extract<CompactionRecord, { status: 'success' }> = {
           ...record, status: 'success', finishedAt: Date.now(), summary,
           firstKeptMessageId: preparation.firstKeptMessageId, contextLastMessageId: preparation.contextLastMessageId,
-          estimatedBefore: this.estimate(this.context()), estimatedAfter: 0,
+          estimatedBefore: this.estimate(requestContext(), model), estimatedAfter: 0,
           ...(hiddenPath && { memoryExcluded: true }),
           ...(summaryUsage && { summaryUsage }),
           ...(preparation.fileOperations && { fileOperations: preparation.fileOperations }),
         }
-        const next = this.context(candidate)
-        candidate.estimatedAfter = this.estimate(next)
+        candidate.estimatedAfter = this.estimate(requestContext(candidate), model)
         if (candidate.estimatedAfter >= candidate.estimatedBefore) throw new Error('摘要未有效缩短输入，保留原上下文。')
         if (candidate.estimatedAfter + model.maxTokens > model.contextWindow) throw new Error('压缩后仍预计超出模型容量，保留原上下文。')
         signal.throwIfAborted()
@@ -1662,7 +1729,6 @@ export class AgentSession {
     if (final.status === 'success') {
       this.sample = this.gateSample = undefined
       if (this.meterHeader?.key !== this.modelKey(model)) this.rememberMeterHeader(model, estimateContextTokens(this.context(final), model))
-      this.memoryUser = undefined
     }
     this.state.compactions[index] = final
     this.publish({ type: 'compaction', record: final, running: working }, run && this.publicRun(run))
@@ -1707,7 +1773,11 @@ export class AgentSession {
         if (status === 'aborted' && item.agentSource?.kind === 'report') return [{ ...item, waitForUser: true as const }]
         return []
       })
-      const data = { run, messages: entry && [entry], compaction: followup, plan, pending: unclaimed,
+      const planEnded: ConversationMessage | undefined = stored.approvedPlanId
+        && foldSystemHistory(this.historyMessages().map(({ message }) => message))?.sections?.plan === approvedPlanInstruction
+        ? { id: randomUUID(), runId: stored.id, message: { role: 'system', content: '', timestamp: Date.now(), sections: { plan: planExecutionEnded } } }
+        : undefined
+      const data = { run, messages: [entry, planEnded].flatMap(message => message ? [message] : []), compaction: followup, plan, pending: unclaimed,
         goal: countedGoal, goalWork: settledWork,
         ...(delegated && { delegatedItem: { id: delegated.id, index: delegated.index, item: {
           status: run.status, sessionId: this.sessionId, runId: run.id,
@@ -1722,6 +1792,7 @@ export class AgentSession {
           if (!plainAnswer || !(error instanceof SessionWriteError) || error.reason === 'unconfirmed') throw error
           this.save(data)
         }
+        if (planEnded) this.state.messages.push(planEnded)
         if (countedGoal) this.goal = countedGoal
         if (settledWork !== undefined) this.goalWork = settledWork ?? undefined
         if (followup) this.applyFollowup(followup)
@@ -1759,6 +1830,8 @@ export class AgentSession {
     this.controller = undefined
     this.task = undefined
     this.settling = false
+    this.planningStep = false
+    this.delegatedReadOnly = false
     this.state.running = null
     // An explicit exit may have arrived while the settled extension ran.
     if (this.state.plan?.state !== 'planning') plan = undefined
@@ -1800,7 +1873,11 @@ export class AgentSession {
     if (saveFailure) this.state.saveFailures = [...this.state.saveFailures ?? [], saveFailure]
     const refresh = change.type !== 'nested-tool' && change.type !== 'notice' && change.type !== 'subagents' && (change.type !== 'model' || change.event.type === 'done' || change.event.type === 'error' || change.event.type === 'replace')
     if (refresh) this.refreshUsage()
-    const update: ConversationUpdate = { seq: ++this.state.seq, change, ...(modelSelection && { modelSelection }), ...(run && { run }), ...(saveFailure && { saveFailure }), ...(refresh && { contextUsage: structuredClone(this.state.contextUsage) }) }
+    const modelUsage = this.modelUsageChanged ? this.refreshModelUsage() : undefined
+    const update: ConversationUpdate = { seq: ++this.state.seq, change, ...(modelSelection && { modelSelection }), ...(run && { run }), ...(saveFailure && { saveFailure }),
+      ...(refresh && { contextUsage: structuredClone(this.state.contextUsage) }),
+      ...(modelUsage && { modelUsage }) }
+    this.modelUsageChanged = false
     for (const listener of this.listeners) listener(structuredClone(update))
     if (this.options.onSessionActivityChanged && !this.options.persistence?.summary.subagent) {
       const activity = this.listActivityState
@@ -1814,23 +1891,36 @@ export class AgentSession {
       || change.type === 'interaction' || change.type === 'task' && !change.running) this.options.onActivityChanged?.()
   }
 
+  private refreshModelUsage() {
+    try { return this.state.modelUsage = this.options.persistence?.store.readModelUsage(this.sessionId) }
+    catch { /* Keep the previous snapshot when only the meter is unavailable. */ }
+  }
+
   private updateTask(running: RunningState, message?: ConversationMessage, messageIndex = this.state.messages.length) {
     this.state.running = running
-    const visibleIndex = message ? this.state.messages.slice(0, messageIndex).filter(entry => !entry.extension).length : 0
+    const visibleIndex = message ? this.state.messages.slice(0, messageIndex).filter(visibleConversationMessage).length : 0
     if (message) this.state.messages.splice(messageIndex, 0, message)
     this.publish(message ? { type: 'task', running, message, messageIndex: visibleIndex } : { type: 'task', running })
   }
 
   private async runTask(model: ModelInfo, reasoningEffort: ReasoningEffort | undefined, running: Extract<RunningState, { kind: 'task' }>, cwd: string, tools: CodingTool[], skills: readonly SkillSummary[], signal: AbortSignal, user: ConversationMessage, systemPrompt: string | undefined, scheduled: boolean, delegated?: DelegatedInput, goal?: GoalRecord) {
+    this.delegatedReadOnly = Boolean(delegated?.readOnly)
     let messageId = running.assistantMessageId
+    let stepId = messageId
+    let repeatStep = false
     let advanceRound = false
     let recovered = false
     let attemptedInput: string | undefined
+    let attemptedStep: string | undefined
     let usedCompaction: ReturnType<typeof this.latestCompaction>
     let activeTools: typeof running.activeTools = []
     let terminalEntry: ConversationMessage | undefined
     let savedToolResult: ConversationMessage | undefined
     let stagedSteering: Awaited<ReturnType<AgentSession['prepareSteering']>> = []
+    let stagedSystem: ConversationMessage | undefined
+    let stagedMode: ConversationMessage | undefined
+    const pendingMcpLoads: (McpToolIdentity & { resultMessageId: string })[] = []
+    let savedActivation: (ConversationMessage & { message: Extract<ModelContext['messages'][number], { role: 'system' }> }) | undefined
     let status: RunRecord['status'] = 'failed'
 
     const runtime = this.runtime
@@ -1843,6 +1933,7 @@ export class AgentSession {
     let memorySettings: MemorySettings | undefined
     let memoryProject: MemoryProject | undefined
     let projectMemory: ProjectMemory | undefined
+    let personalMemory: UserMemory | undefined
     let memoryTool: CodingTool | undefined
     let memorySourceTool: CodingTool | undefined
     const canWriteMemory = () => this.memoryEnabled && !this.toolDenial(MEMORY_TOOL_NAME, {}, Boolean(this.state.plan), false)
@@ -1868,36 +1959,107 @@ export class AgentSession {
         ? [{ binding, namespace: servers.get(binding.serverId) }] : [])
     })
     const available = [...turnTools, createCodeModeTool(discover)]
-    let roundPlanning = this.effectiveToolPolicy(Boolean(this.state.plan)).planning
-    let leftPlan = false
+    let roundPlanning = this.effectiveToolPolicy(Boolean(this.state.plan) || Boolean(delegated?.planning)).planning
+    let roundReadOnly = false
+    let sections: Record<string, string> = {}
+    const savedSystems = () => foldSystemHistory(this.historyMessages().map(({ message }) => message))
     const configure = (files: ProjectContextFile[], memoryTools: CodingTool[] = []) => {
-      const planning = this.effectiveToolPolicy(Boolean(this.state.plan)).planning
-      if (roundPlanning && !planning) leftPlan = true
-      roundPlanning = planning
-      roundTools = this.configure(cwd, this.availableTools([...available, ...memoryTools], roundPlanning, scheduled), files, skills)
-      if (systemPrompt !== undefined) this.configuration.systemPrompt = systemPrompt
-      if (roundPlanning) this.configuration.systemPrompt += '\n\n' + planInstruction
-      else if (leftPlan) this.configuration.systemPrompt += '\n\n用户已退出计划模式，当前采用普通模式。退出模式本身不表示用户已批准方案。'
-      if (goal) this.configuration.systemPrompt += '\n\n会话持续目标（用户提供）：' + JSON.stringify(goal.objective)
-        + '\n完成当前这一轮能验证的工作，汇报实际结果、剩余工作与阻塞。遵守用户在本轮指定的工作边界。'
+      const policy = this.effectiveToolPolicy(Boolean(this.state.plan) || Boolean(delegated?.planning))
+      roundPlanning = policy.planning
+      roundReadOnly = policy.readOnly
+      const previous = savedSystems()
+      const offered = this.availableTools([...available, ...memoryTools], roundPlanning, scheduled)
+      sections = systemPrompt === undefined
+        ? buildSystemSections(cwd, offered.local, this.options.documentationRoot, files, skills, this.options.skillHome, offered.servers)
+        : { custom: systemPrompt }
+      const agent = this.agentPrompt(offered.local)
+      if (agent && systemPrompt === undefined) sections.agent = agent
+      if (roundReadOnly) sections.permission = readOnlyInstruction
+      else if (previous?.sections?.permission) sections.permission = normalPermissionInstruction
+      roundTools = this.configure(cwd, offered, files, skills, sections).map(tool =>
+        roundPlanning && tool.executeInPlan ? { ...tool, execute: tool.executeInPlan } : tool)
+      const previousPlan = previous?.sections?.plan
+      if (roundPlanning) {
+        sections.plan = planInstruction
+        if (previous && (!roundReadOnly || previous.sections?.permission === readOnlyInstruction)) {
+          this.configuration.tools = previous.toolsAdded
+          for (const name of ['tools', 'edit', 'write', 'mcp']) {
+            const value = previous.sections?.[name]
+            if (value) sections[name] = value
+            else delete sections[name]
+          }
+        }
+      } else if (this.goalRun(runId)?.approvedPlanId) {
+        sections.plan = approvedPlanInstruction
+      } else if (previousPlan === approvedPlanInstruction) {
+        sections.plan = planExecutionEnded
+      } else if (previousPlan === planInstruction) {
+        sections.plan = 'Plan mode ended. Leaving plan mode does not approve a plan.'
+      } else if (previousPlan) sections.plan = previousPlan
+      const currentGoal = this.goal ?? goal
+      if (currentGoal) sections.goal = currentGoal.status === 'active'
+        ? 'Active goal (user supplied): ' + JSON.stringify(currentGoal.objective)
+          + '\nMake verifiable progress. Report results, remaining work, and blockers. Follow the user’s current scope.'
+        : 'The ongoing goal is ' + currentGoal.status + '. Do not automatically continue it.'
+      if (currentGoal?.status === 'active' && user.goalContinuation && typeof user.message.content === 'string') {
+        const guidance = memoryStore && !this.memoryEnabled && !user.memoryExcluded
+          ? 'Verify progress against the conversation and workspace before continuing.' : user.message.content
+        sections.goalRound = 'Goal work (revision ' + (this.goalRun(runId)?.goal?.revision ?? currentGoal.revision)
+          + ') for ' + JSON.stringify(currentGoal.objective) + '.\n' + guidance
+      }
+      this.configuration.systemPrompt = Object.values(sections).join('\n\n')
+    }
+    const projectRound = (context: ModelContext, timestamp = Date.now()) => {
+      const previous = savedSystems()
+      const { plan, goal: goalSection, goalRound, ...openingSections } = sections
+      const change = systemChange(previous, sections, context.tools ?? [], roundReadOnly, timestamp)
+      const updates = !change ? [] : change.snapshot && (plan || goalSection || goalRound) ? [
+        { ...change, sections: openingSections },
+        systemChange({ ...change, sections: openingSections }, sections, context.tools ?? [], roundReadOnly, timestamp)!,
+      ] : [change]
+      const messages = projectSystemHistory([...context.messages, ...updates])
+      const effective = foldSystemHistory(messages)
+      return { context: { ...context, messages, tools: effective?.toolsAdded ?? context.tools }, updates }
     }
     const modelPhase = () => {
+      this.planningStep = false
+      savedActivation = undefined
       this.steeringBoundaryClosed = false
       this.updateTask({ ...running, assistantMessageId: messageId, phase: 'model', activeTools: [] })
     }
     const currentTask = () => ({ ...running, assistantMessageId: messageId, phase: 'tools' as const, activeTools })
-    const withinBudget = (context: ModelContext) => this.pressure(context, model) + model.maxTokens <= model.contextWindow
+    const withinBudget = (context: ModelContext) => this.pressure(projectRound(context).context, model) + model.maxTokens <= model.contextWindow
+    const projectedCompaction = (compaction?: Extract<CompactionRecord, { status: 'success' }>) =>
+      projectRound(this.context(compaction, stagedSteering.map(({ entry }) => entry))).context
+    const inputBudget = model.contextWindow - model.maxTokens
+    const margin = Math.min(16_384, Math.floor(inputBudget / 8))
+    const trigger = Math.min(this.options.compaction?.triggerTokens ?? Infinity, inputBudget - margin)
+    const autoCandidate = (source: ModelContext, projected: ModelContext) => {
+      if (attemptedStep === stepId || this.pressure(projected, model) < trigger) return
+      const fingerprint = JSON.stringify(source.messages)
+      if (attemptedInput !== fingerprint) return fingerprint
+    }
+    const compactRound = async (fingerprint: string, assembled: ModelContext) => {
+      attemptedInput = fingerprint
+      attemptedStep = stepId
+      const compacted = await this.compact(model, reasoningEffort, 'auto', { ...running, assistantMessageId: messageId }, signal, undefined,
+        compaction => compaction ? projectedCompaction(compaction) : assembled)
+      signal.throwIfAborted()
+      modelPhase()
+      return compacted
+    }
     const prepareContext: AgentRunInput['prepareContext'] = async () => {
       if (advanceRound) {
         advanceRound = false
         messageId = randomUUID()
+        if (!repeatStep) stepId = messageId
+        repeatStep = false
         activeTools = []
         modelPhase()
       }
       const summary = this.options.persistence?.summary
       const subagents = this.options.subagents?.()
       if (subagents && summary && !summary.subagent) this.roleCatalog = await subagents.roleCatalog(summary.workspaceId)
-      const inputBudget = model.contextWindow - model.maxTokens
       let files: ProjectContextFile[]
       try {
         files = await this.loadContextFiles(cwd, model, signal)
@@ -1913,25 +2075,20 @@ export class AgentSession {
       }
       if (!scheduled && this.steeringForRun(runId).length) stagedSteering = await this.prepareSteering(model, runId, signal)
       const staged = stagedSteering.map(({ entry }) => entry)
-      let context = this.context(undefined, staged)
-      const fingerprint = JSON.stringify(context.messages)
-      const margin = Math.min(16_384, Math.floor(inputBudget / 8))
-      const trigger = Math.min(this.options.compaction?.triggerTokens ?? Infinity, inputBudget - margin)
-      if (this.pressure(context, model) >= trigger && attemptedInput !== fingerprint) {
-        attemptedInput = fingerprint
-        await this.compact(model, reasoningEffort, 'auto', { ...running, assistantMessageId: messageId }, signal)
+      const context = this.context(undefined, staged)
+      if (memoryStore && memorySettings?.enabled) {
+        const [personal, project] = await Promise.all([
+          memoryStore.readUser().catch(() => undefined),
+          memoryProject && memoryStore.prepareProject(memoryProject, { signal, prune: !projectMemory && canWriteMemory(), canCommit: canWriteMemory }).catch(() => undefined),
+        ])
         signal.throwIfAborted()
-        modelPhase()
-        context = this.context(undefined, staged)
-      }
-      if (memoryStore && memorySettings?.enabled && !this.memoryUser) {
-        const document = await memoryStore.readUser().catch(() => undefined)
-        signal.throwIfAborted()
-        if (document) this.memoryUser = { document, generation: memorySettings.generation }
+        personalMemory = personal
+        projectMemory = project
       }
       if (!runtime?.has('context')) return context
       const messages = await runtime.chain('context', ctx(), context.messages, messages => ({ messages }), (_current, event, result) => {
-        const messages = result?.messages === undefined ? event.messages : result.messages
+        if (result?.messages === undefined) return event.messages
+        const messages = result.messages
         if (!requestMessages(messages) || !withinBudget({ ...context, messages })) throw new Error('无效的模型上下文改写')
         return structuredClone(messages)
       }, { runId })
@@ -1939,56 +2096,84 @@ export class AgentSession {
     }
 
     // Snapshot mode and executable tools together after all asynchronous preparation.
-    const finalizeContext: AgentRunInput['finalizeContext'] = prepared => {
+    const assembleContext = (prepared: ModelContext) => {
       const files = this.projectContext?.files ?? []
       configure(files)
       const base = () => ({ ...prepared, ...this.configuration, tools: this.configuration.tools })
       let context: ModelContext = base()
-      if (!withinBudget(context)) return { error: capacityError }
       if (this.memoryEnabled) {
         const baseKey = this.configKey()
         const candidate = (context: ModelContext, block: string) => ({ ...context, systemPrompt: `${context.systemPrompt ?? ''}\n\n${block}` })
-        const append = (block: string) => {
+        const fits = (name: string, block: string, next: ModelContext) => {
+          if (!block) return false
+          sections[name] = block
+          if (withinBudget(next)) return true
+          delete sections[name]
+          return false
+        }
+        const append = (name: string, block: string) => {
           const next = candidate(context, block)
-          if (!block || !withinBudget(next)) return false
+          if (!fits(name, block, next)) return false
           context = next
           return true
         }
-        const personal = this.memoryUser?.document
+        const personal = personalMemory
         const memoryTools: CodingTool[] = []
-        if (memoryTool && canWriteMemory()) memoryTools.push(memoryTool)
+        if (memoryTool && !roundReadOnly) memoryTools.push(memoryTool)
         if (memorySourceTool && (personal?.entries.length || projectMemory?.entries.length)) memoryTools.push(memorySourceTool)
-        const declared = (name: string) => roundTools.some(tool => tool.name === name)
+        const declared = (name: string) => this.configuration.tools?.some(tool => tool.name === name) ?? false
         if (memoryTools.length) {
           configure(files, memoryTools)
           this.configurationKeyBeforeMemory = baseKey
-          const withMemory = candidate(base(), formatMemoryInstructions(declared(MEMORY_TOOL_NAME), declared(MEMORY_SOURCE_TOOL_NAME)))
-          if (withinBudget(withMemory)) context = withMemory
+          const rules = formatMemoryInstructions(declared(MEMORY_TOOL_NAME), declared(MEMORY_SOURCE_TOOL_NAME))
+          const withMemory = candidate(base(), rules)
+          if (fits('memoryRules', rules, withMemory)) context = withMemory
           else configure(files)
         }
         const hasMemoryTool = declared(MEMORY_TOOL_NAME) || declared(MEMORY_SOURCE_TOOL_NAME)
-        if (!hasMemoryTool) append(formatMemoryInstructions(false))
-        if (personal && append(formatUserMemory(personal)) && hasMemoryTool) append(formatUserMemoryTargets(personal))
+        if (!hasMemoryTool) append('memoryRules', formatMemoryInstructions(false))
+        if (personal && append('personalMemory', formatUserMemory(personal)) && hasMemoryTool) append('memoryTargets', formatUserMemoryTargets(personal))
         if (projectMemory?.entries.length) {
           const lines = projectMemoryLines(projectMemory)
           let low = 0, high = lines.length
           while (low < high) {
             const middle = Math.ceil((low + high) / 2)
-            if (withinBudget(candidate(context, formatProjectMemory(projectMemory, lines.slice(0, middle))))) low = middle
+            const block = formatProjectMemory(projectMemory, lines.slice(0, middle))
+            if (fits('projectMemory', block, candidate(context, block))) low = middle
             else high = middle - 1
           }
-          if (low) append(formatProjectMemory(projectMemory, lines.slice(0, low)))
+          if (low) append('projectMemory', formatProjectMemory(projectMemory, lines.slice(0, low)))
         }
         // Memory data can change each round, so calibrate against the underlying task configuration.
         this.configurationKeyBeforeMemory = baseKey
         this.configuration.systemPrompt = context.systemPrompt
       }
+      return projectRound(context)
+    }
+    const stageContext = (projected: ReturnType<typeof projectRound>) => {
+      if (this.pressure(projected.context, model) + model.maxTokens > model.contextWindow) return { error: capacityError }
+      const hidden = projected.updates.map(message => ({ id: randomUUID(), message, runId,
+        ...(message.sections?.goalRound != null && (user.memoryExcluded || memoryStore && !this.memoryEnabled) && { memoryExcluded: true as const }),
+      }))
+      stagedSystem = hidden[0]
+      stagedMode = hidden[1]
+      const context = projected.context
       usedCompaction = replayableCompaction(this.latestCompaction(), this.hiddenMemoryPath())
       for (const index of omittedToolImageIndexes(context)) {
         const result = context.messages[index]
         if (result.role === 'toolResult' && result.imageResultId !== undefined) this.omittedToolImageResults.add(result.imageResultId)
       }
       return context
+    }
+    const finalizeContext: AgentRunInput['finalizeContext'] = prepared => {
+      const assembled = assembleContext(prepared)
+      const candidate = autoCandidate(prepared, assembled.context)
+      if (!candidate) return stageContext(assembled)
+      return (async () => {
+        if (!await compactRound(candidate, assembled.context)) return stageContext(assembled)
+        const next = await prepareContext(prepared)
+        return 'error' in next ? next : stageContext(assembleContext(next))
+      })()
     }
 
     const beforeToolCall: AgentRunInput['beforeToolCall'] = (call, tool, nested) => {
@@ -2003,12 +2188,12 @@ export class AgentSession {
       if (memoryStore && (call.name === MEMORY_TOOL_NAME || call.name === MEMORY_SOURCE_TOOL_NAME) && !this.memoryEnabled) {
         return { code: 'permission_denied', message: '已关闭长期记忆，工具未执行。' }
       }
-      return this.toolDenial(call.name, call.arguments, nested ? Boolean(this.state.plan) : roundPlanning,
-        roundPlanning && call.name === 'bash' && roundTools.some(tool => tool.name === 'bash'))
+      return this.toolDenial(call.name, call.arguments, roundPlanning || Boolean(this.state.plan),
+        roundPlanning && call.name === 'bash' && roundTools.some(tool => tool.name === 'bash' && tool.executeInPlan))
     }
 
     const resolveNestedTools = (): CodingTool[] => {
-      const policy = this.effectiveToolPolicy(Boolean(this.state.plan))
+      const policy = this.effectiveToolPolicy(roundPlanning || Boolean(this.state.plan))
       if (policy.unconfirmed) return []
       const excluded = new Set([CODEMODE_TOOL, MCP_TOOL_SEARCH_NAME, ASK_USER_QUESTION_TOOL_NAME, CRONJOB_TOOL_NAME, TEAM_TOOL])
       const local = roundTools.filter(tool => !excluded.has(tool.name) && !tool.mcpBinding
@@ -2025,7 +2210,7 @@ export class AgentSession {
       })]
     }
     const discoverNestedTools: AgentRunInput['discoverNestedTools'] = mcp && discover && (async (query, exact, discoverySignal) => {
-      const policy = this.effectiveToolPolicy(Boolean(this.state.plan))
+      const policy = this.effectiveToolPolicy(roundPlanning || Boolean(this.state.plan))
       if (policy.readOnly || policy.planning || policy.unconfirmed) return []
       const child = this.options.persistence?.summary.subagent
       const servers = mcp.listDiscoveryServers().filter(server => !child ||
@@ -2062,16 +2247,20 @@ export class AgentSession {
     const upstream = this.options.stream ?? stream
     const submitSteering: typeof stream = (model, context, options) => {
       signal.throwIfAborted()
-      if (stagedSteering.length) {
+      this.planningStep = roundPlanning
+      if (stagedSteering.length || stagedSystem || stagedMode) {
         const entries = stagedSteering.map(({ entry }) => entry)
         const claimed = stagedSteering.map(({ item, entry }, index) => this.delivered(item, entry, this.state.seq + index + 1))
         const bindings = stagedSteering.flatMap(({ binding }) => binding ? [binding] : [])
-        try { this.save({ messages: entries, pending: claimed, attachments: bindings }) }
+        const hidden = [stagedSystem, stagedMode].flatMap(entry => entry ? [entry] : [])
+        try { this.save({ messages: [...entries, ...hidden], pending: claimed, attachments: bindings }) }
         catch (error) { this.noteFailure(error, 'finish'); throw error }
+        stagedSystem = stagedMode = undefined
         stagedSteering = []
         for (const item of claimed) this.pending.set(item.input.clientMessageId, item)
         for (const entry of entries) this.updateTask(this.state.running, entry)
-        this.publishInteraction()
+        this.state.messages.push(...hidden)
+        if (claimed.length) this.publishInteraction()
       }
       return upstream(model, context, options)
     }
@@ -2112,6 +2301,7 @@ export class AgentSession {
           this.apply(messageId, frame)
         }
         if (terminal) {
+          if (terminal.errorCode !== 'context_overflow') this.settleModelStep(runId, stepId)
           const breakdown = estimateContextTokens(event.context, model)
           this.rememberMeterHeader(model, breakdown)
           const input = terminal.usage?.input
@@ -2147,7 +2337,7 @@ export class AgentSession {
       activeTools = activeTools.filter(item => item.contentIndex !== event.contentIndex)
       if (!this.options.persistence) {
         uncommittedArchives.delete(event.result)
-        for (const tool of this.mcpSearchLoads(event, signal) ?? []) this.loadedMcpTools.set(mcpToolKey(tool), tool)
+        pendingMcpLoads.push(...(this.mcpSearchLoads(event, signal) ?? []).map(tool => ({ ...tool, resultMessageId: event.result.toolCallId })))
       }
       const assistantIndex = this.state.messages.findIndex(entry => entry.id === messageId)
       const preceding = this.state.messages.filter(entry => entry.toolCall?.assistantMessageId === messageId && entry.toolCall.contentIndex < event.contentIndex).length
@@ -2161,18 +2351,56 @@ export class AgentSession {
       if (followup) this.applyFollowup(followup)
       terminalEntry = undefined
     }
+    const toolActivations = (loads: typeof pendingMcpLoads) => {
+      if (!mcp || !loads.length || signal.aborted || this.toolDenial(MCP_TOOL_SEARCH_NAME, {}, roundPlanning || Boolean(this.state.plan), false)) return
+      const previous = savedSystems()
+      if (!previous) return
+      const existing = previous.toolsAdded ?? []
+      const keys = new Set(loads.map(mcpToolKey))
+      const bindings = mcp.listToolsForAgent(this).filter(binding => keys.has(mcpToolKey(mcpToolIdentity(binding))) && mcp.isCurrentTool(binding))
+      const occupied = new Set(existing.map(tool => tool.name))
+      const permitted = bindings.filter(binding => !occupied.has(binding.name))
+      const enabledKeys = new Set(permitted.map(binding => mcpToolKey(mcpToolIdentity(binding))))
+      const enabled = loads.filter(tool => enabledKeys.has(mcpToolKey(tool)))
+      if (!enabled.length) return
+      const tools = createMcpTools([], permitted, mcp, () => {}).map(({ name, description, parameters }) => ({ name, description, parameters }))
+      return { enabled, entry: { id: randomUUID(), runId, message: {
+        role: 'system' as const, content: '', timestamp: Date.now(), toolsAdded: tools,
+      } } }
+    }
     const saveToolCheckpoint: AgentRunInput['saveToolCheckpoint'] = checkpoint => {
       if (checkpoint.type === 'assistant') {
         try { saveReply(assistantEntry(checkpoint.message)) }
         catch (error) { this.noteFailure(error, 'tool-call'); throw error }
       } else {
-        const result = this.toolResult(messageId, checkpoint)
+        let result = this.toolResult(messageId, checkpoint)
         const waiter = [...this.questionWaiters.values()].find(({ batch }) => batch.assistantMessageId === messageId
           && batch.toolCallId === checkpoint.result.toolCallId)
+        const matches = checkpoint.result.toolName === MCP_TOOL_SEARCH_NAME && !checkpoint.result.isError
+          ? checkpoint.details.find(isMcpToolSearchDetails)?.bindings : undefined
+        if (matches?.length) signal.throwIfAborted()
+        const loads = (this.mcpSearchLoads(checkpoint, signal) ?? []).map(tool => ({ ...tool, resultMessageId: result.id }))
+        const activation = toolActivations(loads)
+        const known = new Set([...(savedActivation?.message.toolsAdded ?? []), ...(activation?.entry.message.toolsAdded ?? [])].map(tool => tool.name))
+        const accepted = !matches?.length || matches.every(binding => known.has(binding.name) && mcp?.isCurrentTool(binding))
+        if (!accepted) {
+          const message = { ...checkpoint.result, isError: true, content: [{ type: 'text' as const, text: 'The matching tools changed before they could be loaded. Search again if available.' }] }
+          Object.assign(checkpoint.result, message)
+          result = { ...result, message: checkpoint.result }
+        }
+        const nextActivation = accepted && activation ? {
+          ...activation.entry, id: savedActivation?.id ?? activation.entry.id, mcpActivationFor: messageId,
+          message: { ...activation.entry.message, toolsAdded: [...(savedActivation?.message.toolsAdded ?? []), ...activation.entry.message.toolsAdded] },
+        } : savedActivation
         try {
-          this.save({ messages: [result], mcpToolLoads: this.mcpSearchLoads(checkpoint, signal),
+          this.save({ messages: [result], mcpActivation: nextActivation, mcpToolLoads: accepted ? activation?.enabled : undefined,
             ...(waiter?.outcome && { questions: [waiter.outcome] }) })
-          uncommittedArchives.delete(checkpoint.result)
+          if (nextActivation && savedActivation !== nextActivation) {
+            if (savedActivation) this.state.messages[this.state.messages.indexOf(savedActivation)] = nextActivation
+            else this.state.messages.push(nextActivation)
+          }
+          savedActivation = nextActivation
+          if (accepted) uncommittedArchives.delete(checkpoint.result)
           if (waiter?.outcome) {
             this.questions.set(waiter.batch.id, waiter.outcome)
             this.questionWaiters.delete(waiter.batch.id)
@@ -2181,7 +2409,7 @@ export class AgentSession {
           }
         } catch (error) {
           // An ambiguous COMMIT may already reference this file. Other tools in the batch still have uncommitted files.
-          if (error instanceof SessionWriteError && error.reason === 'unconfirmed' && error.writeAttempted) {
+          if (accepted && error instanceof SessionWriteError && error.reason === 'unconfirmed' && error.writeAttempted) {
             uncommittedArchives.delete(checkpoint.result)
           }
           waiter?.confirm(false)
@@ -2193,6 +2421,15 @@ export class AgentSession {
     }
     const afterStep: AgentRunInput['afterStep'] = async (reply, hasTools) => {
       if (signal.aborted) return false
+      if (hasTools && !this.options.persistence) {
+        const activation = toolActivations(pendingMcpLoads)
+        if (activation) {
+          for (const tool of activation.enabled) this.loadedMcpTools.set(mcpToolKey(tool), tool)
+          this.state.messages.push(activation.entry)
+        }
+        pendingMcpLoads.length = 0
+      }
+      if (scheduled || !this.options.persistence) return false
       if (!this.steeringForRun(runId).length) {
         if (!hasTools) this.steeringBoundaryClosed = true
         return false
@@ -2209,8 +2446,6 @@ export class AgentSession {
       if (memoryStore && memorySettings?.enabled) {
         memoryProject = await memoryStore.resolveProject(cwd).catch(() => undefined)
         signal.throwIfAborted()
-        if (memoryProject) projectMemory = await memoryStore.prepareProject(memoryProject, { prune: canWriteMemory(), signal, canCommit: canWriteMemory }).catch(() => undefined)
-        signal.throwIfAborted()
         memoryTool = createMemoryTool({ store: memoryStore, project: memoryProject, sessionId: this.sessionId, canWrite: canWriteMemory })
         const project = memoryProject
         if (this.options.persistence && project) memorySourceTool = createMemorySourceTool({ store: memoryStore, project,
@@ -2219,7 +2454,7 @@ export class AgentSession {
       const hooks = toolHooks(runtime, ctx, runId, tool => Boolean((tool as CodingTool | undefined)?.preserveFailure),
         (_call, details) => getFetchPresentation(details) !== undefined)
       const options: Omit<AgentRunInput, 'context'> = {
-        model, reasoningEffort, tools, signal, prepareContext, finalizeContext, afterStep: scheduled || !this.options.persistence ? undefined : afterStep, beforeToolCall,
+        model, reasoningEffort, tools, signal, sessionId: this.sessionId, prepareContext, finalizeContext, afterStep, beforeToolCall,
         resolveNestedTools, discoverNestedTools, saveNestedToolCheckpoint,
         prepareToolCall: runtime ? hooks.prepareToolCall : (async (call, tool, nested) => ({
           arguments: call.arguments,
@@ -2255,6 +2490,7 @@ export class AgentSession {
       }
       const nextInput = () => ({ ...options, context: this.context(), streamOptions: () => ({
         ...this.providerHooks(ctx, model, runId),
+        ...this.mainRequestObservers(runId, stepId),
         snapshotPartials: runtime?.has('message_start') || runtime?.has('message_update'),
       }) })
       let result = await agent.run({ ...nextInput(), userMessage: user.message })
@@ -2266,7 +2502,7 @@ export class AgentSession {
             try { saveReply(terminalEntry) }
             catch (error) { this.noteFailure(error, 'finish'); throw error }
           }
-          if (!await this.compact(model, reasoningEffort, 'overflow', { ...running, assistantMessageId: messageId }, signal)) {
+          if (!await this.compact(model, reasoningEffort, 'overflow', { ...running, assistantMessageId: messageId }, signal, undefined, projectedCompaction)) {
             if (signal.aborted) {
               status = 'aborted'
               terminalEntry = this.fail(model, randomUUID(), '本次生成已取消', true)
@@ -2275,6 +2511,7 @@ export class AgentSession {
           }
           signal.throwIfAborted()
           advanceRound = true
+          repeatStep = true
           result = await agent.continue(nextInput())
         }
         if (this.failure) { terminalEntry = undefined; return }
@@ -2319,6 +2556,7 @@ export class AgentSession {
       if (stagedSteering.length && this.failure?.reason !== 'unconfirmed') {
         await removeReferenceSnapshots(stagedSteering.flatMap(({ entry }) => entry.references ?? []))
       }
+      this.settleModelStep(runId, stepId)
       await this.finish(signal, status, terminalEntry, usedCompaction, messageId, delegated)
     }
   }
@@ -2477,7 +2715,7 @@ export class AgentSession {
     }
     if (!closed) {
       const view = this.options.subagents?.()?.view(this.sessionId)
-      queue.push({ type: 'snapshot', snapshot: structuredClone({ ...this.state, ...view, messages: this.state.messages.filter(message => !message.extension) }) })
+      queue.push({ type: 'snapshot', snapshot: structuredClone({ ...this.state, ...view, messages: this.state.messages.filter(visibleConversationMessage) }) })
       if (!snapshotOnly) {
         this.listeners.add(receive)
         signal.addEventListener('abort', close, { once: true })
@@ -2524,9 +2762,8 @@ export class AgentSession {
 
   get delegationSelection() { return this.state.modelSelection }
 
-  get delegationContext() {
+  delegationContext(planning: boolean) {
     const permissionMode = this.state.permissionMode
-    const planning = Boolean(this.state.plan)
     const tools = this.configuration.tools?.map(tool => tool.name).filter(name => !this.toolDenial(name, {}, planning, false)) ?? []
     const activated = new Set(this.options.persistence?.store.listMcpToolLoads(this.sessionId).map(mcpToolKey))
     const mcpToolKeys = this.options.mcp?.listToolsForAgent(this).filter(binding => tools.includes(binding.name))

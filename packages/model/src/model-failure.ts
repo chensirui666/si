@@ -111,11 +111,21 @@ export function observeModelFetch(fetcher: typeof fetch | undefined, observation
   status?: number
   retryAt?: number
   error?: unknown
+  onDispatch?(): void
+  onTransportEnd?(): void
 }, observeBody = false, onResponse?: import('./types.js').ModelStreamOptions['onProviderResponse']): typeof fetch {
   return async (input, init) => {
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+    signal?.throwIfAborted()
+    observation.onDispatch?.()
     observation.sent = true
+    observation.responded = undefined
+    observation.status = undefined
+    observation.retryAt = undefined
+    observation.error = undefined
     try {
       const response = await (fetcher ?? globalThis.fetch)(input, init)
+      observation.onTransportEnd?.()
       observation.responded = true
       observation.status = response.status
       observation.retryAt = retryDeadline(response.headers.get('retry-after'), Date.now())
@@ -123,7 +133,6 @@ export function observeModelFetch(fetcher: typeof fetch | undefined, observation
       if (!observeBody || !response.ok || !response.body) return response
       // Keep body read failures and aborts connected to the underlying response reader.
       const reader = response.body.getReader()
-      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
       const abort = () => { void reader.cancel(signal?.reason).catch(() => undefined) }
       const cleanup = () => signal?.removeEventListener('abort', abort)
       if (signal?.aborted) abort()
@@ -144,6 +153,7 @@ export function observeModelFetch(fetcher: typeof fetch | undefined, observation
       })
       return new Response(body, response)
     } catch (error) {
+      observation.onTransportEnd?.()
       observation.error = error
       throw error
     }

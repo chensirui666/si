@@ -270,7 +270,7 @@ it.each([false, true])('13/14 restores honest state when SQLite rejects a checkp
     await vi.waitFor(() => expect(restarted.activeRunId).toBeUndefined())
     expect(requests[0]?.messages).toContainEqual(expect.objectContaining({
       role: 'toolResult', toolCallId: 'program', isError: true,
-      content: [{ type: 'text', text: expect.stringMatching(/已保存的脚本子调用.*unknown.*notes\.txt/s) }],
+      content: [{ type: 'text', text: expect.stringMatching(/Saved script calls.*unknown.*notes\.txt/s) }],
     }))
   }
 })

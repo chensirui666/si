@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { watch } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -34,6 +33,18 @@ function tool(name: string, sessionId = 'thread-a', toolResultsRoot?: string) {
 
 function context(signal = new AbortController().signal) {
   return { signal, recordDetails: (_details: unknown) => {} }
+}
+
+async function waitForReady(signal: AbortSignal) {
+  const path = join(cwd, 'ready')
+  for (;;) {
+    signal.throwIfAborted()
+    try { return await readFile(path) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      await delay(10, undefined, { signal })
+    }
+  }
 }
 
 it('reads UTF-8 lines from task cwd and from an absolute path', async () => {
@@ -277,14 +288,12 @@ it('ends the Bash process group on timeout and reports existing output', async (
 it('默认前台时限为 240 秒，终止真实进程组并保留输出', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
   const controller = new AbortController()
-  const ready = Promise.withResolvers<void>()
-  const watcher = watch(cwd, (_event, filename) => { if (filename === 'ready') ready.resolve() })
   const output = tool('bash')({
     command: 'printf partial; (while [[ ! -f go ]]; do sleep 0.01; done; touch survived) & echo "$!" > child; touch ready; wait',
   }, context(controller.signal))
   const result = output.catch(error => error)
   try {
-    await Promise.race([ready.promise, result.then(() => { throw new Error('命令在就绪前退出') })])
+    await Promise.race([waitForReady(controller.signal), result.then(() => { throw new Error('命令在就绪前退出') })])
     const pid = Number(await readFile(join(cwd, 'child'), 'utf8'))
     expect(vi.getTimerCount()).toBe(1)
     await vi.advanceTimersByTimeAsync(239_999)
@@ -296,7 +305,6 @@ it('默认前台时限为 240 秒，终止真实进程组并保留输出', async
   } finally {
     controller.abort()
     await result
-    watcher.close()
     vi.useRealTimers()
   }
   await vi.waitFor(async () => {
@@ -441,21 +449,15 @@ it.each(['bash', 'find', 'grep'])('user cancellation stops the real %s process b
   }
   const controller = new AbortController()
   const args = name === 'bash' ? { command: 'printf partial; touch ready; while [[ ! -f go ]]; do :; done; touch survived' } : { pattern: 'anything' }
-  const ready = Promise.withResolvers<void>()
-  const watcher = watch(cwd, (_event, filename) => {
-    if (filename === 'ready') void readFile(join(cwd, 'ready')).then(() => ready.resolve(), ready.reject)
-  })
-  watcher.on('error', ready.reject)
   const output = tool(name)(args, context(controller.signal))
   const settled = output.then(() => undefined, error => error)
   try {
-    await Promise.race([ready.promise, output.then(() => { throw new Error('工具未通知 ready 就已结束') })])
+    await Promise.race([waitForReady(controller.signal), output.then(() => { throw new Error('工具未通知 ready 就已结束') })])
     controller.abort()
     expect(await settled).toMatchObject({ code: 'interrupted', message: expect.stringMatching(name === 'bash' ? /partial[\s\S]*任务已取消/ : /任务已取消/) })
     await writeFile(join(cwd, 'go'), '')
     await expect(readFile(join(cwd, 'survived'))).rejects.toHaveProperty('code', 'ENOENT')
   } finally {
-    watcher.close()
     controller.abort()
     await settled
   }

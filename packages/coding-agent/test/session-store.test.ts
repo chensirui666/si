@@ -2,11 +2,13 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { createModelStream } from '@agent-learning/model'
 import { expect, it, vi } from 'vitest'
 import { AgentSession } from '../src/agent-session.js'
 import { SessionStore, type ContextMeterState } from '../src/session-store.js'
 import { buildModelHistory } from '../src/compaction.js'
 import type { ConversationMessage } from '../src/types.js'
+import { summarizeModelUsage } from '../src/model-usage.js'
 
 const summary = { id: 'session', workspaceId: 'workspace', name: '会话 1', createdAt: new Date().toISOString() }
 const run = {
@@ -19,6 +21,51 @@ const contextMeterState: ContextMeterState = {
   lastMessageId: user.id,
   usage: { tokens: 104, contextWindow: 1000, breakdown: { systemTokens: 40, toolsTokens: 20, messageTokens: 42 } },
 }
+
+it('41 時間使用各自有效樣本，不將等待或無有效生成區間算入速度', () => {
+  const sample = { runId: 'main', stepId: 'step' }
+  const first = { ...sample, startedAt: 0, firstOutputAt: 500, endedAt: 1500, durationMs: 1500, usage: { output: 60 } }
+  const second = { ...sample, stepId: 'next', startedAt: 3900, firstOutputAt: 5400, endedAt: 8400, durationMs: 4500, usage: { output: 120 } }
+  const failed = { ...sample, startedAt: 1500, endedAt: 1900, durationMs: 400 }
+  expect(summarizeModelUsage([first, failed, second])).toMatchObject({
+    llmMs: 6400, averageFirstOutputMs: 1000, outputTokensPerSecond: 45,
+  })
+  expect(summarizeModelUsage([first, second,
+    { ...sample, startedAt: 0, firstOutputAt: 1000, endedAt: 5000 },
+    { ...sample, startedAt: 0, firstOutputAt: 1000, endedAt: 1000, usage: { output: 500 } },
+    { ...sample, startedAt: 0, endedAt: 1000, usage: { output: 500 } },
+  ])).toMatchObject({ averageFirstOutputMs: 1000, outputTokensPerSecond: 45, outputTokens: 1180 })
+})
+
+it('recovers pending attempts and terminal-but-unsettled steps without dropping checkpoints or double counting', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'si-request-recovery-'))
+  const path = join(directory, 'sessions.sqlite')
+  try {
+    const store = SessionStore.open(path)
+    const base = { purpose: 'main', runId: run.id, provider: 'deepseek', model: run.modelId, api: 'anthropic-messages',
+      startedAt: 100, endedAt: 100, durationMs: 0 } as const
+    try {
+      store.save(summary.id, { summary, run, messages: [user] })
+      const ongoing = { ...base, id: 'ongoing', stepId: 'first', stopReason: 'pending' } as const
+      store.saveModelRequest(summary.id, ongoing)
+      store.saveModelRequest(summary.id, { ...ongoing, endedAt: 200, durationMs: 100, firstOutputAt: 180, usage: { input: 70, cacheRead: 0 } })
+      store.saveModelRequest(summary.id, { ...base, id: 'settled-request', stepId: 'second', stopReason: 'error' })
+      store.saveModelRequest(summary.id, { ...base, id: 'settled-request', stepId: 'second', stopReason: 'pending', endedAt: 500 })
+    } finally { store.close() }
+    for (let i = 0; i < 2; i++) {
+      const reopened = SessionStore.open(path)
+      try { expect(reopened.readModelUsage(summary.id)).toMatchObject({ turns: 1, steps: 2, requests: 2, llmMs: 100, inputTokens: 70, cacheReadTokens: 0 }) }
+      finally { reopened.close() }
+    }
+    const audit = new DatabaseSync(path, { readOnly: true })
+    try {
+      expect(audit.prepare('SELECT id, stop_reason, first_output_at, step_settled FROM model_requests ORDER BY rowid').all()).toEqual([
+        { id: 'ongoing', stop_reason: 'interrupted', first_output_at: 180, step_settled: 1 },
+        { id: 'settled-request', stop_reason: 'error', first_output_at: null, step_settled: 1 },
+      ])
+    } finally { audit.close() }
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
 
 it('旧会话库升级后可保存和重开读取容量指示器', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'agent-store-context-v1-'))
@@ -46,6 +93,116 @@ it('旧会话库升级后可保存和重开读取容量指示器', async () => {
       reopened.save(summary.id, { contextMeterState: null })
       expect(reopened.loadSession(summary.id)?.contextMeterState).toBeUndefined()
     } finally { reopened.close() }
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+it('merges request updates by ID, counts logical steps once, and retains pre-upgrade usage', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'agent-store-model-usage-'))
+  const path = join(directory, 'sessions.sqlite')
+  const selected = { model: run.modelId, provider: 'deepseek', api: 'anthropic-messages' }
+  const oldReply: ConversationMessage = { id: 'old-reply', message: {
+    ...selected, role: 'assistant', stopReason: 'stop', timestamp: 2, content: [], usage: { input: 10, output: 2 },
+  } }
+  try {
+    const old = SessionStore.open(path)
+    old.save(summary.id, { summary, run: { ...run, status: 'completed', finishedAt: 2 }, messages: [user, oldReply] })
+    old.close()
+    const legacy = new DatabaseSync(path)
+    legacy.exec('DROP TABLE model_requests')
+    legacy.close()
+
+    const store = SessionStore.open(path)
+    try {
+      expect(store.readModelUsage(summary.id)).toMatchObject({
+        turns: 1, steps: 1, requests: 0, inputTokens: 10, outputTokens: 2,
+        cacheReadTokens: null, cacheWriteTokens: null, cacheHitRate: null, llmMs: null,
+      })
+      const current = { ...run, id: 'new', clientMessageId: 'new-input', acceptedSeq: 2 }
+      store.save(summary.id, { run: current, messages: [{ ...user, id: current.id, clientMessageId: current.clientMessageId }] })
+      const attempt = { ...selected, purpose: 'main', runId: current.id, stepId: 'step-1',
+        startedAt: 1000, endedAt: 1400, durationMs: 400, id: 'failed', stopReason: 'error' } as const
+      store.saveModelRequest(summary.id, { ...attempt, usage: { input: 20, cacheRead: 0, cacheWrite: 4 } })
+      const success = { ...attempt, id: 'retried', startedAt: 3400, firstOutputAt: 3900, endedAt: 4900,
+        durationMs: 1500, stopReason: 'toolUse' } as const
+      store.saveModelRequest(summary.id, { ...success, usage: { input: 80, cacheRead: 57, output: 50 } })
+      const settlement = { ...success, usage: { cacheRead: 60, cacheWrite: 0, output: 60, total: 140 } }
+      store.saveModelRequest(summary.id, settlement)
+      store.saveModelRequest(summary.id, settlement)
+      expect(store.readModelUsage(summary.id)).toMatchObject({ requests: 2, steps: 1, turns: 2 })
+      store.settleModelStep(summary.id, current.id, 'step-1')
+      store.saveModelRequest(summary.id, { ...success, id: 'continuation', stepId: 'step-2', startedAt: 5200,
+        firstOutputAt: 6700, endedAt: 9700, durationMs: 4500, stopReason: 'stop', usage: { input: 50, output: 120 } })
+      store.settleModelStep(summary.id, current.id, 'step-2')
+      for (const purpose of ['title', 'compaction', 'goal-judge'] as const) {
+        store.saveModelRequest(summary.id, { ...selected, purpose, id: purpose, runId: current.id,
+          startedAt: 0, endedAt: 800, durationMs: 800, stopReason: 'stop', usage: { input: 100, output: 100 } })
+      }
+      expect(store.readModelUsage(summary.id)).toEqual({
+        turns: 2, steps: 3, requests: 3, llmMs: 6400, averageFirstOutputMs: 1000, outputTokensPerSecond: 45,
+        inputTokens: 160, outputTokens: 182, cacheReadTokens: 60, cacheWriteTokens: 4, cacheHitRate: 0.6,
+        cacheCoverage: { requests: 2, inputTokens: 100 },
+        cacheWriteCoverage: { requests: 2, inputTokens: 100 },
+      })
+    } finally { store.close() }
+    const reopened = SessionStore.open(path)
+    expect(reopened.readModelUsage(summary.id)).toMatchObject({ requests: 3, cacheHitRate: 0.6, llmMs: 6400 })
+    reopened.close()
+    const db = new DatabaseSync(path)
+    try {
+      expect(db.prepare('SELECT count(*) AS count FROM model_requests').get()).toMatchObject({ count: 6 })
+      expect(db.prepare('SELECT * FROM model_requests WHERE id = ?').get('retried')).toMatchObject({
+        input_tokens: 80, output_tokens: 60, cache_read_tokens: 60, cache_write_tokens: 0, total_tokens: 140,
+      })
+      expect(db.prepare('SELECT * FROM model_requests WHERE id = ?').get('continuation')).toMatchObject({
+        cache_read_tokens: null, cache_write_tokens: null, total_tokens: null,
+      })
+    } finally { db.close() }
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+it('45 opens a legacy transcript and meters the next actual provider dispatch once', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'agent-legacy-usage-'))
+  const path = join(directory, 'sessions.sqlite')
+  try {
+    const original = SessionStore.open(path)
+    try {
+      original.save(summary.id, { summary, run: { ...run, status: 'completed', finishedAt: 3 }, messages: [
+        user, { id: 'legacy-answer', message: { role: 'assistant', api: 'anthropic-messages', model: 'deepseek-flash',
+          provider: 'deepseek', stopReason: 'stop', timestamp: 2, content: [{ type: 'text', text: 'Previous answer.' }],
+          usage: { input: 37, output: 5 } } },
+      ] })
+    } finally { original.close() }
+    const legacy = new DatabaseSync(path)
+    try { legacy.exec('DROP TABLE model_requests') } finally { legacy.close() }
+    const store = SessionStore.open(path)
+    const frames = [
+      { type: 'message_start', message: { id: 'new-answer', type: 'message', role: 'assistant', content: [],
+        model: 'deepseek-flash', usage: { input_tokens: 80, cache_read_input_tokens: 20, output_tokens: 0 } } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Current answer.' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 9 } },
+      { type: 'message_stop' },
+    ]
+    const fetch = vi.fn(async () => new Response(
+      frames.map(frame => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(''),
+      { headers: { 'content-type': 'text/event-stream' } },
+    ))
+    const stream = createModelStream({ readApiKey: async () => 'fixture-key' }, { fetch })
+    const agent = new AgentSession({ resolveDirectory: async () => directory, stream, skillHome: directory,
+      persistence: { store, summary, history: store.loadSession(summary.id) } })
+    try {
+      expect(store.readModelUsage(summary.id)).toMatchObject({ requests: 0, inputTokens: 37, outputTokens: 5,
+        cacheReadTokens: null, cacheWriteTokens: null, cacheHitRate: null })
+      await agent.submit({ modelId: run.modelId, clientMessageId: 'after-upgrade', text: 'Continue after upgrade.' })
+      await vi.waitFor(() => expect(store.loadSession(summary.id)?.runs.at(-1)?.status).toBe('completed'), { timeout: 3000 })
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(store.readModelUsage(summary.id)).toMatchObject({ requests: 1, turns: 2, steps: 2,
+        inputTokens: 137, outputTokens: 14, cacheReadTokens: 20, cacheHitRate: 0.2, cacheCoverage: { requests: 1, inputTokens: 100 } })
+    } finally { await agent.close(); store.close() }
+    const audit = new DatabaseSync(path, { readOnly: true })
+    try { expect(audit.prepare('SELECT purpose FROM model_requests').all()).toEqual([{ purpose: 'main' }]) }
+    finally { audit.close() }
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
@@ -121,7 +278,7 @@ it('stores image reads as text and restores legacy image rows without replaying 
     expect(restored).toEqual([user, assistant, expected, textResult])
     const history = buildModelHistory(restored, undefined, true)
     expect(history.at(-2)).toMatchObject({ role: 'toolResult', toolCallId: 'read-1', content: [
-      note, { type: 'text', text: expect.stringMatching(/图片.*重新.*read/) },
+      note, { type: 'text', text: expect.stringContaining('Use read on its original path') },
     ] })
     expect(history.at(-1)).toEqual(textResult.message)
     expect(JSON.stringify(history)).not.toContain(image.data)
@@ -272,6 +429,66 @@ it('提交状态不明时保留待核对状态，重启后读取实际已提交�
     try { expect(reopened.loadSession(summary.id)?.messages).toEqual([user]) }
     finally { reopened.close() }
   } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+it('counts cache write coverage independently and includes explicitly reported zero', () => {
+  const step = { runId: 'run', stepId: 'step' }
+  expect(summarizeModelUsage([
+    { ...step, usage: { input: 100, cacheRead: 60, cacheWrite: 0 } },
+    { ...step, usage: { input: 50, cacheRead: 0 } },
+  ])).toMatchObject({ cacheHitRate: 0.4, cacheWriteTokens: 0,
+    cacheCoverage: { requests: 2, inputTokens: 150 }, cacheWriteCoverage: { requests: 1, inputTokens: 100 } })
+})
+
+it('reports partial write coverage when write and input usage come from different requests', () => {
+  const step = { runId: 'run', stepId: 'step' }
+  expect(summarizeModelUsage([{ ...step, usage: { cacheWrite: 4 } }, { ...step, usage: { input: 150 } }]))
+    .toMatchObject({ requests: 2, inputTokens: 150, cacheWriteTokens: 4, cacheWriteCoverage: { requests: 1, inputTokens: 0 } })
+})
+
+it('loads a session when the initial meter read is unavailable', async () => {
+  const store = SessionStore.open(':memory:')
+  store.save(summary.id, { summary, run, messages: [user] })
+  const history = store.loadSession(summary.id)!
+  const meter = vi.spyOn(store, 'readModelUsage').mockImplementation(() => { throw new Error('Unconfirmed write') })
+  let agent: AgentSession | undefined
+  try {
+    agent = new AgentSession({ resolveDirectory: async () => tmpdir(), skillHome: tmpdir(), persistence: { summary, store, history } })
+    expect((await agent.subscribe(AbortSignal.timeout(100)).next()).value).toMatchObject({
+      type: 'snapshot', snapshot: { running: null, messages: [expect.objectContaining({ id: user.id, message: user.message })] },
+    })
+    expect(meter).toHaveBeenCalledOnce()
+  } finally { meter.mockRestore(); await agent?.close(); store.close() }
+})
+
+it('publishes terminal task state if the meter becomes unreadable after committing a model request', async () => {
+  const store = SessionStore.open(':memory:')
+  store.save(summary.id, { summary })
+  const request = createModelStream({ readApiKey: async () => 'fixture' }, { fetch: async () => new Response(
+    'event: message_start\ndata: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[],"usage":{"input_tokens":7,"output_tokens":0}}}\n\n'
+    + 'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n'
+    + 'event: message_stop\ndata: {"type":"message_stop"}\n\n', { headers: { 'content-type': 'text/event-stream' } },
+  ) })
+  const agent = new AgentSession({ resolveDirectory: async () => tmpdir(), skillHome: tmpdir(), persistence: { summary, store }, stream: request })
+  const events = agent.subscribe(AbortSignal.timeout(3000))
+  const initial = (await events.next()).value
+  const meter = vi.spyOn(store, 'readModelUsage').mockImplementation(() => { throw new Error('Unconfirmed write') })
+  try {
+    await agent.submit({ modelId: 'deepseek-flash', clientMessageId: 'meter-error', text: 'Finish the task.' })
+    let settled = false
+    for await (const event of events) {
+      if (event.type !== 'update' || event.update.change.type !== 'task' || event.update.change.running !== null) continue
+      expect(event.update.run?.status).toBe('completed')
+      expect(event.update.modelUsage).toBeUndefined()
+      settled = true
+      break
+    }
+    expect(settled).toBe(true)
+    expect(meter).toHaveBeenCalled()
+    expect((await agent.subscribe(AbortSignal.timeout(100)).next()).value).toMatchObject({
+      type: 'snapshot', snapshot: { running: null, modelUsage: initial?.type === 'snapshot' ? initial.snapshot.modelUsage : undefined },
+    })
+  } finally { meter.mockRestore(); await events.return(undefined); await agent.close(); store.close() }
 })
 
 it('Feature 1 旧库只含任务时，从原任务恢复 DeepSeek High', async () => {

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { AssistantMessage, ModelMessage, ToolCall } from '@agent-learning/model'
 import { buildModelHistory, createSummaryContext, prepareCompaction } from '../src/compaction.js'
 import type { CompactionPreparation } from '../src/compaction.js'
+import { approvedPlanInstruction } from '../src/plan-mode.js'
 import type { CompactionRecord, ConversationMessage } from '../src/types.js'
 
 const user = (id: string, content: string): ConversationMessage => ({ id, message: { role: 'user', content, timestamp: 0 } })
@@ -28,6 +29,21 @@ const serialized = (messages: ModelMessage[]) => messages.map(message => typeof 
   ? message.content : message.content.filter(block => block.type === 'text').map(block => block.text).join('')).join('\n')
 
 describe('effective model history', () => {
+  it.each(['u2', 'a2'])('only replays approval at a compaction boundary while its execution is active (%s)', firstKeptMessageId => {
+    const approval: ConversationMessage = { id: 'approval', message: {
+      role: 'system', content: '', timestamp: 1, sections: { plan: approvedPlanInstruction },
+    } }
+    const opening: ConversationMessage = { id: 'opening', message: {
+      role: 'system', content: 'Session rules.', timestamp: 0, snapshot: true,
+    } }
+    const entries = [user('u1', 'Prior work'), opening, user('u2', 'Approved task'), approval,
+      assistant('a2', [{ type: 'text', text: 'Work in progress' }])]
+    const boundary = { ...previous, firstKeptMessageId }
+    expect(JSON.stringify(buildModelHistory(entries, boundary))).not.toContain(approvedPlanInstruction)
+    const active = buildModelHistory(entries, boundary, false, undefined, undefined, [], false, true)
+    expect(active).toContainEqual(expect.objectContaining({ role: 'system', sections: expect.objectContaining({ plan: approvedPlanInstruction }) }))
+  })
+
   it('excludes failed, aborted and pending attempts with their tool results', () => {
     const entries = [user('u1', 'task'), assistant('a1', [call], 'error'), result('r1', 'failed result'),
       assistant('a2', [call], 'aborted'), result('r2', 'aborted result', 'a2'),
@@ -43,7 +59,7 @@ describe('effective model history', () => {
     const history = buildModelHistory(entries, { ...previous, fileOperations })
     const promptDocument = readFileSync(new URL('../../../docs/prompts/compaction/content.md', import.meta.url), 'utf8')
     const template = promptDocument.split('```text\n')[1].split('\n```')[0]
-    const summary = `${previous.summary}\n\n工具确认的文件操作（readFiles 仅读，modifiedFiles 已改）：${JSON.stringify(fileOperations)}`
+    const summary = `${previous.summary}\n\nTool-confirmed file operations (readFiles: read only, modifiedFiles: changed): ${JSON.stringify(fileOperations)}`
     expect(history).toHaveLength(3)
     expect(history[0]).toEqual({ role: 'user', timestamp: 1, content: template.replace('${summary}', () => summary) })
     expect(serialized(history)).not.toContain('superseded raw fact')
@@ -158,7 +174,7 @@ describe('summary context', () => {
     const context = createSummaryContext(preparation(result('r1', text).message))
     const rendered = serialized(context.messages)
     expect(rendered).toContain(text)
-    expect(rendered).not.toContain('截断')
+    expect(rendered).not.toContain('Middle of tool result truncated')
   })
 
   it('preserves a failed tool result as a failure rather than successful evidence', () => {
@@ -180,7 +196,7 @@ describe('summary context', () => {
     const rendered = serialized(context.messages)
     expect(rendered).toContain(head)
     expect(rendered).toContain(tail)
-    expect(rendered).toContain('截断')
+    expect(rendered).toContain('Middle of tool result truncated')
     expect(rendered).not.toContain('MIDDLE_ONLY')
     expect(rendered).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u)
   })

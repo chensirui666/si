@@ -252,7 +252,7 @@ it('重启并关闭记忆后，不回填旧版已保存的 edit 与改写过的 
   expect(safeEdit).toContain('read')
   expect(safeEdit).not.toContain(privateText)
   const safeCode = resultText(afterDisable, 'call-codemode')
-  expect(safeCode).toContain('已省略')
+  expect(safeCode).toContain('was omitted')
   expect(safeCode).not.toContain(transformedText)
   expect(JSON.stringify(afterDisable.body.messages)).not.toContain(privateText)
   expect(afterDisable.body.messages.some(message => message.tool_call_id === 'call-codemode/1')).toBe(false)

@@ -9,7 +9,7 @@ const scopeParameter = Type.Union([Type.Literal('user'), Type.Literal('project')
 const memoryType = Type.Union([Type.Literal('feedback'), Type.Literal('project'), Type.Literal('reference')])
 const nonBlank = Type.String({ pattern: '\\S' })
 const singleLine = Type.String({ pattern: '^[^\\r\\n]*\\S[^\\r\\n]*$' })
-const expiresAt = Type.String({ format: 'date-time', description: '带时区的完整日期时间，例如 2026-11-27T09:00:00+08:00。' })
+const expiresAt = Type.String({ format: 'date-time', description: 'Full date and time with timezone, e.g. 2026-11-27T09:00:00+08:00.' })
 const noteFields = { title: singleLine, summary: singleLine, content: nonBlank }
 const targetFields = { entryId: nonBlank, expectedRevision: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }) }
 const changes = Type.Partial(Type.Object({ ...noteFields, type: memoryType, expiresAt: Type.Union([expiresAt, Type.Null()]) }),
@@ -34,17 +34,13 @@ const parameters = Type.Object({
   scope: scopeParameter, ...singleOperationFields, operations: Type.Optional(Type.Array(operation, { minItems: 2 })),
 }, { additionalProperties: false })
 
-const description = `常规请求一次改一条。operation 选择 write、update 或 delete。scope 选择 user 或 project，项目由当前会话确定。
+const description = `Write, update, or delete memory entries. Choose scope user or project. Use the current project for project scope.
 
-write 提交 title（主题）、summary（一句简述）和 content（Markdown 正文）。scope 为 project 时提交 type（feedback、project 或 reference）。个人条目省去 type。
-update 提交 entryId、expectedRevision 和 changes。用已读的 revision 作为 expectedRevision。未提交的字段保留原值。
-delete 提交 entryId 和读取到的 expectedRevision。
-
-expiresAt 只用于有明确失效时点的 project 类条目。更新时用 changes.expiresAt 提交日期，或用 null 清除原有期限。
-
-个人新增超限时，可按回执用 scope 为 user 和 operations 提交一组改动。归并时在 update 的 mergeFromEntryIds 填入被并入条目的编号，每个编号对应同批的 delete，工具保留旧来源。整批校验通过且最终正文符合上限时一起保存。
-
-保存成功后，程序记录当前会话和保存时间。容量不足的原因留在工具回执里，继续当前任务。用户明确要求记住、纠正或忘掉时，其余结果按回执说明。`
+To write, provide title, summary, and Markdown content. Project entries also require type: feedback, project, or reference.
+To update, provide entryId, expectedRevision, and changes. Unspecified fields keep their values. To delete, provide entryId and expectedRevision.
+Use expiresAt only for time-limited project entries. Set changes.expiresAt to null to remove a deadline.
+If personal memory is full, use operations to submit an atomic batch within the limit. Include mergeFromEntryIds for merged entries and delete those entries in the same batch. Their sources are retained.
+Use the receipt to report the result.`
 
 const successMessages = {
   saved: '已保存，这次修改已完成。继续当前任务。',
@@ -112,7 +108,7 @@ export function createMemoryTool({ store, project, sessionId, canWrite }: {
 }): CodingTool {
   return {
     name: MEMORY_TOOL_NAME, parameters, description, preserveFailure: true,
-    promptSnippet: '按记忆规则写入、更新或删除长期记忆。',
+    promptSnippet: 'Write, update, or delete memories under the memory rules.',
     async execute(args, { signal }) {
       let scope: Scope | undefined
       let operations: MemoryOperation[] = []

@@ -15,8 +15,9 @@ const primarySession = { id: 'session-a', workspaceId: workspace.id, name: '会�
 const primarySessions = [primarySession]
 
 // 只供组件测试；实际后端与服务商链路由 E2E 验证。
-export function ChatPageHarness({ messages = [], modelConfigured = false, useWorkspaceApi = false, useModelApi = false, sessions = primarySessions, modelSelections }: {
+export function ChatPageHarness({ messages = [], modelConfigured = false, useWorkspaceApi = false, useModelApi = false, sessions = primarySessions, modelSelections, modelUsages }: {
   messages?: string[]; modelConfigured?: boolean; useWorkspaceApi?: boolean; useModelApi?: boolean; sessions?: SessionSummary[]; modelSelections?: Record<string, ModelSelection>
+  modelUsages?: Record<string, NonNullable<ConversationSnapshot['modelUsage']>>
 }) {
   useState(() => {
     if (!useWorkspaceApi && sessions === primarySessions && !localStorage.getItem(recentSessionKey)) {
@@ -35,7 +36,9 @@ export function ChatPageHarness({ messages = [], modelConfigured = false, useWor
     }
     const setSession = (id: string | null) => {
       sessionId = id
-      onState({ sessionId, connection: 'ready', snapshot: id ? { ...snapshot, modelSelection: modelSelections?.[id] } : null, slow: false, error: null })
+      onState({ sessionId, connection: 'ready', snapshot: id ? {
+        ...snapshot, modelSelection: modelSelections?.[id], modelUsage: modelUsages?.[id],
+      } : null, slow: false, error: null })
     }
     const update = (event: Event) => {
       const next = (event as CustomEvent<ChatState>).detail
@@ -48,7 +51,7 @@ export function ChatPageHarness({ messages = [], modelConfigured = false, useWor
       window.removeEventListener('chat-test-state', update)
       window.removeEventListener('chat-test-models', updateModels)
     }, { setSession })
-  }, [messages, modelSelections])
+  }, [messages, modelSelections, modelUsages])
   return <ChatPage subscribe={subscribe} getModels={useModelApi ? undefined : modelConfigured ? getConfiguredModels : getModels}
     getWorkspaces={useWorkspaceApi ? undefined : modelConfigured ? getConfiguredWorkspaces : getEmptyWorkspaces}
     getSessions={useWorkspaceApi ? undefined : getSessions} />

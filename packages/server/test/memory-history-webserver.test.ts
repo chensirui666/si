@@ -70,7 +70,7 @@ it('重启后关闭长期记忆，旧摘要和近期助手转述均不再发送�
   expect(await old.accept(sessionId, 'legacy-compact', '/compact')).toMatchObject({ kind: 'compaction' })
   const compact = await requestNumber(3)
   const compactInput = JSON.stringify(compact.body.messages)
-  expect(compactInput).toContain('你是一名上下文摘要助手。')
+  expect(compactInput).toContain('You summarize conversation history for a coding agent.')
   expect(compactInput).toContain(firstAnswer)
   finish(compact, summary)
   await idle()
@@ -179,7 +179,7 @@ it('重启关记忆后隐藏旧 Code Mode 记忆回执及扩展实际参数回�
   await reopened.accept(sessionId, 'memory-tools-off', '继续普通任务。')
   const afterDisable = await requestNumber(4)
   expect(afterDisable.body.messages).toContainEqual(expect.objectContaining({
-    role: 'tool', tool_call_id: 'call-codemode', content: expect.stringContaining('已省略'),
+    role: 'tool', tool_call_id: 'call-codemode', content: expect.stringContaining('was omitted'),
   }))
   const bash = afterDisable.body.messages.find(message => message.role === 'tool' && message.tool_call_id === 'call-bash')
   expect(bash?.content).toContain('SAFE-ORDINARY-OUTPUT')

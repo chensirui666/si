@@ -100,9 +100,11 @@ test('记忆 19–21：网页保存个人摘要并进入新会话，在关闭时
     }) } }] })
     first.finish('tool_calls')
     await expect.poll(() => provider.exchanges.length).toBe(2)
-    expect(provider.exchanges[1]?.body.messages.at(-1)).toMatchObject({
+    const updated = provider.exchanges[1]!.body.messages
+    expect(updated.filter(message => message.role === 'tool').at(-1)).toMatchObject({
       role: 'tool', tool_call_id: 'save-memory', content: expect.stringContaining('"status":"saved"'),
     })
+    expect(updated.at(-1)).toMatchObject({ role: 'system', content: expect.stringMatching(/projectMemory[\s\S]*集成测试使用专用测试库/) })
     provider.exchanges[1]!.delta({ content: '已保存测试约定。' })
     provider.exchanges[1]!.finish()
     await expect(page.getByRole('region', { name: '消息列表' })).toContainText('已保存测试约定。')

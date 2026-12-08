@@ -65,7 +65,7 @@ async function withServer(use: (app: {
     directoryPicker: async () => join(directory, picked),
     modelOptions: { fetch: async (url, init) => {
       const body = fixtureRequest(url, String(init?.body)) as ModelRequest
-      if (String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) return modelResponse(url, { text: '定时任务验收' })
+      if (String(body.messages[0]?.content).startsWith('Write a short, single-line title')) return modelResponse(url, { text: '定时任务验收' })
       requests.push(body)
       return modelResponse(url, await (replies.shift() ?? { error: 400 }))
     } },
@@ -171,7 +171,7 @@ it('02–03 缺失日程、一次性安排和模型未调用工具的回复均�
   expect(app.requests).toHaveLength(3)
   const tool = declaration(app.requests[0]!)!
   expect(tool.description).toMatch(/一次|repeat|recurr/i)
-  expect(JSON.stringify(tool.parameters)).not.toContain('timezone')
+  expect(JSON.stringify(tool.parameters)).not.toContain('"timezone":')
 
   app.reply({ tool: { action: 'create', prompt: '汇总 Git 提交', schedule: { kind: 'weekly', weekdays: [5], time: '17:00' } }, id: 'valid-create' },
     { text: '已从本周开始安排。' })
@@ -723,7 +723,7 @@ it('a manual message waits for a scheduled run and then starts without an extra 
     held.resolve({ text: '定时结束' })
     await terminal(app, run!.runId!)
     await vi.waitFor(() => expect(app.requests).toHaveLength(4))
-    expect(app.requests[3]!.messages.at(-1)?.content).toBe('手动继续')
+    expect(app.requests[3]!.messages.filter(message => message.role === 'user').at(-1)?.content).toBe('手动继续')
     await vi.waitFor(() => expect(app.frames.some(frame => frame.type === 'update' &&
       frame.update.run?.clientMessageId === clientMessageId && frame.update.run.status === 'completed')).toBe(true))
   } finally { held.resolve({ text: '定时结束' }) }

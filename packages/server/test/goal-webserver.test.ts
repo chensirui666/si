@@ -1,10 +1,164 @@
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { SessionStore, type SessionSummary } from '@agent-learning/coding-agent'
 import { expect, it, vi } from 'vitest'
 import { deepseek, finish, fixture, stop, userTexts } from './collaboration-fixture.js'
 
 const verdict = (decision: 'continue' | 'done', reason = '已核对本轮结果') =>
   JSON.stringify({ verdict: decision, reason, evidence: [] })
+
+it('recovers a dispatched request and settles its logical step after SIGKILL', async () => {
+  const { directory, start, requestNumber } = await fixture()
+  const app = await start()
+  await app.saveKey()
+  const id = await app.create(await app.pick())
+  await app.accept(id, 'interrupted', 'Hold the streaming request.')
+  const request = await requestNumber(1)
+  request.delta({ content: 'First fragment before process exit.' })
+  await vi.waitFor(async () => expect(JSON.stringify((await app.snapshot(id)).messages)).toContain('First fragment before process exit.'))
+  expect(await stop(app.child, 'SIGKILL')).toEqual([null, 'SIGKILL'])
+  const path = join(directory, 'sessions.sqlite')
+  const persisted = new DatabaseSync(path, { readOnly: true })
+  let requestId: unknown
+  try {
+    const row = persisted.prepare("SELECT * FROM model_requests WHERE session_id = ? AND purpose = 'main'").get(id)!
+    expect(row).toMatchObject({ stop_reason: 'pending', step_settled: 0, first_output_at: expect.any(Number), input_tokens: 17, output_tokens: 0 })
+    requestId = row.id
+  } finally { persisted.close() }
+  const reopened = await start()
+  const state = await reopened.snapshot(id)
+  expect(state.running).toBeNull()
+  expect(state.modelUsage).toMatchObject({ turns: 1, steps: 1, requests: 1, inputTokens: 17 })
+  await stop(reopened.child, 'SIGTERM')
+  const completed = new DatabaseSync(path, { readOnly: true })
+  try {
+    expect(completed.prepare("SELECT id, stop_reason, step_settled, input_tokens FROM model_requests WHERE session_id = ? AND purpose = 'main'").all(id))
+      .toEqual([{ id: requestId, stop_reason: 'interrupted', step_settled: 1, input_tokens: 17 }])
+  } finally { completed.close() }
+}, 20_000)
+
+it('sends the objective and verification instructions in the Flash goal delta after a process interruption', async () => {
+  const { start, requestNumber } = await fixture()
+  const app = await start()
+  await app.saveKey()
+  const id = await app.create(await app.pick())
+  const objective = 'Verify the recovery fixture.'
+  await app.accept(id, 'goal', '/goal ' + objective)
+  const opened = await requestNumber(1)
+  opened.delta({ content: 'Working before interruption.' })
+  expect(await stop(app.child, 'SIGKILL')).toEqual([null, 'SIGKILL'])
+  const reopened = await start()
+  const resumed = await requestNumber(2)
+  const systems = resumed.body.messages.filter(message => message.role === 'system')
+  expect(systems[0]).toEqual(opened.body.messages.find(message => message.role === 'system'))
+  expect(systems.at(-1)?.content).toContain(objective)
+  expect(systems.at(-1)?.content).toMatch(/goalRound[\s\S]*The service was interrupted[\s\S]*Verify unknown outcomes/)
+  const goal = (await reopened.snapshot(id)).goal!
+  expect((await reopened.call(`/api/sessions/${id}/goal/control`, { action: 'pause', goalId: goal.id, expectedRevision: goal.revision })).status).toBe(200)
+  finish(resumed)
+}, 20_000)
+
+it('20–22 目标开启、续轮、暂停、恢复与结束保留出站前缀，拒绝旧版本', async () => {
+  const { start, requestNumber } = await fixture()
+  const app = await start()
+  await app.saveKey()
+  const id = await app.create(await app.pick())
+  const idle = () => vi.waitFor(async () => expect((await app.snapshot(id)).running).toBeNull())
+  const control = (action: string, goal: { id: string; revision: number }) =>
+    app.call(`/api/sessions/${id}/goal/control`, { action, goalId: goal.id, expectedRevision: goal.revision })
+  const system = (request: Awaited<ReturnType<typeof requestNumber>>) => request.body.messages.filter(message => message.role === 'system')
+  await app.accept(id, 'old-1', 'First conversation.')
+  finish(await requestNumber(1), 'First reply.')
+  await idle()
+  await app.accept(id, 'old-2', 'Second conversation.')
+  const baseline = await requestNumber(2)
+  finish(baseline, 'Second reply.')
+  await idle()
+
+  const objective = 'Verify the search fixture.'
+  await app.accept(id, 'goal', '/goal ' + objective)
+  const opened = await requestNumber(3)
+  const opening = system(baseline)[0]
+  expect(system(opened)[0]).toEqual(opening)
+  expect(opened.body.tools).toEqual(baseline.body.tools)
+  expect(opened.body.messages.slice(0, baseline.body.messages.length)).toEqual(baseline.body.messages)
+  expect(system(opened).slice(1)).toEqual([expect.objectContaining({ content: expect.stringContaining('Active goal (user supplied): ' + JSON.stringify(objective)) })])
+  finish(opened, 'Initial work.')
+  finish(await requestNumber(4), verdict('continue', 'Perform the remaining check.'))
+  const continued = await requestNumber(5)
+  expect(system(continued).slice(0, -1)).toEqual(system(opened))
+  expect(system(continued).at(-1)?.content).toMatch(/goalRound[\s\S]*Perform the remaining check/)
+  expect(system(continued).at(-1)?.content).toContain(objective)
+  expect(userTexts(continued).at(-1)).toContain('Continue the goal')
+  const active = (await app.snapshot(id)).goal!
+  expect((await control('pause', active)).status).toBe(200)
+  finish(continued, 'Paused work completed.')
+  await idle()
+  await app.accept(id, 'paused-chat', 'Explain the history.')
+  const pausedChat = await requestNumber(6)
+  expect(system(pausedChat).slice(0, -1)).toEqual(system(continued))
+  expect(system(pausedChat).at(-1)?.content).toContain('goal is paused')
+  finish(pausedChat, 'The history stands.')
+  await idle()
+
+  const paused = (await app.snapshot(id)).goal!
+  expect((await control('resume', paused)).status).toBe(200)
+  expect((await control('resume', paused)).status).toBe(409)
+  const resumed = await requestNumber(7)
+  expect(system(resumed).slice(0, -1)).toEqual(system(pausedChat))
+  expect(system(resumed).at(-1)?.content).toContain(objective)
+  expect(system(resumed).at(-1)?.content).toMatch(/goalRound[\s\S]*Continue the goal/)
+  expect((await app.snapshot(id)).runs?.filter(run => run.goal?.source === 'resume')).toHaveLength(1)
+  expect((await control('clear', (await app.snapshot(id)).goal!)).status).toBe(200)
+  finish(resumed, 'End this work.')
+  await idle()
+  await app.accept(id, 'after-clear', 'Continue with ordinary chat.')
+  const cleared = await requestNumber(8)
+  expect(system(cleared).slice(0, -1)).toEqual(system(resumed))
+  expect(system(cleared).at(-1)?.content).toContain('goal is cleared')
+  finish(cleared, 'Ordinary reply.')
+  await idle()
+}, 20_000)
+
+it('removes unsafe goal assessment text from Flash requests and recovered compacted history when memory is disabled', async () => {
+  const { start, requestNumber } = await fixture()
+  const app = await start()
+  await app.saveKey()
+  expect((await app.call('/api/settings/memory', { memoryEnabled: true }, 'PUT')).status).toBe(200)
+  const id = await app.create(await app.pick())
+  const idle = () => vi.waitFor(async () => expect((await app.snapshot(id)).running).toBeNull())
+  const objective = 'Verify the workspace notes.'
+  const privateReason = 'MEMORY-ONLY-REASON-X73'
+  await app.accept(id, 'old-history', 'Older history. '.repeat(3500))
+  finish(await requestNumber(1), 'Earlier reply.')
+  await idle()
+  await app.accept(id, 'goal', '/goal ' + objective)
+  finish(await requestNumber(2), 'Initial evidence.')
+  finish(await requestNumber(3), verdict('continue', privateReason))
+  const continued = await requestNumber(4)
+  expect(continued.body.messages.filter(message => message.role === 'system').at(-1)?.content).toMatch(new RegExp(`goalRound[\\s\\S]*${privateReason}`))
+  const goal = (await app.snapshot(id)).goal!
+  expect((await app.call(`/api/sessions/${id}/goal/control`, { action: 'pause', goalId: goal.id, expectedRevision: goal.revision })).status).toBe(200)
+  finish(continued, 'Pause here.')
+  await idle()
+  expect((await app.call('/api/settings/memory', { memoryEnabled: false }, 'PUT')).status).toBe(200)
+  await app.accept(id, 'plain', 'Continue the unrelated conversation.')
+  const next = await requestNumber(5)
+  expect(JSON.stringify(next.body.messages)).not.toContain(privateReason)
+  finish(next, 'Safe public facts. '.repeat(4600))
+  await idle()
+  await app.accept(id, 'compact', '/compact')
+  const summary = await requestNumber(6)
+  expect(JSON.stringify(summary.body.messages)).not.toContain(privateReason)
+  finish(summary, 'A memory-free summary.')
+  await idle()
+  expect((await app.snapshot(id)).compactions.at(-1)?.status).toBe('success')
+  await app.accept(id, 'after-compact', 'Continue using the compacted history.')
+  const after = await requestNumber(7)
+  expect(JSON.stringify(after.body.messages)).toContain('A memory-free summary.')
+  expect(JSON.stringify(after.body.messages)).not.toContain(privateReason)
+  finish(after)
+}, 20_000)
 
 it('02–07/23/25 通过正式 HTTP 保存、重放和保护目标版本', async () => {
   const { start, requestNumber } = await fixture()
@@ -100,7 +254,7 @@ it('26/28/33 服务启动时接回待判定轮；待执行编号仅被领取一�
 
   const recovered = await start()
   const work = await requestNumber(4)
-  expect(userTexts(work).at(-1)).toContain('继续目标')
+  expect(userTexts(work).at(-1)).toContain('Continue the goal')
   const snapshots = await Promise.all([recovered.snapshot(id), recovered.snapshot(id)])
   for (const snapshot of snapshots) expect(snapshot.running).toMatchObject({ runId: continuationId })
   finish(work, '已整理并核对说明')

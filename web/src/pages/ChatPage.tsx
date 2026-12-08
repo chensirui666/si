@@ -16,6 +16,7 @@ import { useAttachmentDrafts } from '../chat/attachment-drafts'
 import { PermissionPicker } from '../components/PermissionPicker'
 import { ModelPicker } from '../components/ModelPicker'
 import { ContextMeter } from '../components/ContextMeter'
+import { SessionUsageMeter } from '../components/SessionUsageMeter'
 import { CompactionRecords } from '../components/CompactionRecords'
 import { MessageQueue } from '../components/MessageQueue'
 import { QuestionComposer } from '../components/QuestionComposer'
@@ -1614,6 +1615,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
             activeRunId={target} sendDisabled={isNew ? !canStart() : !canSubmit(true)}
             action={action} abortDisabled={abortDisabled || stopPending} onAbort={() => { void abort(target) }}
             onStop={stopReady && !stopPending ? stopWork : undefined} />
+          {!isNew && <SessionUsageMeter usage={displaySnapshot?.modelUsage} />}
         </div>
       </main>
       </div>

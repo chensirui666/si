@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Type } from 'typebox'
-import { findModel, type AssistantMessage, type ModelContext, type ModelEventStream } from '@agent-learning/model'
+import { createModelStream, findModel, type AssistantMessage, type ModelContext, type ModelEventStream, type ModelRequest } from '@agent-learning/model'
 import { Agent } from '../src/index.js'
 import type { AgentEvent, ExecutableTool } from '../src/index.js'
 
@@ -62,6 +62,68 @@ describe('generic Agent', () => {
     const agent = new Agent({ stream: () => { calls++; return output(overflow) } })
     expect(await agent.run({ model, context, signal: new AbortController().signal })).toEqual({ type: 'response', message: overflow })
     expect(calls).toBe(1)
+  })
+
+  it('keeps one cache identity across tool steps and offers additions only after tool results', async () => {
+    const executed: string[] = []
+    const tools: ExecutableTool[] = ['read', 'issue_read'].map(name => ({
+      name, description: 'Read ' + name + '.', parameters: Type.Object({}),
+      async execute() { executed.push(name); return 'Result from ' + name },
+    }))
+    const requests: { sessionId: string | null; body: { messages: unknown[]; tools: unknown[] } }[] = []
+    const settled: ModelRequest[] = []
+    const stream = createModelStream({ readApiKey: async () => 'test-key' }, { fetch: async (_url, init) => {
+      requests.push({ sessionId: new Headers(init?.headers).get('x-deepseek-harness-session-id'), body: JSON.parse(String(init?.body)) })
+      const call = (name: string, index: number) => [
+        { type: 'content_block_start', index, content_block: { type: 'tool_use', name, id: 'call-' + requests.length + '-' + index, input: {} } },
+        { type: 'content_block_stop', index },
+      ]
+      const calls = requests.length === 1 ? [...call('read', 0), ...call('issue_read', 1)]
+        : requests.length === 2 ? call('issue_read', 0) : []
+      const frames = [
+        { type: 'message_start', message: { id: 'msg', content: [], usage: { input_tokens: 20 } } },
+        ...calls,
+        { type: 'message_delta', delta: { stop_reason: calls.length ? 'tool_use' : 'end_turn' } },
+        { type: 'message_stop' },
+      ]
+      return new Response(frames.map(frame => 'event: ' + frame.type + '\ndata: ' + JSON.stringify(frame) + '\n\n').join(''), {
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    } })
+    const agent = new Agent({ stream })
+    const [read, issue] = tools.map(({ name, description, parameters }) => ({ name, description, parameters }))
+    const initial: ModelContext = { messages: [
+      { role: 'system', content: 'Use the supplied tools.', snapshot: true, toolsAdded: [read], timestamp: 0 },
+      ...context.messages,
+    ] }
+    const options = { model, signal: new AbortController().signal, streamOptions: () => ({
+      onRequestSettled: (request: ModelRequest) => { settled.push(request) },
+    }) }
+    const result = await agent.run({
+      ...options, context: initial, tools, sessionId: 'main', cacheRetention: 'long',
+      prepareContext: current => {
+        const messages = current.messages
+        if (messages.length === 5) return { ...current, messages: [
+          ...messages, { role: 'system', content: '', timestamp: 5, toolsAdded: [issue] },
+        ] }
+        return current
+      },
+    })
+    expect(result).toMatchObject({ type: 'response', message: { stopReason: 'stop' } })
+    await agent.run({ ...options, context: initial, sessionId: 'other', cacheRetention: 'none' })
+    expect(executed).toEqual(['read', 'issue_read'])
+    expect(requests.map(request => request.sessionId)).toEqual(['main', 'main', 'main', 'other'])
+    expect(settled.map(({ sessionId }) => sessionId)).toEqual(['main', 'main', 'main', 'other'])
+    expect(new Set(settled.map(({ id }) => id)).size).toBe(4)
+    expect(requests[1].body.tools).toMatchObject([{ name: 'read' }, { name: 'issue_read', defer_loading: true }])
+    expect(requests[1].body.messages.slice(-2)).toMatchObject([
+      { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: 'call-1-0' },
+        { type: 'tool_result', tool_use_id: 'call-1-1', is_error: true },
+      ] },
+      { role: 'system', content: [{ type: 'tool_addition', tool: { type: 'tool_reference', name: 'issue_read' } }] },
+    ])
+    expect(JSON.stringify(requests[2].body.messages).match(/tool_addition/g)).toHaveLength(1)
   })
 })
 

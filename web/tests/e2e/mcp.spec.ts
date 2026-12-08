@@ -197,7 +197,7 @@ test('MCP 网页按需披露、目录刷新和掉线恢复，依照调用编号�
   let backend: Awaited<ReturnType<typeof mcpTestServer>> | undefined
   try {
     const model = observeMcpModelRequests(async (url, options) => {
-      if (String(options?.body).includes('你是会话标题生成器。')) return new Response('', { status: 400 })
+      if (String(options?.body).includes('Write a short, single-line title')) return new Response('', { status: 400 })
       const body = fixtureRequest(url, String(options?.body)) as McpModelRequest
       const lastMessage = body.messages.at(-1)
       const issueNumber = Number(body.messages.slice().reverse().find(message => message.role === 'user')?.content?.match(/Issue (\d+)/)?.[1])

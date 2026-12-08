@@ -72,7 +72,7 @@ it('06 方案待审时保留队列，获准执行并完成方案后才启动下�
   const approval = await app.call(`/api/sessions/${id}/plan/review`, { action: 'approve', planId })
   expect(approval.status).toBe(202)
   const execution = await requestNumber(2)
-  expect(userTexts(execution).at(-1)).toContain('请执行已确认的方案')
+  expect(userTexts(execution).at(-1)).toContain('Execute the approved plan.')
   expect(queueIds(await app.snapshot(id))).toEqual(['B'])
   finish(execution)
   const b = await requestNumber(3)

@@ -316,6 +316,17 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 }
 .chat-page:not([data-new-session]) .composer-stack > :not(.message-input, .message-queue, .chat-to-bottom) { background-color: var(--background); }
 .composer-stack > .chat-to-bottom { position: absolute; bottom: calc(100% + 12px); right: 16px; border-radius: 50%; }
+.session-usage-meter { position: relative; color: var(--secondary-text); font: var(--type-detail); font-variant-numeric: tabular-nums; }
+.session-usage-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; width: fit-content; min-height: 24px; padding: 2px 6px; border-radius: 6px; list-style: none; cursor: pointer; }
+.session-usage-summary::-webkit-details-marker { display: none; }
+.session-usage-summary:hover, .session-usage-meter[open] > summary { background: var(--interaction); color: var(--foreground); }
+.session-usage-summary svg { width: 12px; height: 12px; }
+.session-usage-meter[open] > summary svg { rotate: 180deg; }
+.session-usage-panel { position: absolute; z-index: 16; inset-inline-start: 0; bottom: calc(100% + 6px); width: min(328px, 100%); max-height: min(380px, 60dvh); overflow: auto; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--background); box-shadow: 0 5px 24px #00000012; }
+.session-usage-panel h2 { margin: 0 0 6px; color: var(--foreground); font: var(--type-support); font-weight: 600; }
+.session-usage-panel dl > div { display: flex; justify-content: space-between; gap: 12px; padding-block: 2px; }
+.session-usage-panel dd { color: var(--foreground); text-align: end; }
+.session-usage-panel p { margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--border); }
 .chat-page[data-new-session] .chat-main { padding-block: 24px; }
 .chat-page[data-new-session] .composer-stack { margin-block: auto; }
 .new-session-title { margin: 0 0 12px; text-align: center; font: 400 24px/32px var(--ui-font); }

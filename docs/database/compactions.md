@@ -30,6 +30,7 @@
 | `status`、`reason` | 可从库中恢复的状态为 `running`、`success`、`failed`、`aborted`、`skipped`。失败、中止和跳过时要求原因。恢复会话时，仍在运行的压缩在内存中显示为 `interrupted`。 |
 | `startedAt`、`finishedAt` | 开始及结束时间，单位为 Unix 毫秒。结束状态要求 `finishedAt`。 |
 | `summary`、`estimatedBefore`、`estimatedAfter` | 成功时保存非空摘要与压缩前后的估算 token 数。压缩后估算须非负且小于压缩前。 |
+| `memoryExcluded` | 可选。成功记录的值为 `true` 时，表示摘要由关闭长期记忆后的历史生成。关闭长期记忆时，只有带此标记的摘要可以回填给模型。 |
 | `firstKeptMessageId`、`contextLastMessageId` | 成功时保存保留内容的起始消息和压缩时上下文的末条消息。两条消息须存在于同一会话，起始消息须为用户或助手消息，顺序由应用校验。 |
 | `followupMessageId` | 可选。可用于查看压缩后实际输入量的后续助手消息。若存在，须排在压缩范围之后，并附有有效的输入 token 数。 |
 | `summaryUsage`、`fileOperations` | 可选。摘要生成的 token 用量，以及压缩中汇总的已读或已改文件列表。 |

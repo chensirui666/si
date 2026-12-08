@@ -149,10 +149,13 @@ it('27 resumes an interrupted write with the original call and unknown result, w
     ])
     expect(saved.messages).toContainEqual(writeCall)
     const context = f.working()[0].context
+    expect(context.messages.filter(message => message.role === 'system').at(-1)).toMatchObject({ sections: {
+      goalRound: expect.stringContaining(JSON.stringify(initialGoal.objective) + '.\nThe service was interrupted.'),
+    } })
     expect(context.messages).toContainEqual(expect.objectContaining({ role: 'assistant',
       content: expect.arrayContaining([expect.objectContaining({ id: 'write-once', name: 'write' })]) }))
     expect(context.messages).toContainEqual(expect.objectContaining({ role: 'toolResult', toolCallId: 'write-once',
-      content: [expect.objectContaining({ text: expect.stringContaining('实际结果未知') })] }))
+      content: [expect.objectContaining({ text: expect.stringContaining('outcome is unknown') })] }))
     expect(f.write).not.toHaveBeenCalled()
     expect(await readFile(f.touchedFile, 'utf8')).toBe('已写入\n')
     f.working()[0].reply(text('已经核对工作区'))
@@ -551,7 +554,7 @@ it('32 lets the paused user queue run in order before the next automatic goal ro
     await f.session.submit(input('D'))
     for (const [index, id] of ['B', 'C', 'D'].entries()) {
       await vi.waitFor(() => expect(f.working()).toHaveLength(index + 1))
-      expect(f.working()[index].context.messages.at(-1)?.content).toBe(id)
+      expect(f.working()[index].context.messages.filter(message => message.role === 'user').at(-1)?.content).toBe(id)
       f.working()[index].reply(text(`${id} 已完成`))
     }
     await recovery

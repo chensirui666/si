@@ -6,6 +6,7 @@ import type { JsonObject, ModelMessage, ToolCall, ToolResultMessage } from '@age
 import { readToolOutputRange } from '../tool-result-retention.js'
 import { getBashCapture, MAX_BASH_EXTENSION_BYTES } from '../tool-runtime.js'
 import { extensionMessage, isJson, object, type ExtensionContext, type ExtensionMessage, type ExtensionRuntime } from './runtime.js'
+import { validSystemMessage } from '../system-history.js'
 
 export function textContent(block: unknown) {
   return object(block) && block.type === 'text' && typeof block.text === 'string'
@@ -43,7 +44,7 @@ export function requestMessages(value: unknown): value is ModelMessage[] {
           || typeof block.name !== 'string' || !block.name.trim() || !object(block.arguments) || !isJson(block.arguments)) return false
         pending.set(block.id, block.name)
       }
-    } else return false
+    } else if (!validSystemMessage(message)) return false
   }
   return pending.size === 0
 }

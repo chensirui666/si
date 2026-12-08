@@ -486,6 +486,7 @@ test('Feature10 18/19/24/26：强制结束进程后只恢复已保存工具结�
     backend = await startBackend(secret, 0, provider.baseURL)
     const observed = observe(page)
     await authorize(page, backend.result.authUrl)
+    await expect(page.locator('.chat-page')).toHaveAttribute('data-connection', 'ready')
     await addWorkspace(page)
     await saveKey(page, 'controlled-feature10-key')
     const editor = page.getByRole('textbox', { name: '消息', exact: true })
@@ -504,7 +505,7 @@ test('Feature10 18/19/24/26：强制结束进程后只恢复已保存工具结�
     const second = provider.exchanges[1]!
     expect(second.body.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'A', content: '已记录的结果 A' })
     second.delta({ tool_calls: [call(0, 'B', 'bash', {
-      command: "printf changed > effect.txt; while [ ! -e release-crash-test ]; do sleep 0.05; done",
+      command: "printf changed >> effect.txt; while [ ! -e release-crash-test ]; do sleep 0.05; done",
     })] })
     second.finish('tool_calls')
     await expect.poll(() => readFile(join(temporary, 'effect.txt'), 'utf8').catch(() => '')).toBe('changed')
@@ -536,16 +537,26 @@ test('Feature10 18/19/24/26：强制结束进程后只恢复已保存工具结�
     const resumed = provider.exchanges[2]!
     expect(resumed.body.messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'A', content: '已记录的结果 A' }))
     expect(resumed.body.messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'B',
-      content: expect.stringMatching(/结果未知.*外部状态可能已经改变.*先检查当前状态/) }))
-    resumed.delta({ content: '先核对文件当前内容' })
-    resumed.finish()
-    await expect(page.getByRole('region', { name: '消息列表' })).toContainText('先核对文件当前内容')
+      content: expect.stringMatching(/outcome is unknown.*external state may have changed.*Verify current state/) }))
+    resumed.delta({ tool_calls: [call(0, 'verify-effect', 'read', { path: 'effect.txt' })] })
+    resumed.finish('tool_calls')
+    await expect.poll(() => provider.exchanges.length).toBe(4)
+    const verified = provider.exchanges[3]!
+    expect(verified.body.messages).toContainEqual(expect.objectContaining({
+      role: 'tool', tool_call_id: 'verify-effect', content: 'changed',
+    }))
+    expect(await readFile(join(temporary, 'effect.txt'), 'utf8')).toBe('changed')
+    verified.delta({ content: '已核对文件当前内容' })
+    verified.finish()
+    await expect(page.getByRole('region', { name: '消息列表' })).toContainText('已核对文件当前内容')
     await expect.poll(() => observed.updates.at(-1)?.update.run?.status).toBe('completed')
     const count = observed.snapshots.length
     await page.reload()
     await ready(page, observed, count, false)
-    expect(observed.snapshots.at(-1)?.snapshot.messages.filter(entry => entry.message.role === 'toolResult')).toHaveLength(1)
-    expect(provider.exchanges).toHaveLength(3)
+    const toolResults = observed.snapshots.at(-1)?.snapshot.messages.flatMap(({ message }) =>
+      message.role === 'toolResult' ? [message.toolCallId] : [])
+    expect(toolResults).toEqual(['A', 'verify-effect'])
+    expect(provider.exchanges).toHaveLength(4)
   } finally {
     await writeFile(release, '')
     await Promise.allSettled([stop(backend?.child), provider.close()])

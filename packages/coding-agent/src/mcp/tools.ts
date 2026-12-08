@@ -51,7 +51,7 @@ export function createMcpTools(local: CodingTool[], bindings: readonly McpToolBi
     names.add(name)
     const schema = normalizeMcpInputSchema(tool.inputSchema)
     tools.push({
-      name, description: tool.description?.trim() || `远程 MCP 工具 ${tool.name}`,
+      name, description: tool.description?.trim() || 'Remote MCP tool ' + tool.name,
       parameters: schema as unknown as Tool['parameters'],
       preserveFailure: true, mcpBinding: binding,
       validateArguments: args => validateMcpArguments(tool.inputSchema, args),

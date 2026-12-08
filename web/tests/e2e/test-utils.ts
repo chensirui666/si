@@ -20,7 +20,11 @@ export async function freeVitePort() {
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
   return address.port
 }
-export const emptySnapshot = { seq: 0, permissionMode: 'normal' as const, messages: [], running: null, activeContent: [], compactions: [], contextUsage: null, subagents: [], delegationOutputs: [] } satisfies ConversationSnapshot
+export const emptySnapshot = { seq: 0, permissionMode: 'normal' as const, messages: [], running: null, activeContent: [], compactions: [], contextUsage: null, subagents: [], delegationOutputs: [],
+  modelUsage: { turns: 0, steps: 0, requests: 0, llmMs: null, averageFirstOutputMs: null, outputTokensPerSecond: null,
+    inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, cacheHitRate: null,
+    cacheCoverage: { requests: 0, inputTokens: 0 }, cacheWriteCoverage: { requests: 0, inputTokens: 0 } },
+} satisfies ConversationSnapshot
 
 type Started = { url: string; authUrl: string; devAuthUrl: string }
 

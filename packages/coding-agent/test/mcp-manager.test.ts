@@ -5,9 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GITHUB_ISSUES_MCP_URL, GITHUB_MCP_CALLBACK, McpClient, McpOAuthAuthorizationRequiredError, McpOutcomeUnknownError } from '@agent-learning/mcp';
+import { StreamableHttpTransport } from '@earendil-works/pi-mcp';
 import { McpManager, type McpToolCatalog } from '../src/mcp/manager.js';
 import { discoverMcpCandidates } from '../src/mcp/tool-search.js';
 import { credentialBinding, McpSettingsStore, type StoredHttpMcpServer } from '../src/mcp/settings.js';
+import { AgentSession } from '../src/agent-session.js';
+import type { AssistantMessage, ToolCall } from '@agent-learning/model';
 
 function gate() {
   let release!: () => void;
@@ -469,6 +472,80 @@ it('does not dispatch stale bindings after disable, preserves an uncertain call,
   expect(remote.requests.filter(request => request.method === 'initialize')).toHaveLength(2);
   expect(remote.requests.filter(request => request.method === 'tools/call')).toHaveLength(1);
 });
+
+it.each(['delete tool', 'disconnect', 'revoke credential'])('10 blocks queued calls through the production MCP transport after %s', async (change) => {
+  let tools = [definition]
+  let notifications: ServerResponse | undefined
+  const affected = await fixture({
+    list: () => tools,
+    rejectToken: req => req.headers.authorization === 'Bearer revoked-fixture',
+    stream: res => { res.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders(); notifications = res },
+  })
+  const unaffected = await fixture()
+  const a = await add(affected.url, 'Affected')
+  const b = await add(unaffected.url, 'Unaffected')
+  await Promise.all([manager.connectServer(a.id), manager.connectServer(b.id)])
+  await Promise.all([status(a.id, 'connected'), status(b.id, 'connected')])
+  const name = manager.listToolsForAgent().find(binding => binding.serverId === a.id)!.name
+  const sibling = manager.listToolsForAgent().find(binding => binding.serverId === b.id)!.name
+  const entered = gate()
+  const release = gate()
+  const send = StreamableHttpTransport.prototype.send
+  const transport = vi.spyOn(StreamableHttpTransport.prototype, 'send').mockImplementation(async function (this: StreamableHttpTransport, message, options) {
+    if ('method' in message && message.method === 'tools/call' && JSON.stringify(message.params).includes('"blocked"')) {
+      entered.release()
+      await release.waiting
+    }
+    return send.call(this, message, options)
+  })
+  const call = (id: string, name: string, query: string): ToolCall => ({ type: 'toolCall', id, name, arguments: { query } })
+  const responses = [
+    [call('load-a', 'tool_search', name), call('load-b', 'tool_search', sibling)],
+    [call('before', name, 'proof')],
+    [],
+    [call('queued', name, 'blocked'), call('sibling', sibling, 'proof')],
+    [],
+  ]
+  const session = new AgentSession({ resolveDirectory: async () => directory, skillHome: directory, mcp: manager,
+    stream: model => {
+      const calls = responses.shift()!
+      const reason = calls.length ? 'toolUse' : 'stop'
+      const message: AssistantMessage = { role: 'assistant', stopReason: reason, content: calls.length ? calls : [{ type: 'text', text: 'Done.' }],
+        model: model.id, api: model.api, provider: model.provider, timestamp: Date.now() }
+      return { result: async () => message, async *[Symbol.asyncIterator]() { yield { type: 'done', message, reason } } }
+    },
+  })
+  const idle = () => vi.waitFor(() => expect(session.activeRunId).toBeUndefined())
+  try {
+    await session.submit({ modelId: 'deepseek-flash', clientMessageId: 'load', text: 'Find both tools.' })
+    await idle()
+    expect(affected.requests.filter(request => request.method === 'tools/call')).toHaveLength(1)
+    await session.submit({ modelId: 'deepseek-flash', clientMessageId: 'queued', text: 'Use both tools.' })
+    await entered.waiting
+    if (change === 'delete tool') {
+      await vi.waitFor(() => expect(notifications).toBeDefined())
+      tools = []
+      notifications!.write('data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n')
+    } else if (change === 'disconnect') {
+      await manager.setEnabled(a.id, false)
+    } else {
+      await manager.setServerToken(a.id, { token: 'revoked-fixture' })
+    }
+    await vi.waitFor(() => expect(manager.listToolsForAgent().map(binding => binding.name)).toEqual([sibling]))
+    release.release()
+    await idle()
+    expect(affected.requests.filter(request => request.method === 'tools/call')).toHaveLength(1)
+    expect(unaffected.requests.filter(request => request.method === 'tools/call')).toHaveLength(1)
+    const iter = session.subscribe(active)
+    try {
+      const event = (await iter.next()).value
+      if (event?.type !== 'snapshot') throw new Error('Missing snapshot.')
+      expect(event.snapshot.messages.filter(entry => entry.message.role === 'toolResult').slice(-3).map(entry => entry.message)).toMatchObject([
+        { toolCallId: 'before', isError: false }, { toolCallId: 'queued', isError: true }, { toolCallId: 'sibling', isError: false },
+      ])
+    } finally { await iter.return?.() }
+  } finally { release.release(); transport.mockRestore(); await session.close() }
+}, 15_000)
 
 it('drops results from a connection replaced while discovering tools', async () => {
   const secondList = gate();

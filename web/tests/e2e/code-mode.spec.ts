@@ -109,7 +109,7 @@ test('Feature 13 14 后端在写入后被杀掉，重启显示结果未知并交
     const followup = provider.exchanges[1]!
     expect(followup.body.messages).toContainEqual(expect.objectContaining({
       role: 'tool', tool_call_id: 'program-crash',
-      content: expect.stringMatching(/结果未知[\s\S]*"status":"unknown","target":"notes\.txt"/),
+      content: expect.stringMatching(/outcome is unknown[\s\S]*"status":"unknown","target":"notes\.txt"/),
     }))
     followup.delta({ content: '先核对 notes.txt 的实际内容' })
     followup.finish()
@@ -206,8 +206,11 @@ for (const transport of ['http', 'stdio'] as const) test(`Code Mode 同次执行
       }
       await expect.poll(() => provider.exchanges.length).toBe(offset + 2)
       const followup = provider.exchanges[offset + 1]!
-      expect(followup.body.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: id,
+      expect(followup.body.messages.filter(message => message.role === 'tool').at(-1)).toMatchObject({ tool_call_id: id,
         content: expect.stringContaining(pause ? '当前不可用' : 'T-42: active'),
+      })
+      if (pause) expect(followup.body.messages.at(-1)).toMatchObject({
+        role: 'system', content: expect.stringContaining('Removed system prompt section "mcp"'),
       })
       const tool = 'mcp__tracker__lookup_ticket'
       for (const exchange of [first, followup]) {

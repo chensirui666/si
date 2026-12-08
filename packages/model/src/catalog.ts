@@ -35,6 +35,9 @@ const deepseekModels: Model<'openai-completions' | 'anthropic-messages'>[] = dee
       supportsEagerToolInputStreaming: false,
       supportsMidConvoSystemMessages: true,
     },
+  } : model.id === 'deepseek-v4-pro' ? {
+    ...model,
+    compat: { ...model.compat, supportsMidConvoSystemMessages: false },
   } : model)
 
 const minimaxModelIds = ['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M4']

@@ -69,7 +69,8 @@ type BrowserEvent = Omit<Extract<ServerFrame, { type: 'snapshot' }>, 'sessionId'
 
 function browserEvent(event: SessionSubscriptionEvent): BrowserEvent {
   if (event.type === 'snapshot') {
-    return { ...event, snapshot: { ...event.snapshot, messages: event.snapshot.messages.map(browserMessage) } }
+    return { ...event, snapshot: { ...event.snapshot,
+      messages: event.snapshot.messages.filter(entry => entry.message.role !== 'system').map(browserMessage) } }
   }
   const { change } = event.update
   if (change.type === 'accepted') {

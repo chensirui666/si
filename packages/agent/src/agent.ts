@@ -1,7 +1,7 @@
 import { createNestedToolRunner } from './nested-tools.js'
 import { isDeepStrictEqual } from 'node:util'
-import { stream } from '@agent-learning/model'
-import type { AssistantMessage, ModelContext, ModelInfo, ToolCall, ToolResultMessage } from '@agent-learning/model'
+import { getContextTools, stream } from '@agent-learning/model'
+import type { AssistantMessage, ModelContext, ModelInfo, ModelStreamOptions, ToolCall, ToolResultMessage } from '@agent-learning/model'
 import type { AgentEvent, AgentObservations, AgentResult, AgentRunInput, ExecutableTool, NestedToolCheckpoint, NestedToolOutcome } from './types.js'
 
 export class Agent {
@@ -36,7 +36,7 @@ export class Agent {
     return this.run(input)
   }
 
-  private async loop({ model, reasoningEffort, context, tools = [], signal, prepareContext, finalizeContext, afterStep, beforeToolCall, saveToolCheckpoint, observe, userMessage, resolveTools, prepareToolCall,
+  private async loop({ model, reasoningEffort, sessionId, cacheRetention, context, tools = [], signal, prepareContext, finalizeContext, afterStep, beforeToolCall, saveToolCheckpoint, observe, userMessage, resolveTools, prepareToolCall,
     rewriteToolResult, finalizeToolResult, streamOptions, resolveNestedTools, discoverNestedTools, saveNestedToolCheckpoint }: AgentRunInput, messages: AgentObservations['agent_end']['messages']): Promise<AgentResult> {
     if (tools.length) context = {
       ...context,
@@ -74,7 +74,7 @@ export class Agent {
           context = final
         }
         const roundTools = resolveTools?.() ?? tools
-        const response = await this.generate(model, context, signal, reasoningEffort, streamOptions?.(), observe)
+        const response = await this.generate(model, context, { signal, reasoningEffort, sessionId, cacheRetention, ...streamOptions?.() }, observe)
         messages.push(response)
         const complete: AgentResult = { type: 'response', message: response }
         if (response.stopReason === 'error' || response.stopReason === 'aborted') return complete
@@ -89,7 +89,12 @@ export class Agent {
         afterReply = true
         if (saveToolCheckpoint) await saveToolCheckpoint({ type: 'assistant', message: response })
         signal.throwIfAborted()
-        if (!context.tools?.length || !roundTools.length) return failure('本次请求未提供工具，工具调用未执行。')
+        const offered = new Set(getContextTools(context).map(tool => tool.name))
+        const hasToolHistory = context.messages.some(message => message.role === 'system' && (message.snapshot || message.toolsAdded || message.toolsRemoved))
+        if (!hasToolHistory && (!roundTools.length || !offered.size)) {
+          return failure('本次请求未提供工具，工具调用未执行。')
+        }
+        const bindings = new Map(roundTools.filter(tool => offered.has(tool.name)).map(tool => [tool.name, tool]))
         const ids = calls.map(({ call }) => call.id)
         if (ids.some(id => !id.trim()) || new Set(ids).size !== ids.length) {
           return failure('工具调用编号缺失或重复，本批工具未执行。')
@@ -207,11 +212,11 @@ export class Agent {
         }
         const execute = async ({ call, contentIndex }: typeof calls[number]) => {
           signal.throwIfAborted()
-          const { rewritten: _rewritten, ...outcome } = await runTool(call, contentIndex, roundTools.find(tool => tool.name === call.name), signal)
+          const { rewritten: _rewritten, ...outcome } = await runTool(call, contentIndex, bindings.get(call.name), signal)
           return { type: 'tool_result' as const, contentIndex, ...outcome }
         }
         const results: ToolResultMessage[] = []
-        if (calls.some(({ call }) => roundTools.find(tool => tool.name === call.name)?.executionMode === 'sequential')) {
+        if (calls.some(({ call }) => bindings.get(call.name)?.executionMode === 'sequential')) {
           for (const call of calls) results.push(await publishResult(await execute(call)))
         } else if (saveToolCheckpoint) {
           const settled = await Promise.allSettled(calls.map(execute))
@@ -237,12 +242,11 @@ export class Agent {
     }
   }
 
-  private async generate(model: ModelInfo, context: ModelContext, signal: AbortSignal, reasoningEffort?: AgentRunInput['reasoningEffort'],
-    streamOptions?: ReturnType<NonNullable<AgentRunInput['streamOptions']>>, observe?: AgentRunInput['observe']) {
+  private async generate(model: ModelInfo, context: ModelContext, options: ModelStreamOptions, observe?: AgentRunInput['observe']) {
     let terminal: AssistantMessage | undefined
     let started = false
     try {
-      for await (const event of (this.options.stream ?? stream)(model, context, { signal, reasoningEffort, ...streamOptions })) {
+      for await (const event of (this.options.stream ?? stream)(model, context, options)) {
         if (observe) {
           const message = event.type === 'done' ? event.message : event.type === 'error' ? event.error : event.partial
           if (!started) {

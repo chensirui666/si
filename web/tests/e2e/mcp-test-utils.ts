@@ -18,7 +18,7 @@ export type McpModelRequest = {
 export function observeMcpModelRequests(fetcher: typeof fetch = globalThis.fetch) {
   const requests: McpModelRequest[] = []
   const capture: typeof fetch = (input, options) => {
-    if (typeof options?.body === 'string' && !options.body.includes('你是会话标题生成器。')) {
+    if (typeof options?.body === 'string' && !options.body.includes('Write a short, single-line title')) {
       requests.push(fixtureRequest(input, options.body) as McpModelRequest)
     }
     return fetcher(input, options)

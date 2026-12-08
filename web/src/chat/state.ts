@@ -68,6 +68,14 @@ const runningState = (value: unknown) => record(value) && typeof value.runId ===
 )
 const nonnegative = (value: unknown): value is number => finite(value) && value >= 0
 const usage = (value: unknown) => record(value) && ['input', 'output', 'total'].every(key => value[key] === undefined || nonnegative(value[key]))
+const cacheCoverage = (value: unknown) => record(value) && sequence(value.requests) && sequence(value.inputTokens)
+function sessionModelUsage(value: unknown): value is NonNullable<ConversationSnapshot['modelUsage']> {
+  return record(value)
+    && ['turns', 'steps', 'requests'].every(key => sequence(value[key]))
+    && ['llmMs', 'averageFirstOutputMs', 'outputTokensPerSecond', 'inputTokens', 'outputTokens',
+      'cacheReadTokens', 'cacheWriteTokens', 'cacheHitRate'].every(key => value[key] === null || nonnegative(value[key]))
+    && cacheCoverage(value.cacheCoverage) && (value.cacheWriteCoverage === undefined || cacheCoverage(value.cacheWriteCoverage))
+}
 const contextUsage = (value: unknown) => value === null || record(value)
   && (value.tokens === undefined || nonnegative(value.tokens))
   && (value.contextWindow === undefined || nonnegative(value.contextWindow) && value.contextWindow > 0)
@@ -100,7 +108,7 @@ function compactionRecord(value: unknown): value is CompactionRecord {
 
 function modelMessage(value: unknown): value is ModelMessage {
   if (!record(value) || !finite(value.timestamp)) return false
-  if (value.role === 'system' || value.role === 'user') {
+  if (value.role === 'user') {
     return typeof value.content === 'string' || (Array.isArray(value.content) && value.content.every(textContent))
   }
   if (value.role === 'toolResult') {
@@ -321,6 +329,7 @@ function validSnapshot(value: unknown): value is ConversationSnapshot {
     && (value.runs === undefined || Array.isArray(value.runs) && value.runs.every(runRecord))
     && (value.saveFailures === undefined || Array.isArray(value.saveFailures) && value.saveFailures.every(saveFailure))
     && contextUsage(value.contextUsage)
+    && (value.modelUsage === undefined || sessionModelUsage(value.modelUsage))
     && (value.running === null || !record(value.running) || value.running.kind !== 'compaction' || value.compactions.some(item => item.id === (value.running as Record<string, unknown>).runId))
     && validRelations(value.messages as ConversationMessage[], value.running as ConversationSnapshot['running'])
 }
@@ -335,15 +344,21 @@ export function applyFrame(state: ChatState, frame: unknown, subscriptionId: str
     return { state: { ...state, connection: 'ready', snapshot: null, slow: false, error: frame.error, connectionNotice: undefined }, resubscribe: false }
   }
   if (frame.type === 'snapshot') {
-    if (!validSnapshot(frame.snapshot) || frame.snapshot.runs?.some(run => run.sessionId !== state.sessionId)) return unchanged
-    if (state.connection === 'ready' && state.snapshot && frame.snapshot.seq <= state.snapshot.seq) return unchanged
-    const valid = frame as Extract<ServerFrame, { type: 'snapshot' }>
-    return { state: { ...state, connection: 'ready', snapshot: valid.snapshot, slow: false, error: null, connectionNotice: undefined }, resubscribe: false }
+    const received = frame.snapshot
+    const snapshot = record(received) && Array.isArray(received.messages) ? {
+      ...received, messages: received.messages.filter(entry => !(record(entry) && record(entry.message) && entry.message.role === 'system')),
+    } : received
+    if (!validSnapshot(snapshot) || snapshot.runs?.some(run => run.sessionId !== state.sessionId)) return unchanged
+    if (state.connection === 'ready' && state.snapshot && snapshot.seq <= state.snapshot.seq) return unchanged
+    return { state: { ...state, connection: 'ready', snapshot, slow: false, error: null, connectionNotice: undefined }, resubscribe: false }
   }
   if (frame.type !== 'update' || state.connection !== 'ready' || !state.snapshot || !record(frame.update) || !sequence(frame.update.seq)) return unchanged
   if (frame.update.seq <= state.snapshot.seq) return unchanged
   if (frame.update.seq !== state.snapshot.seq + 1) return { state, resubscribe: true }
   if (frame.update.contextUsage !== undefined && !contextUsage(frame.update.contextUsage)) return { state, resubscribe: true }
+  const modelUsage = frame.update.modelUsage
+  if (modelUsage !== undefined && !sessionModelUsage(modelUsage)) return { state, resubscribe: true }
+  const baseline = modelUsage === undefined ? state.snapshot : { ...state.snapshot, modelUsage }
   const { run, saveFailure: failure, modelSelection: selection } = frame.update
   if (selection !== undefined && !modelSelection(selection)) return { state, resubscribe: true }
   if (run !== undefined && (!runRecord(run) || run.sessionId !== state.sessionId)
@@ -365,29 +380,29 @@ export function applyFrame(state: ChatState, frame: unknown, subscriptionId: str
     if (index < 0) records.push(item)
     else records[index] = item
     return { state: { ...state, snapshot: {
-      ...state.snapshot, ...metadata, seq: frame.update.seq, contextUsage: capacity, nestedToolCalls: records,
+      ...baseline, ...metadata, seq: frame.update.seq, contextUsage: capacity, nestedToolCalls: records,
     } }, resubscribe: false }
   }
   if (change.type === 'notice') {
     if (!extensionNotice(change.notice)) return { state, resubscribe: true }
-    return { state: { ...state, snapshot: { ...state.snapshot, seq: frame.update.seq } }, resubscribe: false, notice: change.notice }
+    return { state: { ...state, snapshot: { ...baseline, seq: frame.update.seq } }, resubscribe: false, notice: change.notice }
   }
   if (change.type === 'permission') {
     if (!isPermissionMode(change.permissionMode)) return { state, resubscribe: true }
     return { state: { ...state, snapshot: {
-      ...state.snapshot, seq: frame.update.seq, permissionMode: change.permissionMode, contextUsage: capacity,
+      ...baseline, seq: frame.update.seq, permissionMode: change.permissionMode, contextUsage: capacity,
     } }, resubscribe: false }
   }
   if (change.type === 'selection') {
     if (!modelSelection(change.selection)) return { state, resubscribe: true }
     return { state: { ...state, snapshot: {
-      ...state.snapshot, seq: frame.update.seq, modelSelection: change.selection, contextUsage: capacity,
+      ...baseline, seq: frame.update.seq, modelSelection: change.selection, contextUsage: capacity,
     } }, resubscribe: false }
   }
   if (change.type === 'plan') {
     if (!planState(change.plan)) return { state, resubscribe: true }
     return { state: { ...state, snapshot: {
-      ...state.snapshot, ...metadata, seq: frame.update.seq, plan: change.plan, contextUsage: capacity,
+      ...baseline, ...metadata, seq: frame.update.seq, plan: change.plan, contextUsage: capacity,
     } }, resubscribe: false }
   }
   if (change.type === 'goal') {
@@ -401,24 +416,24 @@ export function applyFrame(state: ChatState, frame: unknown, subscriptionId: str
     const messages = conclusion && !existing.some(message => message.id === conclusion.id)
       ? [...existing.slice(0, index), conclusion, ...existing.slice(index)] : existing
     return { state: { ...state, snapshot: {
-      ...state.snapshot, ...metadata, seq: frame.update.seq, goal, messages, contextUsage: capacity,
+      ...baseline, ...metadata, seq: frame.update.seq, goal, messages, contextUsage: capacity,
     } }, resubscribe: false }
   }
   if (change.type === 'interaction') {
     if (!interactionState(change.interaction)) return { state, resubscribe: true }
     return { state: { ...state, snapshot: {
-      ...state.snapshot, ...metadata, seq: frame.update.seq, interaction: change.interaction, contextUsage: capacity,
+      ...baseline, ...metadata, seq: frame.update.seq, interaction: change.interaction, contextUsage: capacity,
     } }, resubscribe: false }
   }
   if (change.type === 'subagents') {
     if (!subagents(change.subagents) || !delegationOutputs(change.delegationOutputs)) return { state, resubscribe: true }
     return { state: { ...state, snapshot: {
-      ...state.snapshot, ...metadata, seq: frame.update.seq, contextUsage: capacity,
+      ...baseline, ...metadata, seq: frame.update.seq, contextUsage: capacity,
       subagents: change.subagents, delegationOutputs: change.delegationOutputs,
     } }, resubscribe: false }
   }
   if (change.type === 'model') {
-    const snapshot = applyModel(state.snapshot, change.messageId, change.event)
+    const snapshot = applyModel(baseline, change.messageId, change.event)
     return snapshot ? { state: { ...state, snapshot: { ...snapshot, ...metadata, seq: frame.update.seq, contextUsage: capacity } }, resubscribe: false } : { state, resubscribe: true }
   }
   const valid = frame as Extract<ServerFrame, { type: 'update' }>
@@ -430,7 +445,7 @@ export function applyFrame(state: ChatState, frame: unknown, subscriptionId: str
     const messages = [...state.snapshot.messages, ...(steering ?? []), update.user]
     if (!validRelations(messages, update.running)) return { state, resubscribe: true }
     return { state: { ...state, snapshot: {
-      ...state.snapshot, ...metadata, ...removeDelivered(state.snapshot.interaction, ...(steering ?? []), update.user),
+      ...baseline, ...metadata, ...removeDelivered(state.snapshot.interaction, ...(steering ?? []), update.user),
       seq: valid.update.seq, messages, running: update.running, contextUsage: capacity,
     } }, resubscribe: false }
   }
@@ -439,7 +454,7 @@ export function applyFrame(state: ChatState, frame: unknown, subscriptionId: str
     const compactions = state.snapshot.compactions.some(item => item.id === update.record.id)
       ? state.snapshot.compactions.map(item => item.id === update.record.id ? update.record : item)
       : [...state.snapshot.compactions, update.record]
-    const snapshot = { ...state.snapshot, ...metadata, seq: valid.update.seq, compactions, running: update.running, contextUsage: capacity }
+    const snapshot = { ...baseline, ...metadata, seq: valid.update.seq, compactions, running: update.running, contextUsage: capacity }
     if (!validSnapshot(snapshot)) return { state, resubscribe: true }
     return { state: { ...state, snapshot }, resubscribe: false }
   }
@@ -459,7 +474,7 @@ export function applyFrame(state: ChatState, frame: unknown, subscriptionId: str
     }
     if (!validRelations(messages, update.running)) return { state, resubscribe: true }
     return { state: { ...state, snapshot: {
-      ...state.snapshot, ...metadata, ...(update.message?.steering && removeDelivered(state.snapshot.interaction, update.message)),
+      ...baseline, ...metadata, ...(update.message?.steering && removeDelivered(state.snapshot.interaction, update.message)),
       seq: valid.update.seq, running: update.running, messages, contextUsage: capacity,
     } }, resubscribe: false }
   }

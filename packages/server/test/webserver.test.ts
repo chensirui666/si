@@ -32,7 +32,7 @@ async function setup(options: Partial<ConstructorParameters<typeof WebServer>[0]
   const fixtureFetch = config.modelOptions?.fetch
   if (fixtureFetch) config.modelOptions = { ...config.modelOptions, fetch: (url, init) => {
     const input = fixtureRequest(url, String(init?.body))
-    if (String(input.messages?.[0]?.content).startsWith('你是会话标题生成器。')) {
+    if (String(input.messages?.[0]?.content).startsWith('Write a short, single-line title')) {
       return Promise.resolve(new Response(JSON.stringify({ error: { message: 'No fixture title' } }), { status: 400 }))
     }
     return fixtureFetch(url, init)
@@ -82,7 +82,12 @@ async function rejectedHandshake(url: string, headers: Record<string, string>) {
   })
 }
 const empty = { seq: 0, permissionMode: 'normal' as const, messages: [], running: null, activeContent: [], compactions: [], contextUsage: null }
-const emptyWithSubagents = { ...empty, subagents: [], delegationOutputs: [] }
+const emptyWithSubagents = { ...empty, subagents: [], delegationOutputs: [], modelUsage: {
+  turns: 0, steps: 0, requests: 0, llmMs: null, averageFirstOutputMs: null, outputTokensPerSecond: null,
+  inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, cacheHitRate: null,
+  cacheCoverage: { requests: 0, inputTokens: 0 },
+  cacheWriteCoverage: { requests: 0, inputTokens: 0 },
+} }
 
 describe('会话导出', () => {
   it('从压缩前后已保存的消息生成三种内容一致的文件', async () => {
@@ -1600,7 +1605,7 @@ function summaryProvider() {
   const options = { id: 'controlled-compaction', model: 'deepseek-flash', usage: { prompt_tokens: 200, completion_tokens: 20, total_tokens: 220 } }
   const controlledFetch: typeof fetch = async (url, init) => {
     const body = fixtureRequest(url, String(init?.body))
-    if (String(body.messages[0]?.content).startsWith('你是一名上下文摘要助手。')) {
+    if (String(body.messages[0]?.content).startsWith('You summarize conversation history for a coding agent.')) {
       summaryCalls++
       return new Response(new ReadableStream<Uint8Array>({ start(controller) {
         summary = controller
@@ -1760,6 +1765,49 @@ async function pickSession(url: string, auth: string) {
   return (await createSession(url, auth, await pickWorkspace(url, auth))).id
 }
 
+it('publishes the same request totals over WebSocket and a reopened SQLite session', async () => {
+  const sessionHeaders: (string | null)[] = []
+  const app = await setup({ modelOptions: { fetch: async (url, init) => {
+    sessionHeaders.push(new Headers(init?.headers).get('x-deepseek-harness-session-id'))
+    return fixtureReply(url, { content: 'Controlled reply.' }, 'stop', {
+      usage: { prompt_tokens: 120, completion_tokens: 8, total_tokens: 128 },
+    })
+  } } })
+  const auth = await cookie(app.authUrl)
+  const headers = { Cookie: auth, 'Content-Type': 'application/json' }
+  expect((await http(app.url + '/api/providers/deepseek', headers, 'PUT', JSON.stringify({ apiKey: 'controlled-key' }))).status).toBe(200)
+  const id = await pickSession(app.url, auth)
+  const socket = await connect(app.url, auth)
+  const updates: unknown[] = []
+  socket.on('message', data => {
+    const frame = JSON.parse(String(data))
+    if (frame.type === 'update' && frame.update.modelUsage) updates.push(frame.update.modelUsage)
+  })
+  const initial = nextConversationFrame(socket)
+  socket.send(JSON.stringify({ type: 'subscribe', sessionId: id, subscriptionId: 'model-usage' }))
+  expect((await initial).snapshot.modelUsage).toMatchObject({ requests: 0, cacheHitRate: null })
+  for (const prompt of ['First', 'Second']) {
+    const accepted = await http(app.url + '/api/messages', headers, 'POST', JSON.stringify({
+      sessionId: id, modelId: 'deepseek-flash', clientMessageId: randomUUID(), text: prompt,
+    }))
+    expect(accepted.status).toBe(202)
+    await vi.waitFor(async () => expect((await serverSnapshot(app.url, auth, id)).running).toBeNull())
+  }
+  const expected = (await serverSnapshot(app.url, auth, id)).modelUsage
+  expect(expected).toMatchObject({ turns: 2, steps: 2, requests: 2, inputTokens: 240, outputTokens: 16, cacheReadTokens: null })
+  expect(updates).toContainEqual(expected)
+  expect(sessionHeaders).toEqual([id, id])
+  socket.terminate()
+  await app.server.close()
+  const reopened = new WebServer(app.config)
+  cleanups.push(() => reopened.close())
+  const started = await reopened.start()
+  const nextAuth = await cookie(started.authUrl)
+  const snapshot = await serverSnapshot(started.url, nextAuth, id, 'reopen-usage')
+  expect(snapshot.modelUsage).toEqual(expected)
+  expect(snapshot.messages.every(entry => entry.message.role !== 'system')).toBe(true)
+})
+
 it('后台任务跨轮管理，线程隔离，正常关闭时收尾且重启后编号失效', async () => {
   const app = await setup({ modelOptions: { fetch: async (url, init) => {
     const message = fixtureRequest(url, String(init?.body)).messages.at(-1)
@@ -1897,18 +1945,14 @@ it('取消不写入登记，旧登记兼容，符号链接复用目录，目录�
   expect((await send(sessionId)).status).toBe(202)
   await vi.waitFor(() => expect(requests).toHaveLength(2))
   expect(stat).toHaveBeenCalledWith('/AGENTS.override.md')
-  const promptDocument = await readFile(new URL('../../../docs/prompts/systemPrompt.md', import.meta.url), 'utf8')
-  const expectedPrompt = promptDocument.split('```text\n')[1].split('\n```')[0]
-    .replaceAll('{{siRoot}}/', () => fileURLToPath(new URL('../../../', import.meta.url)))
-    .replaceAll('{{home}}', () => app.config.skillHome)
-    .replace('{{workspacePath}}', () => app.workspace)
   const systemPrompt = requests[0].messages[0].content
   expect(systemPrompt).toContain('<name>agents-md</name>')
-  expect(systemPrompt.split('\n\n## 长期记忆\n')[0].replace(/\n- memory：[^\n]+/, '').replace(/\n\n如果任务符合[^\n]+\n<available_skills>[\s\S]*?<\/available_skills>/, ''))
-    .toBe(expectedPrompt)
+  expect(systemPrompt).toContain('You are a coding assistant in SI. Help users inspect files, run commands, edit code, and research the web.')
+  expect(systemPrompt).toContain(fileURLToPath(new URL('../../../docs/skills.md', import.meta.url)))
+  expect(systemPrompt).toContain(app.workspace)
   for (const request of requests) {
-    expect(request.messages[0].content).toContain('## 记录长期记忆')
-    expect(request.messages[0].content.split('\n\n## 长期记忆\n')[0]).toBe(systemPrompt.split('\n\n## 长期记忆\n')[0])
+    expect(request.messages[0].content).toContain('## Recording memory')
+    expect(request.messages[0].content).toBe(systemPrompt)
     expect(request.tools).toHaveLength(15)
     expect(request.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'ask_user_question' }) }))
     expect(request.tools.at(-1)).toMatchObject({ function: { name: 'memory' } })
@@ -2473,9 +2517,11 @@ it('首发按绑定工作区选说明，真实 edit 后续轮刷新，同目录�
   expect(await readFile(join(bPath, 'AGENTS.md'), 'utf8')).toBe('项目说明 B 新版')
   expect(requests[0][0].content).toContain('项目说明 B 旧版')
   expect(requests[0][0].content).not.toContain('项目说明 A')
-  expect(requests[1][0].content).toContain('项目说明 B 新版')
-  expect(requests[1][0].content).not.toContain('项目说明 B 旧版')
-  expect(requests[1].at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'edit-context' })
+  expect(requests[1][0]).toEqual(requests[0][0])
+  expect(requests[1].slice(-2)).toMatchObject([
+    { role: 'tool', tool_call_id: 'edit-context' },
+    { role: 'system', content: expect.stringContaining('项目说明 B 新版') },
+  ])
   expect(requests[0][0].content.indexOf('测试全局说明')).toBeLessThan(requests[0][0].content.indexOf('项目说明 B 旧版'))
   expect(requests[0][0].content).toContain('测试全局说明')
 
@@ -2491,8 +2537,10 @@ it('首发按绑定工作区选说明，真实 edit 后续轮刷新，同目录�
   await idle(b.id, 5)
   expect((await submit(c.id, '继续 C')).status).toBe(202)
   await idle(c.id, 6)
-  expect(requests[4][0].content.split('\n\n## 长期记忆\n')[0]).toBe(requests[5][0].content.split('\n\n## 长期记忆\n')[0])
-  expect(requests[4][0].content).toContain('项目说明 B 新版')
+  expect(requests[4][0]).toEqual(requests[0][0])
+  expect(requests[5][0].content).toContain('项目说明 B 新版')
+  expect(requests[4].slice(1).filter(message => message.role === 'system').map(message => message.content))
+    .toEqual(expect.arrayContaining([expect.stringContaining('项目说明 B 新版')]))
   expect(requests[4].filter(message => message.role === 'user').map(message => message.content)).toEqual(['首发 B', '继续 B'])
   expect(requests[5].filter(message => message.role === 'user').map(message => message.content)).toEqual(['会话 C 私有消息', '继续 C'])
 })
@@ -2503,7 +2551,7 @@ function controlledStream(reply: (context: ModelContext) => readonly Content[num
   const calls: ModelContext[] = []
   const stream: NonNullable<ConstructorParameters<typeof AgentSession>[0]['stream']> = (model, context) => {
     calls.push(structuredClone(context))
-    const content = [...reply(context)]
+    const content = [...reply({ ...context, messages: context.messages.filter(message => message.role !== 'system') })]
     const stopReason = content.some(block => block.type === 'toolCall') ? 'toolUse' : 'stop'
     const message: AssistantMessage = { role: 'assistant', model: model.id, provider: model.provider, api: model.api,
       content, stopReason, timestamp: Date.now(), usage: { input: 120 } }
@@ -2661,7 +2709,7 @@ describe('Feature 10 会话库', () => {
         if (scenario === 'tool-call') {
           const done = await ui.idle(session.id)
           expect(done.saveFailures).toEqual([expect.objectContaining({ stage: 'tool-call' })])
-          expect(storage.load(session.id)?.messages).toHaveLength(1)
+          expect(storage.load(session.id)?.messages.filter(entry => entry.message.role !== 'system')).toHaveLength(1)
           expect(started).toEqual([])
           await expect(readFile(join(app.workspace, 'A'))).rejects.toMatchObject({ code: 'ENOENT' })
         } else if (scenario === 'sequential') {
@@ -2731,11 +2779,11 @@ describe('Feature 10 会话库', () => {
     expect(provider.calls).toHaveLength(1)
     const history = storage.load(session.id)
     if (failureCount === 1) {
-      expect(history?.messages).toHaveLength(2)
+      expect(history?.messages.filter(entry => entry.message.role !== 'system')).toHaveLength(2)
       expect(history?.runs[0].status).toBe('completed')
       expect(snapshot.saveFailures).toBeUndefined()
     } else {
-      expect(history?.messages).toHaveLength(1)
+      expect(history?.messages.filter(entry => entry.message.role !== 'system')).toHaveLength(1)
       expect(history?.runs[0].status).toBe('running')
       expect(snapshot.saveFailures).toEqual([expect.objectContaining({ stage: 'answer' })])
       expect(snapshot.runs?.[0]?.status).toBe('failed')
@@ -2745,7 +2793,7 @@ describe('Feature 10 会话库', () => {
   it('15 新摘要的写入失败不替换原摘要，也不影响下一轮使用原上下文', async () => {
     let failCompaction = false
     const storage = writes(data => failCompaction && data.compaction?.status === 'success')
-    const provider = controlledStream(context => context.tools?.length || !context.systemPrompt?.startsWith('你是一名上下文摘要助手。')
+    const provider = controlledStream(context => context.tools?.length || !context.systemPrompt?.startsWith('You summarize conversation history for a coding agent.')
       ? [{ type: 'text', text: '已记录。'.repeat(30) }] : [{ type: 'text', text: '旧事实是青禾。' }])
     const app = await setup({
       sessionPath: ':memory:',
@@ -2770,7 +2818,7 @@ describe('Feature 10 会话库', () => {
     expect(storage.load(id)?.compactions[0]).toMatchObject({ id: previous?.id, status: 'success' })
     expect((await ui.send(id, '继续原会话')).status).toBe(202)
     await ui.idle(id)
-    expect(provider.calls.at(-1)?.messages[0]).toMatchObject({ content: expect.stringContaining('旧事实是青禾。') })
+    expect(provider.calls.at(-1)?.messages.find(message => message.role === 'user')).toMatchObject({ content: expect.stringContaining('旧事实是青禾。') })
   })
 
   it('28 历史读取失败只返回错误，重新订阅可取得同一段完整记录', async () => {
@@ -2906,8 +2954,8 @@ describe('权限管理', () => {
     expect((await app.first(input)).status).toBe(202)
     const first = await app.idle(input.clientMessageId)
     expect(app.provider.calls[0]?.tools?.map(tool => tool.name).sort()).toEqual(readOnly)
-    expect(app.provider.calls[0]?.systemPrompt).toContain('- ls：')
-    expect(app.provider.calls[0]?.systemPrompt).not.toContain('- edit：')
+    expect(app.provider.calls[0]?.systemPrompt).toContain('- ls:')
+    expect(app.provider.calls[0]?.systemPrompt).not.toContain('- edit:')
     const results = first.messages.filter(entry => entry.message.role === 'toolResult')
     for (const [index, [id, text]] of [
       ['ls-1', '.gitignore\nREADME.md\nsrc/'], ['find-1', 'src/index.ts'], ['grep-1', 'index.ts:1:'], ['read-1', '青禾'],
@@ -2924,7 +2972,7 @@ describe('权限管理', () => {
     expect((await app.change(input.clientMessageId, 'normal')).status).toBe(200)
     expect((await app.send(input.clientMessageId)).status).toBe(202)
     const second = await app.idle(input.clientMessageId)
-    expect(app.provider.calls[2]?.tools?.map(tool => tool.name)).toEqual(['read', 'bash', 'process', 'edit', 'write', 'find', 'grep', 'ls', 'web_search', 'web_fetch', 'codemode'])
+    expect(app.provider.calls[2]?.tools?.map(tool => tool.name)).toEqual(['read', 'find', 'grep', 'ls', 'codemode', 'bash', 'process', 'edit', 'write', 'web_search', 'web_fetch'])
     expect(await readFile(app.path, 'utf8')).toBe('改过')
     expect(second.messages.find(entry => entry.message.role === 'toolResult' && entry.message.toolCallId === 'bash-1')?.message)
       .toMatchObject({ isError: false, content: [{ text: expect.stringContaining('改过') }] })

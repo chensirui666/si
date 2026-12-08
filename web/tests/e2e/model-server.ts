@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { fixtureRequest, fixtureStream, type RequestBody } from './model-wire.js'
 
 // 只替换服务商边界，SDK、Agent、HTTP/WS 与页面全部使用生产实现。
-export async function startModelServer({ deferTitles = false } = {}) {
+export async function startModelServer({ deferTitles = false, promptTokens = 17 } = {}) {
   const exchanges: {
     path: string | undefined
     authorized: boolean
@@ -25,7 +25,7 @@ export async function startModelServer({ deferTitles = false } = {}) {
     let body = ''
     for await (const chunk of request) body += String(chunk)
     const parsed = fixtureRequest(request.url, body)
-    const title = parsed.messages.some(message => message.role === 'system' && typeof message.content === 'string' && message.content.startsWith('你是会话标题生成器。'))
+    const title = parsed.messages.some(message => message.role === 'system' && typeof message.content === 'string' && message.content.startsWith('Write a short, single-line title'))
     if (!title && nextFailure) {
       rejectedBodies.push(parsed)
       const { status, retryAfter, code } = nextFailure
@@ -48,7 +48,7 @@ export async function startModelServer({ deferTitles = false } = {}) {
     response.once('close', () => responses.delete(response))
     const upstream = fixtureStream(request.url, frame => { response.write(frame) }, {
       id: `controlled-${exchanges.length + 1}`, model: parsed.model,
-      usage: { prompt_tokens: 17, completion_tokens: 9, total_tokens: 26 },
+      usage: { prompt_tokens: promptTokens, completion_tokens: 9, total_tokens: promptTokens + 9 },
     })
     const apiKey = request.headers['x-api-key']
     const authorization = request.headers.authorization ?? (typeof apiKey === 'string' ? `Bearer ${apiKey}` : undefined)

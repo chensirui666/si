@@ -25,7 +25,7 @@ export async function resolveSubagentDirectory(path: string) {
 
 type RunningBatch = { root: string; controller: AbortController; done: Promise<Delegation> }
 type RunArgs = Extract<SubagentArgs, { task?: string }>
-type BatchTask = { target: AgentSession; input: Omit<Parameters<AgentSession['runDelegatedTask']>[0], 'text'>; text: string; source: AgentInputSource; discard?: () => Promise<void> }
+type BatchTask = { target: AgentSession; input: Omit<Parameters<AgentSession['runDelegatedTask']>[0], 'text'>; text: string; source: AgentInputSource; planning?: boolean; readOnly?: boolean; discard?: () => Promise<void> }
 
 const stateText: Record<string, string> = {
   idle: '目标会话空闲。', running: '目标会话正在运行或接收任务。', stopping: '目标会话正在停止。',
@@ -232,9 +232,9 @@ export class Subagents {
     }
   }
 
-  private async prepareNew(parent: AgentSession, task: SubagentTask, scope: RunArgs['agentScope'], signal: AbortSignal): Promise<BatchTask> {
+  private async prepareNew(parent: AgentSession, task: SubagentTask, scope: RunArgs['agentScope'], planning: boolean, signal: AbortSignal): Promise<BatchTask> {
     const { id, workspaceId, name: parentName } = parent.delegationSession!
-    const context = parent.delegationContext
+    const context = parent.delegationContext(planning || parent.toolPolicy.planning)
     const { selection, permissionMode } = context
     if (!selection || !context.cwd) throw new Error('当前会话缺少模型或工作目录。')
     const taskText = task.task.trim()
@@ -272,7 +272,7 @@ export class Subagents {
     }, permissionMode)
     return {
       target: child, input: { ...model, permissionMode }, source: { kind: 'task', sessionId: id, name: parentName },
-      text: 'Task: ' + taskText,
+      text: 'Task: ' + taskText, planning,
       discard: async () => {
         names.delete(name)
         if (!names.size) this.pendingNames.delete(id)
@@ -342,7 +342,11 @@ export class Subagents {
       items: [{ status: 'not-started', sessionId: targetId, name: target.delegationSession?.name }],
     }
     const source: AgentInputSource = { kind: 'continue', sessionId: summary.id, name: summary.name }
-    return this.start(delegation, [async () => ({ target, input: selection, text, source })], signal, !parent)
+    const policy = caller.toolPolicy
+    const parentPolicy = parent ? this.toolPolicy(parent) : undefined
+    const planning = policy.planning || parentPolicy?.planning
+    const readOnly = policy.permission === 'read-only' || Boolean(parent && (!parentPolicy || parentPolicy.permission === 'read-only'))
+    return this.start(delegation, [async () => ({ target, input: selection, text, source, planning, readOnly })], signal, !parent)
   }
 
   private latestAnswer(id: string) {
@@ -370,8 +374,9 @@ export class Subagents {
       id: randomUUID(), callerSessionId: root, rootSessionId: root, call, background: args.background,
       mode: args.chain ? 'chain' : args.tasks ? 'parallel' : 'single', items: tasks.map(task => ({ status: 'not-started', name: task.name })),
     }
+    const planning = caller.toolPolicy.planning
     const prepare = tasks.map(task => (signal: AbortSignal, previous: string) => this.prepareNew(caller,
-      args.chain ? { ...task, task: task.task.replaceAll('{previous}', () => previous) } : task, args.agentScope, signal))
+      args.chain ? { ...task, task: task.task.replaceAll('{previous}', () => previous) } : task, args.agentScope, planning, signal))
     return this.start(delegation, prepare, signal, true)
   }
 
@@ -400,7 +405,7 @@ export class Subagents {
           if (items[index]?.sessionId !== root) release = await this.reserveSlot(root, admissionSignal, !single)
           task = await prepare[index]!(admissionSignal, previous)
           const start = await task.target.runDelegatedTask({ ...task.input, text: task.text },
-            { id, index, source: task.source }, admissionSignal)
+            { id, index, source: task.source, planning: task.planning, readOnly: task.readOnly }, admissionSignal)
           if (start.status !== 'accepted') throw new Error(stateText[start.status] ?? '目标未接收任务。')
           runId = start.runId
           const sessionId = task.target.delegationSession!.id

@@ -2,6 +2,9 @@ export type {
   ModelInfo,
   ModelSelection,
   ModelStreamOptions,
+  CacheRetention,
+  ModelRequest,
+  ModelRequestProgress,
   ReasoningEffort,
   ModelDiscovery,
   ModelMessage,
@@ -27,5 +30,5 @@ export type {
 } from './types.js'
 export { defaultSelection, discoverModels, findModel, isModelProvider, sameSelection } from './catalog.js'
 export { stream, createModelStream } from './pi-stream.js'
-export { estimateTextTokens, estimateMessageTokens, estimateContextTokens } from './context.js'
+export { estimateTextTokens, estimateMessageTokens, estimateContextTokens, foldContextSystem, getContextTools } from './context.js'
 export { IMAGE_BUDGET_BYTES, omittedToolImageIndexes } from './request-images.js'

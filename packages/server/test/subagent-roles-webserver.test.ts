@@ -34,17 +34,17 @@ async function setup() {
 }
 
 function system(exchange: Exchange) {
-  const content = exchange.body.messages.find(message => message.role === 'system')?.content
+  const content = exchange.body.messages.filter(message => message.role === 'system').map(message => message.content).join('\n\n')
   expect(content).toEqual(expect.any(String))
   return String(content)
 }
 
 function roleCatalog(exchange: Exchange) {
-  return /<subagent_roles>\n([\s\S]*?)\n<\/subagent_roles>/.exec(system(exchange))?.[1] ?? ''
+  return [...system(exchange).matchAll(/<subagent_roles>\n([\s\S]*?)\n<\/subagent_roles>/g)].at(-1)?.[1] ?? ''
 }
 
 function result(exchange: Exchange, tool: string) {
-  const message = exchange.body.messages.at(-1)
+  const message = exchange.body.messages.filter(message => message.role === 'tool').at(-1)
   expect(message).toMatchObject({ role: 'tool', tool_call_id: `call-${tool}` })
   return String(message?.content)
 }
@@ -268,10 +268,10 @@ it('07 前台与后台通用子 Agent 读取指定目录说明并沿用主会话
   const main = await requestNumber(1)
   expect(main.body.reasoning_effort).toBe('max')
   const checkChild = (child: Exchange, name: string) => {
-    expect(system(child)).toContain(`你是子 Agent「${name}」`)
-    expect(system(child)).toContain('为主 Agent 工作')
-    expect(system(child)).toContain('简洁作答')
-    expect(system(child)).toContain('最终答复会报告给')
+    expect(system(child)).toContain(`You are subagent ${name}.`)
+    expect(system(child)).toContain('delegated task')
+    expect(system(child)).toContain('report concise results')
+    expect(system(child)).toContain('contact the parent or sibling agents')
     expect(system(child)).toContain('team')
     expect(system(child)).toContain('TASK-DIR-INSTRUCTIONS')
     expect(system(child)).toContain(cwd)
@@ -325,7 +325,7 @@ it('09 主模型读取 SI 自带指南，用真实 write 工具注册角色后�
 
   await app.accept(id, 'roles-09', '创建个人子 Agent test-reviewer，负责检查测试缺口')
   const first = await requestNumber(1)
-  expect(system(first)).toContain(`先用 read 完整阅读 ${appGuide}`)
+  expect(system(first)).toContain(`Before creating or editing a subagent role, use read to read ${appGuide} in full.`)
   expect(system(first)).not.toContain(workspaceGuide)
   toolCall(first, 'read', { path: appGuide })
   const readGuide = await requestNumber(2)

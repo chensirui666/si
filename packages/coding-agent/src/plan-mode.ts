@@ -5,11 +5,13 @@ export function planCommandArgument(text: string): string | undefined {
   return match ? match[1] ?? '' : undefined
 }
 
-export const planInstruction = `当前处于计划模式。先用可用的调查工具了解任务，可以提出澄清问题。请勿更改文件。
-有足够信息时，在用户可见回复中使用独立的 Plan: 标题，接着每行一条编号步骤（1. 步骤）。用户确认后才开始执行。`
+export const planInstruction = `Plan mode is active. Investigate with read-only tools and ask clarifying questions if needed.
+Do not change files or use MCP tools. When ready, use a standalone Plan: heading followed by numbered steps, one per line. Wait for approval before execution.`
+export const approvedPlanInstruction = 'The user approved the current plan. Execute it within the current permissions.'
+export const planExecutionEnded = 'The approved plan execution has ended. Its approval applies only to that execution. Follow the current user request.'
 
 export const planReadTools = new Set(['read', 'grep', 'find', 'ls', 'web_search', 'web_fetch'])
-export const planBashDescription = '仅运行 Git 调查命令（git status、git diff 及已允许的只读选项）。'
+export const planBashDescription = 'Only git status and git diff with allowed read-only options can run in plan mode.'
 
 const statusOptions = new Set(['--short', '-s', '--branch', '-b', '--porcelain', '--porcelain=v1', '--porcelain=v2'])
 const diffOptions = new Set(['--stat', '--name-only', '--name-status', '--cached', '--staged'])

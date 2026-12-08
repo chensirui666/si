@@ -8,7 +8,7 @@
 
 | 写入时机 | 这张表写入什么 |
 | --- | --- |
-| 助手调用 `tool_search`，成功找到并加载该服务的 `search_docs` 工具时 | 新增一行，保存会话 ID、MCP 服务 ID、凭据引用和 `remote_tool_name = 'search_docs'`。`result_message_id` 指向这次工具搜索的结果消息，两条记录一起保存。 |
+| 保存首条成功的 `tool_search` 结果时 | 同一事务写入加载记录与隐藏系统启用记录，`result_message_id` 指向搜索结果。同批后续结果保存时将隐藏记录顺移到批次末尾，整批结束后才发往模型。 |
 
 ## 字段
 
@@ -23,6 +23,6 @@
 ## 写入规则
 
 - 四列主键为 `(session_id, server_id, credential_ref, remote_tool_name)`。重复加载同一项时保留已有行。
-- 工具加载记录和成功的工具结果消息一起提交。应用对照当前 MCP 工具目录清理已失效的加载记录。
+- 搜索结果保存时重新检查目录和授权，并在同一事务写入加载记录。空结果与保存前取消不会创建记录。批次中断后可从原来的工具批次恢复启用。应用对照当前 MCP 工具目录清理已失效的加载记录。
 
 [表定义与写入](../../packages/coding-agent/src/session-store.ts#L119) · [目录更新后的清理](../../packages/coding-agent/src/session-store.ts#L529) · [MCP 工具标识](../../packages/coding-agent/src/mcp/manager.ts#L59)

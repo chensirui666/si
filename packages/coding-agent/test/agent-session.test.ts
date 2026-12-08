@@ -246,12 +246,12 @@ describe('AgentSession 提交与运行', () => {
     expect((await snapshot(agent)).messages).toHaveLength(2)
     await agent.submit(input)
     await until(async () => contexts.length === 2)
-    expect(contexts[1]?.messages.map(message => message.role)).toEqual(['user', 'user'])
+    expect(contexts[1]?.messages.filter(message => message.role !== 'system').map(message => message.role)).toEqual(['user', 'user'])
     second.push({ type: 'done', reason: 'stop', message: { ...assistant(), content: [{ type: 'text', text: '成功' }], stopReason: 'stop' } })
     await until(async () => (await snapshot(agent)).running === null)
     await agent.submit(input)
     await until(async () => contexts.length === 3)
-    expect(contexts[2]?.messages.map(message => message.role)).toEqual(['user', 'user', 'assistant', 'user'])
+    expect(contexts[2]?.messages.filter(message => message.role !== 'system').map(message => message.role)).toEqual(['user', 'user', 'assistant', 'user'])
     third.push({ type: 'done', reason: 'length', message: { ...assistant(), stopReason: 'length' } })
     await until(async () => (await snapshot(agent)).running === null)
   })
@@ -492,7 +492,7 @@ describe('AgentSession 一批工具与最终回答', () => {
     })
     expect((await snapshot(agent)).messages[2]).toEqual(answering.messages[2])
     expect(contexts[1].tools).toEqual(contexts[0].tools)
-    expect(contexts[1].messages).toEqual(answering.messages.map(entry => entry.message))
+    expect(contexts[1].messages.filter(message => message.role !== 'system')).toEqual(answering.messages.map(entry => entry.message))
     expect(executions).toEqual(['read-1'])
     await expect(agent.submit(input)).rejects.toMatchObject({ code: 'busy' })
 
@@ -526,7 +526,7 @@ describe('AgentSession 一批工具与最终回答', () => {
     expect(current.messages.slice(2).map(entry => entry.toolCall)).toEqual(calls.map((_, contentIndex) => ({
       assistantMessageId: current.messages[1].id, contentIndex,
     })))
-    expect(contexts[1].messages.slice(2)).toMatchObject([
+    expect(contexts[1].messages.filter(message => message.role === 'toolResult')).toMatchObject([
       { toolCallId: 'first', isError: false },
       { toolCallId: 'invalid', isError: true },
       { toolCallId: 'unknown', isError: true },
@@ -587,7 +587,7 @@ describe('AgentSession 一批工具与最终回答', () => {
     })
     await agent.submit(input)
     await until(async () => contexts.length === 2)
-    expect(contexts[1].messages.map(item => item.role)).toEqual(['user', 'user'])
+    expect(contexts[1].messages.filter(item => item.role !== 'system').map(item => item.role)).toEqual(['user', 'user'])
     answer.push({ type: 'done', reason: 'stop', message: { ...assistant(), stopReason: 'stop' } })
     await until(async () => (await snapshot(agent)).running === null)
   })
@@ -671,7 +671,7 @@ describe('AgentSession 主动中止', () => {
     expect(executed).toEqual(['first', 'second', 'third'].slice(0, count))
     await agent.submit(input)
     await until(async () => contexts.length === 2)
-    expect(contexts[1].messages.map(message => message.role)).toEqual(['user', 'assistant', ...Array(count).fill('toolResult'), 'user'])
+    expect(contexts[1].messages.filter(message => message.role !== 'system').map(message => message.role)).toEqual(['user', 'assistant', ...Array(count).fill('toolResult'), 'user'])
     answer.push({ type: 'done', reason: 'stop', message: { ...assistant(), stopReason: 'stop' } })
     await until(async () => (await snapshot(agent)).running === null)
     expect(await agent.abort(accepted.userMessageId)).toBe(false)
@@ -731,7 +731,7 @@ describe('Feature6 连续决策与同批调度', () => {
     expect((await snapshot(agent)).running?.activeTools).toHaveLength(1)
     waits[0].resolve('项目名称：青禾')
     await until(async () => contexts.length === 2)
-    expect(contexts[1].messages.slice(2)).toMatchObject([{ toolCallId: '0' }, { toolCallId: '1' }])
+    expect(contexts[1].messages.filter(message => message.role === 'toolResult')).toMatchObject([{ toolCallId: '0' }, { toolCallId: '1' }])
     const positions: number[] = []
     while (positions.length < 2) {
       const event = (await subscription.next()).value
@@ -785,7 +785,7 @@ describe('Feature6 连续决策与同批调度', () => {
     done(0, [toolCall('0'), toolCall('1')], 'length')
     await until(async () => contexts.length === 2)
     expect(paths).toEqual([])
-    expect(contexts[1].messages.slice(2)).toMatchObject([
+    expect(contexts[1].messages.filter(message => message.role === 'toolResult')).toMatchObject([
       { toolCallId: '0', isError: true, content: [{ text: expect.stringContaining('截断') }] },
       { toolCallId: '1', isError: true, content: [{ text: expect.stringContaining('截断') }] },
     ])
@@ -884,7 +884,7 @@ it('续聊只在用完图片预算余量时推进已省略的消息', async () =
       const omitted = count === 57 ? 16 : 8
       expect(requests.at(-1)).toEqual({
         paths: Array.from({ length: count }, (_, index) => `${index + 1}.png`),
-        omitted: Array.from({ length: omitted }, (_, index) => index + 2),
+        omitted: Array.from({ length: omitted }, (_, index) => index + 3),
         recorded: omitted,
       })
     }
@@ -918,7 +918,7 @@ describe('每轮项目说明', () => {
         const request = contexts.at(-1)!
         expect(request.systemPrompt?.match(/project-rule-[^\n]+/g)).toEqual([next])
         expect(request.systemPrompt).toContain('<project_context>')
-        expect(JSON.stringify(request.messages)).not.toContain('project-rule-')
+        expect(JSON.stringify(request.messages.filter(message => message.role !== 'system'))).not.toContain('project-rule-')
       }
       expect(contexts).toHaveLength(10)
       expect(JSON.stringify((await snapshot(agent)).messages)).not.toContain('project-rule-')
@@ -1007,7 +1007,7 @@ it('loads explicit Skill snapshots on submission and discovers updates only on t
       await until(async () => (await snapshot(agent)).running === null)
       expect(contexts.at(-1)?.messages.filter(message => message.role === 'user').at(-1)?.content).toContain(body)
     }
-    expect(contexts.at(-1)?.messages[0].content).toContain('first-version')
+    expect(contexts.at(-1)?.messages.find(message => message.role === 'user')?.content).toContain('first-version')
     expect((await snapshot(agent)).messages[0]).toMatchObject({
       message: { content: '/skill:review inspect files' },
       skillInvocation: { status: 'loaded', name: 'review', body: 'first-version' },

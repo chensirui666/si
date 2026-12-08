@@ -301,7 +301,7 @@ it.each([['pause', 'paused'], ['clear', 'cleared']] as const)('24 discards a lat
     expect(judging.signal?.aborted).toBe(true)
     await f.session.submit(input('regular', '仍然可以聊天'))
     const regular = await f.get(2)
-    expect(regular.context.messages.at(-1)?.content).toBe('仍然可以聊天')
+    expect(regular.context.messages.filter(message => message.role === 'user').at(-1)?.content).toBe('仍然可以聊天')
     judging.reply(verdict('done', '这条完成结论不得发布'))
     regular.reply(answer('普通回复'))
     await vi.waitFor(() => expect(f.history().runs[1].status).toBe('completed'))

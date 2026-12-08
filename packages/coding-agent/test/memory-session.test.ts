@@ -91,7 +91,7 @@ it('keeps tool calls and a newly compacted summary usable with long-term memory 
   const compacted = '关闭记忆后生成的新任务摘要。'
   const { agent, contexts } = session((context, index) => {
     if (index === 0) return read
-    if (context.systemPrompt?.includes('上下文摘要助手')) return compacted
+    if (context.systemPrompt?.startsWith('You summarize conversation history for a coding agent.')) return compacted
     return '正常工作进度。'.repeat(120)
   }, { compaction: { keepRecentTokens: 30, triggerTokens: 100_000 } })
 
@@ -115,7 +115,7 @@ it.each(['continue', 'compact'] as const)('uses the retained boundary to %s when
   const oldUser = 'VERY-LARGE-OLD-PREFIX'
   const unsafeSummary = 'OLD-MEMORY-SUMMARY'
   const recent = 'RECENT-SAFE-USER-TASK'
-  const { agent, contexts } = session(context => context.systemPrompt?.includes('上下文摘要助手')
+  const { agent, contexts } = session(context => context.systemPrompt?.startsWith('You summarize conversation history for a coding agent.')
     ? settings.enabled ? unsafeSummary : '只根据近期材料生成的新摘要。'
     : '正常完成本轮。', { tools: () => [], compaction: { keepRecentTokens: 160, triggerTokens: 100_000 } })
 
@@ -232,7 +232,8 @@ it('05/06 权限只读和计划模式可以查阅，但工具调用无法写入�
     if (mode === 'plan') await turn(agent, 'plan', '/plan')
     const { state } = await turn(agent, `${mode}-task`)
     expect(latestTools(contexts[0]!)).toEqual(expect.arrayContaining(readOnlyTools))
-    expect(latestTools(contexts[0]!)).not.toContain('memory')
+    if (mode === 'read-only') expect(latestTools(contexts[0]!)).not.toContain('memory')
+    else expect(latestTools(contexts[0]!)).toContain('memory')
     expect(contexts[0]?.systemPrompt).toContain(userNote)
     expect(state.messages.at(-2)).toMatchObject({ toolErrorCode: 'permission_denied' })
     expect((await store.readUser()).markdown).toBe(userNote)
@@ -250,14 +251,16 @@ it('09/12/14/30 目录随新消息刷新，个人记忆保持会话版本，关�
   await turn(agent, 'first')
   const note = await seedProject()
   await symlink(note.path, join(cwd, 'note-alias.md'))
-  await store.saveUser(newUserNote, initial.revision)
+  const updated = await store.saveUser(newUserNote, initial.revision)
   const visible = await turn(agent, 'read')
   expect(contexts[0]?.systemPrompt).toContain(userNote)
   expect(contexts[0]?.systemPrompt).not.toContain('测试库约定')
-  expect(contexts[1]?.systemPrompt).toContain(userNote)
+  expect(contexts[1]?.systemPrompt).toContain(newUserNote)
   expect(contexts[1]?.systemPrompt).toContain('测试库约定')
-  expect(contexts[1]?.systemPrompt).toContain(`${initial.characters} / 1375 字符`)
-  expect(contexts[1]?.systemPrompt).toMatch(/1 \/ 200 条，\d+ \/ 24000 字节/)
+  expect(contexts[1]?.systemPrompt).toContain(`${updated.characters} / 1375 characters`)
+  expect(contexts[1]?.messages[0]).toEqual(contexts[0]?.messages[0])
+  expect(contexts[1]?.messages.at(-1)).toMatchObject({ role: 'system', sections: { personalMemory: expect.stringContaining(newUserNote) } })
+  expect(contexts[1]?.systemPrompt).toMatch(/1 \/ 200 entries, \d+ \/ 24000 bytes/)
   expect(JSON.stringify(contexts[1])).not.toContain(privateNote)
   expect(JSON.stringify(contexts[2]?.messages)).toContain(privateNote)
   expect(JSON.stringify(contexts[3]?.messages)).toContain('capacity_exceeded')
@@ -267,7 +270,7 @@ it('09/12/14/30 目录随新消息刷新，个人记忆保持会话版本，关�
   settings = { enabled: false, generation: 1 }
   const disabled = await turn(agent, 'off')
   const disabledContext = contexts.at(-1)!
-  expect(disabledContext.systemPrompt).not.toContain('长期记忆')
+  expect(disabledContext.systemPrompt).not.toContain('Long-term memory')
   expect(latestTools(disabledContext)).not.toContain('memory')
   expect(JSON.stringify(disabledContext.messages)).not.toMatch(/relay-1977|memory-args-private|先给最短的操作顺序/)
   expect(disabledContext.messages.filter(message => message.role === 'toolResult').map(message => message.toolCallId)).toEqual(['read-call', 'memory-call'])
@@ -287,7 +290,7 @@ it('09/12/14/30 目录随新消息刷新，个人记忆保持会话版本，关�
   expect(latestTools(contexts.at(-1)!)).toContain('memory')
 })
 
-it('12 本轮项目目录和开关固定，到下一条消息才重新准备', async () => {
+it('12 下一模型步更新项目目录，记忆开关从下一条消息生效', async () => {
   const testTool = { name: 'external_save', description: '模拟外部会话提交', parameters: Type.Object({}), async execute() {
     await seedProject()
     settings = { enabled: false, generation: 1 }
@@ -295,7 +298,8 @@ it('12 本轮项目目录和开关固定，到下一条消息才重新准备', a
   } }
   const { agent, contexts } = session((_context, index) => index === 0 ? call('external_save', {}) : '完成。', { tools: () => [testTool] })
   await turn(agent, 'first')
-  expect(contexts[1]?.systemPrompt).not.toContain('测试库约定')
+  expect(contexts[1]?.systemPrompt).toContain('测试库约定')
+  expect(contexts[1]?.messages.at(-1)).toMatchObject({ role: 'system', sections: { projectMemory: expect.stringContaining('测试库约定') } })
   expect(latestTools(contexts[1]!)).toContain('memory')
   await turn(agent, 'second')
   expect(latestTools(contexts[2]!)).not.toContain('memory')

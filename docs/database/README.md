@@ -1,13 +1,13 @@
 # 数据库总览
 
-应用使用一个本地 SQLite 数据库，共 **21 张业务表**，默认文件为 `~/.agent-learning/sessions.sqlite`。会话是聊天数据的入口。一段会话可以接收多次运行，每次运行记录它产生的消息或上下文压缩。定时任务到点时先记下一次触发，服务接收后再把这次触发关联到实际运行。
+应用使用一个本地 SQLite 数据库，共 **22 张业务表**，默认文件为 `~/.agent-learning/sessions.sqlite`。会话是聊天数据的入口。一段会话可以接收多次运行，每次运行记录它产生的消息或上下文压缩。定时任务到点时先记下一次触发，服务接收后再把这次触发关联到实际运行。
 
 ## 存储范围
 
 | 项目 | 当前实现 |
 | --- | --- |
 | 打开数据库 | Server 启动时调用 Coding Agent 的 `SessionStore.open`。定时任务的 `ScheduleStore` 使用同一个数据库连接。 |
-| 建表与版本 | 初始化时创建缺失的表。21 张表均为 `STRICT` 表，数据库会检查列类型。打开版本 0 的数据库时会处理旧版默认会话标题。打开版本 0 或 1 的数据库时会补齐容量指示器字段，并将 `PRAGMA user_version` 更新到 `2`。 |
+| 建表与版本 | 初始化时创建缺失的表。22 张表均为 `STRICT` 表，数据库会检查列类型。打开版本 0 的数据库时会处理旧版默认会话标题。打开版本 0 或 1 的数据库时会补齐容量指示器字段，并将 `PRAGMA user_version` 更新到 `2`。 |
 | 写入边界 | 一批需要同时保存的记录放在同一个事务里。例如，服务接收定时提交时，会一并保存运行、首条用户消息和触发记录的关联。 |
 | 库外数据 | 工作区登记保存在 `~/.agent-learning/workspaces.json`。附件原文件保存在 `<数据库路径>.files/attachments/`。凭据、MCP 配置和长期记忆也由各自的文件存储管理。第三方应用的项目密钥、账号绑定和 Session 状态默认保存在 `~/.agent-learning/app-connections.json`。 [应用连接存储](../../packages/coding-agent/src/connectors/store.ts#L54) |
 
@@ -19,7 +19,8 @@
 | --- | --- | --- |
 | 会话历史 | [`sessions`](sessions.md) | 一段已持久化的会话 |
 | 会话历史 | [`runs`](runs.md) | 一次已接收的聊天任务或手动压缩 |
-| 会话历史 | [`messages`](messages.md) | 一条用户消息、助手消息或工具结果 |
+| 会话历史 | [`messages`](messages.md) | 一条用户消息、助手消息、工具结果或内部系统记录 |
+| 模型计量 | [`model_requests`](model_requests.md) | 一次实际发出的模型请求 |
 | 会话历史 | [`compactions`](compactions.md) | 一次上下文压缩及其进度或结果 |
 | 持续目标 | [`session_goals`](../../packages/coding-agent/src/session-store.ts#L134) | 一个会话目标及其状态、已用轮数和判定结果 |
 | 持续目标 | [`session_goal_work`](../../packages/coding-agent/src/session-store.ts#L139) | 该会话当前目标的一项工作，例如运行中、待判定或待续跑 |
@@ -56,6 +57,8 @@
 erDiagram
     sessions ||..o{ runs : "接收"
     runs ||..o{ messages : "保存"
+    sessions ||..o{ model_requests : "计量"
+    runs |o..o{ model_requests : "关联运行"
     runs ||..o{ compactions : "执行压缩"
     sessions ||..o{ session_goals : "保存目标"
     session_goals ||..o| session_goal_work : "保存当前工作"

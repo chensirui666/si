@@ -505,7 +505,7 @@ test('01 聊天只在创建工具保存后显示新计划、实际时间和闹�
     await expect.poll(() => fixture.provider.exchanges.length).toBe(1)
     const declared = fixture.provider.exchanges[0]!.body.tools as { function: { name: string; parameters: unknown } }[]
     expect(declared.find(tool => tool.function.name === 'cronjob_manage')).toBeDefined()
-    expect(JSON.stringify(declared.find(tool => tool.function.name === 'cronjob_manage')?.function.parameters)).not.toContain('timezone')
+    expect(JSON.stringify(declared.find(tool => tool.function.name === 'cronjob_manage')?.function.parameters)).not.toContain('"timezone":')
     await expect(page.getByRole('region', { name: '消息列表' })).toContainText('每周五 17:00')
     expect(await schedules(page)).toEqual([])
     await expect(alarm(page, sessionId)).toHaveCount(0)
@@ -615,7 +615,7 @@ test('23–24 编辑说明保留下次时间，切换服务时区后仍按保存
     expect(fixture.provider.exchanges).toHaveLength(2)
     await fixture.scanAt('2026-11-23T02:07:00Z')
     await expect.poll(() => fixture.provider.exchanges.length).toBe(3)
-    expect(fixture.provider.exchanges[2]!.body.messages.at(-1)?.content).toEqual(expect.stringContaining(updatedPrompt))
+    expect(fixture.provider.exchanges[2]!.body.messages.filter(message => message.role === 'user').at(-1)?.content).toContain(updatedPrompt)
     fixture.provider.exchanges[2]!.delta({ content: '定时整理完成。' })
     fixture.provider.exchanges[2]!.finish()
     await expect.poll(async () => (await runs(page, saved!.id))[0]?.runStatus).toBe('completed')

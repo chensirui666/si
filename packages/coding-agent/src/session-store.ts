@@ -18,6 +18,8 @@ import { scheduleSchema, ScheduleStore, type ScheduledSubmission } from '@agent-
 import { readSubagent, subagentSchema, SubagentStore } from './subagent-store.js'
 import type { DelegatedItemWrite, Delegation } from './subagent-types.js'
 import { goalConclusionText, type GoalRecord, type GoalRun, type GoalWork } from './goals.js'
+import { summarizeModelUsage, type SessionModelRequest } from './model-usage.js'
+import { validSystemMessage } from './system-history.js'
 
 export type StoredRun = Omit<RunRecord, 'restored'> & {
   text: string; finalText?: string; acceptedSeq: number; firstPermissionMode?: PermissionMode; approvedPlanId?: string
@@ -67,7 +69,8 @@ type SessionWrite = {
   runId?: string
   messages?: ConversationMessage[]
   nestedToolCall?: NestedToolCallRecord
-  mcpToolLoads?: readonly McpToolIdentity[]
+  mcpToolLoads?: readonly (McpToolIdentity & { resultMessageId?: string })[]
+  mcpActivation?: ConversationMessage
   compaction?: CompactionRecord
   contextMeterState?: ContextMeterState | null
   modelSelection?: ModelSelection
@@ -158,6 +161,18 @@ const schema = `
   ) STRICT;
   CREATE INDEX IF NOT EXISTS messages_user_time ON messages(session_id, json_extract(data, '$.message.timestamp') DESC)
     WHERE json_extract(data, '$.message.role') = 'user';
+  CREATE TABLE IF NOT EXISTS model_requests (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
+    purpose TEXT NOT NULL CHECK(purpose IN ('main', 'title', 'compaction', 'goal-judge')),
+    run_id TEXT, step_id TEXT, step_settled INTEGER NOT NULL DEFAULT 0 CHECK(step_settled IN (0, 1)),
+    model TEXT NOT NULL, provider TEXT NOT NULL, api TEXT NOT NULL,
+    stop_reason TEXT NOT NULL, started_at INTEGER NOT NULL, first_output_at INTEGER, ended_at INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL, input_tokens INTEGER, output_tokens INTEGER, total_tokens INTEGER,
+    cache_read_tokens INTEGER, cache_write_tokens INTEGER,
+    FOREIGN KEY(session_id, run_id) REFERENCES runs(session_id, id),
+    CHECK((purpose = 'main' AND run_id IS NOT NULL AND step_id IS NOT NULL) OR (purpose <> 'main' AND step_id IS NULL))
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS model_requests_session_run ON model_requests(session_id, purpose, run_id);
   CREATE TABLE IF NOT EXISTS nested_tool_calls (
     seq INTEGER PRIMARY KEY, session_id TEXT NOT NULL, run_id TEXT NOT NULL, assistant_message_id TEXT NOT NULL,
     content_index INTEGER NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)),
@@ -405,6 +420,10 @@ export class SessionStore {
         }
         db.exec('PRAGMA user_version=2')
       }
+      // This connection owns the database exclusively. All unfinished attempts
+      // and steps here belong to a previous process.
+      db.exec(`UPDATE model_requests SET stop_reason = 'interrupted' WHERE stop_reason = 'pending';
+        UPDATE model_requests SET step_settled = 1 WHERE purpose = 'main' AND step_settled = 0;`)
       db.exec('COMMIT')
       return new SessionStore(db)
     } catch (error) {
@@ -414,6 +433,66 @@ export class SessionStore {
   }
 
   close() { this.db.close() }
+
+  saveModelRequest(sessionId: string, request: SessionModelRequest) {
+    const { id, purpose, runId, stepId, model, provider, api, stopReason, startedAt, firstOutputAt, endedAt, durationMs, usage } = request
+    return this.write(() => this.db.prepare(`
+      INSERT INTO model_requests (id, session_id, purpose, run_id, step_id, model, provider, api, stop_reason,
+        started_at, first_output_at, ended_at, duration_ms, input_tokens, output_tokens, total_tokens, cache_read_tokens, cache_write_tokens)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET stop_reason = excluded.stop_reason, ended_at = excluded.ended_at,
+        duration_ms = excluded.duration_ms,
+        first_output_at = coalesce(excluded.first_output_at, model_requests.first_output_at),
+        input_tokens = coalesce(excluded.input_tokens, model_requests.input_tokens),
+        output_tokens = coalesce(excluded.output_tokens, model_requests.output_tokens),
+        total_tokens = coalesce(excluded.total_tokens, model_requests.total_tokens),
+        cache_read_tokens = coalesce(excluded.cache_read_tokens, model_requests.cache_read_tokens),
+        cache_write_tokens = coalesce(excluded.cache_write_tokens, model_requests.cache_write_tokens)
+      WHERE model_requests.session_id = excluded.session_id AND model_requests.purpose = excluded.purpose
+        AND model_requests.run_id IS excluded.run_id AND model_requests.step_id IS excluded.step_id
+        AND model_requests.model = excluded.model AND model_requests.provider = excluded.provider AND model_requests.api = excluded.api
+        AND model_requests.started_at = excluded.started_at AND model_requests.ended_at <= excluded.ended_at
+        AND model_requests.stop_reason <> 'interrupted'
+        AND (excluded.stop_reason <> 'pending' OR model_requests.stop_reason = 'pending')
+    `).run(id, sessionId, purpose, runId ?? null, stepId ?? null, model, provider, api, stopReason,
+      startedAt, firstOutputAt ?? null, endedAt, durationMs, usage?.input ?? null, usage?.output ?? null, usage?.total ?? null,
+      usage?.cacheRead ?? null, usage?.cacheWrite ?? null))
+  }
+
+  settleModelStep(sessionId: string, runId: string, stepId: string): boolean {
+    return this.write(() => this.db.prepare(`
+      UPDATE model_requests SET step_settled = 1
+      WHERE session_id = ? AND purpose = 'main' AND run_id = ? AND step_id = ? AND step_settled = 0
+    `).run(sessionId, runId, stepId).changes > 0)
+  }
+
+  readModelUsage(sessionId: string) {
+    if (this.uncertain) throw new SessionReadError('模型用量保存状态未确认，请重启服务后核对')
+    const requests = this.db.prepare("SELECT * FROM model_requests WHERE session_id = ? AND purpose = 'main'").all(sessionId)
+    const legacy = this.db.prepare(`
+      SELECT id, run_id, data FROM messages m WHERE m.session_id = ?
+        AND json_extract(m.data, '$.message.role') = 'assistant'
+        AND json_type(m.data, '$.message.usage') = 'object'
+        AND NOT EXISTS (
+          SELECT 1 FROM model_requests r WHERE r.session_id = m.session_id AND r.purpose = 'main' AND r.run_id = m.run_id
+        )
+    `).all(sessionId)
+    const number = (value: SQLOutputValue) => typeof value === 'number' ? value : undefined
+    return summarizeModelUsage(requests.map(row => ({
+      runId: String(row.run_id), stepId: String(row.step_id), stepSettled: row.step_settled === 1, durationMs: number(row.duration_ms),
+      startedAt: number(row.started_at), firstOutputAt: number(row.first_output_at), endedAt: number(row.ended_at),
+      usage: { input: number(row.input_tokens), output: number(row.output_tokens),
+        cacheRead: number(row.cache_read_tokens), cacheWrite: number(row.cache_write_tokens) },
+    })), legacy.flatMap(row => {
+      const { message } = parse<ConversationMessage>(row)
+      return message.role === 'assistant' ? [{
+        runId: String(row.run_id), stepId: String(row.id), usage: {
+          input: isCount(message.usage?.input) ? message.usage?.input : undefined,
+          output: isCount(message.usage?.output) ? message.usage?.output : undefined,
+        },
+      }] : []
+    }))
+  }
 
   private saveNestedToolCall(sessionId: string, runId: string | undefined, record: NestedToolCallRecord) {
     const { assistantMessageId, contentIndex } = record.parent
@@ -439,7 +518,7 @@ export class SessionStore {
       WHERE session_id = ? AND assistant_message_id = ? AND content_index = ? AND id = ?`).run(encoded, ...key)
   }
 
-  save(sessionId: string, { summary, name, attachments, run, runId = run?.id, messages, nestedToolCall, pending, questions, mcpToolLoads, compaction, contextMeterState, modelSelection, defaultSelection, permissionMode, plan, planCommand, scheduledSubmission, delegatedItem, goal, goalWork }: SessionWrite) {
+  save(sessionId: string, { summary, name, attachments, run, runId = run?.id, messages, nestedToolCall, pending, questions, mcpToolLoads, mcpActivation, compaction, contextMeterState, modelSelection, defaultSelection, permissionMode, plan, planCommand, scheduledSubmission, delegatedItem, goal, goalWork }: SessionWrite) {
     return this.write(() => {
       if (summary) {
         this.db.prepare('INSERT INTO sessions (id, workspaceId, name, createdAt) VALUES (?, ?, ?, ?)')
@@ -484,13 +563,24 @@ export class SessionStore {
         this.schedules.accept(run.scheduledRunId, run.id, scheduledSubmission)
       }
       if (mcpToolLoads?.length) {
-        const [entry] = messages ?? []
-        if (messages?.length !== 1 || entry?.message.role !== 'toolResult' ||
-          entry.message.toolName !== 'tool_search' || entry.message.isError) throw new Error('Invalid MCP search checkpoint')
+        const result = this.db.prepare('SELECT id, data FROM messages WHERE session_id = ? AND run_id = ? AND id = ?')
         const load = this.db.prepare(`INSERT INTO session_mcp_tool_loads
           (session_id, server_id, credential_ref, remote_tool_name, result_message_id) VALUES (?, ?, ?, ?, ?)
           ON CONFLICT(session_id, server_id, credential_ref, remote_tool_name) DO NOTHING`)
-        for (const tool of mcpToolLoads) load.run(sessionId, tool.serverId, tool.credentialRef, tool.remoteToolName, entry.id)
+        for (const tool of mcpToolLoads) {
+          const row = tool.resultMessageId && result.get(sessionId, runId!, tool.resultMessageId)
+          const entry = row ? parse<ConversationMessage>(row) : !tool.resultMessageId && messages?.length === 1 ? messages[0] : undefined
+          if (entry?.message.role !== 'toolResult' || entry.message.toolName !== 'tool_search' || entry.message.isError) {
+            throw new Error('Invalid MCP search checkpoint')
+          }
+          load.run(sessionId, tool.serverId, tool.credentialRef, tool.remoteToolName, entry.id)
+        }
+      }
+      if (mcpActivation) {
+        // An activation is never sent until this batch ends. Keep it after the latest saved result.
+        this.db.prepare(`INSERT INTO messages (session_id, run_id, id, data) VALUES (?, ?, ?, ?)
+          ON CONFLICT(session_id, id) DO UPDATE SET seq = excluded.seq, data = excluded.data`)
+          .run(sessionId, runId!, mcpActivation.id, JSON.stringify(mcpActivation))
       }
       if (attachments) {
         for (const { ids, scope, cutoff, messageId = runId, pendingId } of Array.isArray(attachments) ? attachments : [attachments]) {
@@ -922,6 +1012,9 @@ export class SessionStore {
           || entry.id !== run.id || entry.steering || entry.extension || entry.agentSource || !run.goal
           || !['continue', 'resume', 'recover'].includes(run.goal.source))) throw new Error('Invalid goal continuation')
         if (!validAgentInputSource(entry.agentSource) || (entry.agentSource && message.role !== 'user')) throw new Error('Invalid agent input source')
+        if (entry.mcpActivationFor !== undefined && (message.role !== 'system' || !message.toolsAdded?.length || message.snapshot
+          || message.sections || message.toolsRemoved || message.content
+          || seen.get(lastId)?.entry.toolCall?.assistantMessageId !== entry.mcpActivationFor)) throw new Error('Invalid MCP activation')
         if (entry.imageOmitted !== undefined && (entry.imageOmitted !== true || message.role !== 'toolResult')) throw new Error('Invalid image marker')
         const invocation = entry.skillInvocation
         if (invocation !== undefined && (!invocation || message.role !== 'user' || typeof message.content !== 'string'
@@ -946,7 +1039,9 @@ export class SessionStore {
             throw new Error('Invalid submitted message')
           }
         } else if (run.id !== currentRunId || !seen.has(run.id)) throw new Error('Invalid message order')
-        else if (message.role === 'assistant') {
+        else if (message.role === 'system') {
+          if (remainingCalls && !entry.mcpActivationFor || entry.clientMessageId !== undefined || !validSystemMessage(message)) throw new Error('Invalid system message')
+        } else if (message.role === 'assistant') {
           if (!Array.isArray(message.content) || typeof message.model !== 'string' || typeof message.api !== 'string'
             || typeof message.provider !== 'string' || !['stop', 'length', 'toolUse', 'error', 'aborted'].includes(message.stopReason)
             || !message.content.every(block => block && (block.type === 'text' && typeof block.text === 'string'

@@ -12,8 +12,8 @@ const cursor = { minimum: 0, maximum: Number.MAX_SAFE_INTEGER }
 const parameters = Type.Object({
   scope: Type.Union([Type.Literal('user'), Type.Literal('project')]),
   entryId: Type.String({ pattern: '^[a-zA-Z0-9_-]{1,100}$' }),
-  sourceIndex: Type.Optional(Type.Integer({ ...cursor, description: '来源序号，从最近的 0 开始。用 nextSourceIndex 查看下一条来源。' })),
-  offset: Type.Optional(Type.Integer({ ...cursor, description: '会话片段偏移，默认 0。用 nextOffset 查看更早的消息。' })),
+  sourceIndex: Type.Optional(Type.Integer({ ...cursor, description: 'Source index, starting at 0 for the latest. Use nextSourceIndex to continue.' })),
+  offset: Type.Optional(Type.Integer({ ...cursor, description: 'Excerpt offset. Defaults to 0. Use nextOffset for older messages.' })),
 }, { additionalProperties: false })
 
 function receipt(status: string, message: string, details: Record<string, unknown> = {}) {
@@ -41,8 +41,8 @@ export function createMemorySourceTool({ store, project, readSession }: {
 }): CodingTool {
   return {
     name: MEMORY_SOURCE_TOOL_NAME, parameters, preserveFailure: true,
-    description: '仅在用户要求核对记忆出处或原话时使用。用个人或当前项目的记忆条目编号查询保存时间附近的普通对话片段，可向前翻页。平时应用记忆直接读取笔记。',
-    promptSnippet: '用户要求核对记忆出处时，按条目读取来源会话。',
+    description: 'Check a personal or project memory source only when the user requests provenance or original wording. Use the memory ID to retrieve nearby conversation excerpts.',
+    promptSnippet: 'Look up memory sources when the user requests them.',
     async execute(args, { signal }) {
       signal.throwIfAborted()
       if (!Check(parameters, args)) return receipt('invalid_request', 'memory_source 工具参数不符合声明。')

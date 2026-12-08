@@ -739,6 +739,113 @@ const workspace = { id: 'workspace-1', path: '/tmp/青禾', name: '青禾', avai
 const sessionA = { id: 'session-a', workspaceId: workspace.id, name: '会话 1', createdAt: '2026-11-09T08:00:00Z' }
 const sessionB = { ...sessionA, id: 'session-b', name: '会话 2' }
 
+test('会话累计电表在输入框下方，展开后切换会话同时更新摘要与详情', async ({ mount, page }) => {
+  const neverReported = { ...sessionA, id: 'legacy', name: '缓存未报' }
+  const zeroInput = { ...sessionA, id: 'zero-input', name: '零输入' }
+  const usage = {
+    turns: 1, steps: 2, requests: 3, llmMs: 6400, averageFirstOutputMs: 1000, outputTokensPerSecond: 45,
+    inputTokens: 150, outputTokens: 53, cacheReadTokens: 60, cacheWriteTokens: 4, cacheHitRate: 0.6,
+    cacheCoverage: { requests: 2, inputTokens: 100 },
+  }
+  const zeroCache = { ...usage, turns: 2, steps: 3, requests: 3, inputTokens: 120, cacheReadTokens: 0, cacheWriteTokens: 0,
+    cacheHitRate: 0, cacheCoverage: { requests: 3, inputTokens: 120 }, cacheWriteCoverage: { requests: 1, inputTokens: 80 } }
+  await mount(<ChatPageHarness modelConfigured sessions={[sessionA, sessionB, neverReported, zeroInput]} modelUsages={{
+    [sessionA.id]: usage, [sessionB.id]: zeroCache,
+    [neverReported.id]: { ...zeroCache, cacheReadTokens: null, cacheWriteTokens: null, cacheHitRate: null,
+      cacheCoverage: { requests: 0, inputTokens: 0 }, cacheWriteCoverage: { requests: 0, inputTokens: 0 } },
+    [zeroInput.id]: { ...zeroCache, inputTokens: 0, cacheHitRate: null, cacheCoverage: { requests: 3, inputTokens: 0 },
+      cacheWriteCoverage: { requests: 3, inputTokens: 0 } },
+  }} />)
+  const select = (name: string) => page.getByRole('button', { name, exact: true }).click()
+  await select(sessionA.name)
+
+  const summary = page.locator('.session-usage-summary')
+  const details = page.getByRole('region', { name: '主对话累计用量' })
+  const row = (label: string) => details.locator('dl > div').filter({ has: page.getByText(label, { exact: true }) }).locator('dd')
+  await expect(summary).toContainText('1 轮 · 2 步')
+  await expect(summary).toContainText('缓存命中 60%（部分覆盖）')
+  await expect(details).toBeHidden()
+  const inputBox = (await page.locator('.message-input').boundingBox())!
+  expect((await summary.boundingBox())!.y).toBeGreaterThanOrEqual(inputBox.y + inputBox.height)
+
+  await summary.click()
+  await expect(details).toBeVisible()
+  await expect(row('总输入 token')).toHaveText('150')
+  await expect(row('输出 token')).toHaveText('53')
+  await expect(row('缓存读取 token')).toHaveText('60')
+  await expect(row('缓存写入 token')).toHaveText('4')
+  await expect(details.getByText('缓存统计覆盖 100 / 150 输入 token')).toBeVisible()
+
+  await select(sessionB.name)
+  await expect(details).toBeVisible()
+  await expect(summary).toContainText('2 轮 · 3 步')
+  await expect(summary).toContainText('缓存命中 0%')
+  await expect(row('对话轮数')).toHaveText('2')
+  await expect(row('总输入 token')).toHaveText('120')
+  await expect(row('缓存读取 token')).toHaveText('0')
+  await expect(row('缓存写入 token')).toHaveText('0')
+  await expect(row('缓存命中率')).toHaveText('0%')
+  await expect(details.getByText(/缓存统计覆盖/)).toHaveCount(0)
+  await expect(details.getByText('缓存写入统计覆盖 80 / 120 输入 token')).toBeVisible()
+
+  await select(neverReported.name)
+  await expect(summary).toContainText('缓存命中 —')
+  await expect(row('缓存读取 token')).toHaveText('—')
+  await expect(row('缓存写入 token')).toHaveText('—')
+  await expect(row('缓存命中率')).toHaveText('—')
+  await expect(details.getByText(/缓存写入统计覆盖/)).toHaveCount(0)
+
+  await select(zeroInput.name)
+  await expect(row('总输入 token')).toHaveText('0')
+  await expect(row('缓存读取 token')).toHaveText('0')
+  await expect(row('缓存命中率')).toHaveText('—')
+  await expect(details).not.toContainText(/NaN|Infinity/)
+  await summary.press('Escape')
+  await expect(details).toBeHidden()
+  await summary.press('Enter')
+  await expect(details).toBeVisible()
+  await summary.click()
+  await expect(details).toBeHidden()
+})
+
+test('压缩后容量下降，断连与快照恢复期间展示同一份累计用量', async ({ mount, page }) => {
+  const modelUsage = {
+    turns: 3, steps: 4, requests: 5, llmMs: 6400, averageFirstOutputMs: 1000, outputTokensPerSecond: 45,
+    inputTokens: 1800, outputTokens: 53, cacheReadTokens: 900, cacheWriteTokens: 4, cacheHitRate: 0.5,
+    cacheCoverage: { requests: 5, inputTokens: 1800 },
+  }
+  await mount(<ChatPageHarness modelConfigured modelUsages={{ [sessionA.id]: modelUsage }} />)
+  const update = (connection: string, capacity?: number) => page.evaluate(({ connection, capacity, modelUsage }) => {
+    window.dispatchEvent(new CustomEvent('chat-test-state', { detail: {
+      connection, error: null, slow: false,
+      snapshot: capacity === undefined ? null : {
+        seq: capacity === 80 ? 1 : 2, permissionMode: 'normal', messages: [], activeContent: [], running: null, modelUsage,
+        compactions: capacity === 80 ? [] : [{ id: 'compact', trigger: 'manual', status: 'success',
+          startedAt: 1, finishedAt: 2, summary: '压缩后的摘要', estimatedBefore: 800, estimatedAfter: 300 }],
+        contextUsage: { tokens: capacity * 10, contextWindow: 1000, breakdown: { systemTokens: 50, toolsTokens: 50, messageTokens: capacity * 10 - 100 } },
+      },
+    } }))
+  }, { connection, capacity, modelUsage })
+  await expect(page.locator('.chat-page')).toHaveAttribute('data-session-id', sessionA.id)
+  await update('ready', 80)
+  await expect(page.getByRole('button', { name: '对话容量 80%' })).toBeVisible()
+  const summary = page.locator('.session-usage-summary')
+  await summary.click()
+  const details = page.getByRole('region', { name: '主对话累计用量' })
+  await expect(details.getByText('1,800', { exact: true })).toBeVisible()
+  const values = await details.locator('dd').allTextContents()
+
+  await update('ready', 30)
+  await expect(page.getByRole('button', { name: '对话容量 30%' })).toBeVisible()
+  await expect(details.locator('dd')).toHaveText(values)
+  await update('disconnected')
+  await expect(details.locator('dd')).toHaveText(values)
+  await update('ready', 30)
+  await expect(page.getByRole('button', { name: '对话容量 30%' })).toBeVisible()
+  await expect(summary).toContainText('缓存命中 50%')
+  await expect(details.locator('dd')).toHaveText(values)
+})
+
 test('侧栏的首页、定时任务和插件同级，切换语言与页面后保留会话', async ({ mount, page }) => {
   async function readActionStyle(button: Locator) {
     await expect(button).toHaveClass(/\bsidebar-section-action\b/)

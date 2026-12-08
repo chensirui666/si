@@ -81,7 +81,8 @@ export function fixtureRequest(url: string | URL | Request | undefined, body: st
 }
 
 type Finish = 'stop' | 'tool_calls' | 'length'
-type Usage = { prompt_tokens: number; completion_tokens: number; total_tokens: number }
+type Usage = { prompt_tokens: number; completion_tokens: number; total_tokens: number;
+  prompt_cache_hit_tokens?: number; cache_write_tokens?: number }
 const stopReasons: Record<Finish, string> = { stop: 'end_turn', tool_calls: 'tool_use', length: 'max_tokens' }
 export const eventStream = { headers: { 'Content-Type': 'text/event-stream' } }
 
@@ -111,7 +112,12 @@ export function fixtureStream(url: string | URL | Request | undefined, write: (f
     if (started) return
     started = true
     send('message_start', { message: { id, type: 'message', role: 'assistant', model, content: [],
-      stop_reason: null, stop_sequence: null, usage: { input_tokens: usage?.prompt_tokens ?? 0, output_tokens: 0 } } })
+      stop_reason: null, stop_sequence: null, usage: {
+        input_tokens: (usage?.prompt_tokens ?? 0) - (usage?.prompt_cache_hit_tokens ?? 0) - (usage?.cache_write_tokens ?? 0),
+        output_tokens: 0,
+        ...(usage?.prompt_cache_hit_tokens !== undefined && { cache_read_input_tokens: usage.prompt_cache_hit_tokens }),
+        ...(usage?.cache_write_tokens !== undefined && { cache_creation_input_tokens: usage.cache_write_tokens }),
+      } } })
   }
   const closeText = () => {
     if (!runningText) return

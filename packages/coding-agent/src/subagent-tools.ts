@@ -33,8 +33,8 @@ const tools = {
   }, { additionalProperties: false }),
 }
 const descriptions = {
-  subagent: '把任务交给独立子 Agent。run 提交单个 task、并行 tasks 或串行 chain 三者之一。每项可指定 agent 角色、唯一 name、本机 cwd。串行步骤中的 {previous} 替换为上一步答复。run 和 continue 必须明确 background：false 等结果，true 先接单，结束后会回报。continue 用 sessionId 或 name 从原历史开启空闲子会话。steer 给运行中的子 Agent 插话，当前步骤收尾后送达。stop 停止指定子 Agent。status 查询指定子 Agent，省略目标时列出自己派出的子 Agent。',
-  team: '联系直属主 Agent 或同级子 Agent。以 sessionId 或唯一 name 指定收件人，name 为 parent 时联系直属主 Agent。continue 从目标已有历史启动新轮，必须提供 message 和 background；false 等答复，true 先接单、完成后回报。steer 用 message 给正在运行的目标插话，当前步骤收尾后送达。answer 读取同级子 Agent 最近完成的答复。list 列出其他同级子 Agent 及状态。只在帮助推进任务时发消息。',
+  subagent: 'Delegate one task, parallel tasks, or a sequential chain. Set agent, unique name, or cwd as needed. In chains, {previous} expands to the prior reply. For run and continue, set background explicitly. False waits for the result. True reports later. Use sessionId or name to continue an idle agent, steer a running one, stop it, or check status. Omit the target to list your agents.',
+  team: 'Coordinate with the parent or siblings by sessionId or name. Use parent for your parent. Continue an idle agent with message and background. False waits. True reports later. Steer queues a message after the current step. Answer reads the last completed sibling reply. List shows siblings and status.',
 }
 
 export type SubagentTask = Static<typeof task>
@@ -44,7 +44,7 @@ export type RunSubagentTool = (args: SubagentArgs, context: Parameters<CodingToo
 export function createSubagentTool(name: typeof SUBAGENT_TOOL | typeof TEAM_TOOL, run: RunSubagentTool): CodingTool {
   const parameters = tools[name]
   return {
-    name, parameters, description: descriptions[name], promptSnippet: name === 'subagent' ? '委派、续用和管理独立子 Agent。' : '与主 Agent 和同级子 Agent 协作。',
+    name, parameters, description: descriptions[name], promptSnippet: name === 'subagent' ? 'Delegate to and manage subagents.' : 'Coordinate with the parent and sibling agents.',
     validateArguments: args => Check(parameters, args),
     async execute(args, context) {
       if (!Check(parameters, args)) throw new Error('子 Agent 参数无效。')
