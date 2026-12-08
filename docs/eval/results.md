@@ -25,9 +25,9 @@ The first eight scenarios were run with real DeepSeek Flash calls across several
 
 前 8 个案例在不同 SI 版本上调用真实 DeepSeek Flash，部分案例使用测试数据或模拟服务。6 个首次通过，附件对账案例首跑受阻后复跑通过，发布说明案例因最终草稿与接口定义冲突而未通过。已公开的搜索缺陷案例使用合成搜索服务，独立复验的 6 项自动测试和 6 个 Chromium 场景均通过。[Case 03 验收报告](case-03/report.md)
 
-Difficulty was set before each run on a 1–10 scale. Elapsed times are approximate and cover the recorded case runs. Cases 08 and 12 show their completed reruns.
+Difficulty was set before each run on a 1–10 scale. Elapsed times are approximate and cover the recorded case runs. Cases 08, 12, and 15 show their completed reruns.
 
-难度在实跑前按 1–10 分设定。耗时为报告记录的整次会话用时，取约数。Case 08 和 Case 12 使用完整复跑的耗时。
+难度在实跑前按 1–10 分设定。耗时为报告记录的整次会话用时，取约数。Case 08、Case 12 和 Case 15 使用完整复跑的耗时。
 
 | Case / 案例 | Difficulty / 难度 | Elapsed / 耗时 | Result / 结果 |
 | --- | ---: | ---: | --- |
@@ -40,3 +40,4 @@ Difficulty was set before each run on a 1–10 scale. Elapsed times are approxim
 | 07 · Check-in list / 压缩后生成签到名单 | 7/10 | 19 s | First-run pass / 首跑通过 |
 | 08 · Attachment reconciliation / 附件与台账对账 | 7/10 | 120 s | Rerun pass / 复跑通过 |
 | [12 · Rescheduled podcast release check / 播客上线巡检改期](case-12/README.md) | 7/10 | 613 s | [Rerun pass / 复跑通过](case-12/report.md) |
+| [15 · Parallel ticketing review / 售票台并行审查](case-15/README.md) | 7/10 | 182 s | [Rerun did not pass / 复跑未通过](case-15/report.md) |

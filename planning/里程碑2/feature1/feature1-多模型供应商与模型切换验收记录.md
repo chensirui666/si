@@ -114,7 +114,7 @@ Moonshot 中国区提供 Kimi K3 和 K3.1 Pro。MiniMax 中国区提供 M3 和 M
 
 ## 2026-12-05 MiniMax M4 接入
 
-接入与实跑记录对应基于 `e04499b` 的本地未提交修改。该主干提交的 MiniMax 中国区目录包含 M3 和 M3.1 Flash。
+MiniMax M4 已随 `09f016e` 合入 `main`。下方真实模型记录来自合入前基于 `e04499b` 的本地验收。
 
 沿用 `@earendil-works/pi-ai@1.5.2` 和现有 MiniMax 中国区 API Key。Chromium 从聊天页选用 `MiniMax-M4`，真实请求发往 `api.minimaxi.com`，上游返回 HTTP 200 和型号 `MiniMax-M4`。 [M4 需求卡](./feature1-MiniMax-M4需求卡.md)
 
