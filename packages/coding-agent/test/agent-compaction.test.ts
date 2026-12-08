@@ -9,7 +9,7 @@ import type { ExecutableTool } from '@agent-learning/agent'
 import type { ConversationSnapshot } from '../src/types.js'
 import { createTools } from '../src/tools.js'
 import { ToolRuntime } from '../src/tool-runtime.js'
-import { estimateContextTokens } from '@agent-learning/model'
+import { estimateContextTokens, findModel } from '@agent-learning/model'
 import type { AssistantMessage, ModelContext, ModelEventStream } from '@agent-learning/model'
 
 const tool: ExecutableTool = { name: 'read', description: '读取', parameters: Type.Object({}), execute: async () => '实际结果' }
@@ -768,7 +768,7 @@ describe('项目说明与压缩', () => {
       expect(JSON.stringify(next.messages)).toContain('已整理的旧聊天')
       const after = await state(agent)
       expect(after.compactions[0]).toMatchObject({ trigger: 'auto', status: 'success' })
-      expect(after.contextUsage?.breakdown.systemTokens).toBe(estimateContextTokens(next).systemTokens)
+      expect(after.contextUsage?.breakdown.systemTokens).toBe(estimateContextTokens(next, findModel(input.modelId)).systemTokens)
     })
   })
 

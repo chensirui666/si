@@ -1,3 +1,4 @@
+import { fixtureReply, fixtureRequest } from './model-wire'
 import { randomUUID } from 'node:crypto'
 import type { Locator } from '@playwright/test'
 import { composioFixture, gate } from '../../../packages/server/test/composio-fixture'
@@ -18,9 +19,9 @@ const appsPath = '/api/app-connections'
 const keyPath = '/api/settings/composio'
 
 function mockModel() {
-  return observeMcpModelRequests(async (_url, init) => {
+  return observeMcpModelRequests(async (url, init) => {
     if (String(init?.body).includes('你是会话标题生成器。')) return new Response('', { status: 400 })
-    const request = JSON.parse(String(init?.body)) as McpModelRequest
+    const request = fixtureRequest(url, String(init?.body)) as McpModelRequest
     const messages = request.messages
     const last = messages.at(-1)
     const prompt = messages.slice().reverse().find(message => message.role === 'user')?.content ?? ''
@@ -34,10 +35,7 @@ function mockModel() {
       : last?.role === 'user' || last?.tool_call_id === 'search-' + label
         ? tool('call-' + label, name, { subject: label })
         : { content: '工具回执 ' + last?.content }
-    const chunk = { id: 'fixture', model: 'deepseek-flash', created: 1,
-      choices: [{ index: 0, delta, finish_reason: 'tool_calls' in delta ? 'tool_calls' : 'stop' }] }
-    return new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n',
-      { headers: { 'content-type': 'text/event-stream' } })
+    return fixtureReply(url, delta, 'tool_calls' in delta ? 'tool_calls' : 'stop', { id: 'fixture' })
   })
 }
 

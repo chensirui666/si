@@ -121,20 +121,26 @@ export function observeModelFetch(fetcher: typeof fetch | undefined, observation
       observation.retryAt = retryDeadline(response.headers.get('retry-after'), Date.now())
       if (onResponse) await onResponse({ status: response.status, headers: Object.fromEntries(response.headers) })
       if (!observeBody || !response.ok || !response.body) return response
-      // Mistral's error formatting drops the transport cause of body read failures.
+      // Keep body read failures and aborts connected to the underlying response reader.
       const reader = response.body.getReader()
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+      const abort = () => { void reader.cancel(signal?.reason).catch(() => undefined) }
+      const cleanup = () => signal?.removeEventListener('abort', abort)
+      if (signal?.aborted) abort()
+      else signal?.addEventListener('abort', abort, { once: true })
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
           try {
             const chunk = await reader.read()
-            if (chunk.done) controller.close()
+            if (chunk.done) { cleanup(); controller.close() }
             else controller.enqueue(chunk.value)
           } catch (error) {
+            cleanup()
             observation.error = error
             controller.error(error)
           }
         },
-        cancel: reason => reader.cancel(reason),
+        cancel(reason) { cleanup(); return reader.cancel(reason) },
       })
       return new Response(body, response)
     } catch (error) {

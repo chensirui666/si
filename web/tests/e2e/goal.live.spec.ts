@@ -11,6 +11,7 @@ import type { Request, Route } from '@playwright/test'
 import { createServer } from 'vite'
 import { expect, test, type Page } from './chinese-fixture'
 import { readLiveKey } from './live-key'
+import { fixtureRequest } from './model-wire'
 import { addWorkspace, authorize, observe, saveKey } from './test-utils'
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
@@ -46,7 +47,7 @@ test('Feature 15 用例 34 真实模型凭一个目标修复搜索串台并通�
     browserSecretPath: join(temporary, 'browser-auth.json'), modelAuthPath: join(temporary, 'auth.json'),
     workspacePath: join(temporary, 'workspaces.json'), webSettingsPath: join(temporary, 'settings.json'),
     modelOptions: { fetch: async (url, init) => {
-      const body = JSON.parse(String(init?.body)) as { model: string; messages: { role: string; content: unknown }[] }
+      const body = fixtureRequest(url, String(init?.body)) as { model: string; messages: { role: string; content: unknown }[] }
       if (!body.messages.some(message => message.role === 'system' && String(message.content).includes('GOAL_VERDICT'))) {
         return globalThis.fetch(url, init)
       }

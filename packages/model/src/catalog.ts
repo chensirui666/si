@@ -20,6 +20,22 @@ const glm = zaiCodingCnProvider()
 const moonshot = moonshotaiCnProvider()
 const minimax = minimaxCnProvider()
 const google = googleProvider()
+const deepseek = deepseekProvider()
+
+const deepseekModels: Model<'openai-completions' | 'anthropic-messages'>[] = deepseek.getModels().map(model =>
+  model.id === 'deepseek-flash' ? {
+    ...model,
+    api: 'anthropic-messages',
+    baseUrl: `${model.baseUrl}/anthropic`,
+    thinkingLevelMap: { ...model.thinkingLevelMap, xhigh: null },
+    compat: {
+      allowEmptySignature: true,
+      forceAdaptiveThinking: true,
+      supportsCacheControlOnTools: false,
+      supportsEagerToolInputStreaming: false,
+      supportsMidConvoSystemMessages: true,
+    },
+  } : model)
 
 const minimaxModelIds = ['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M4']
 const minimaxModels = minimax.getModels().filter(model => minimaxModelIds.includes(model.id))
@@ -65,7 +81,13 @@ const providers = [
     })),
   }),
   createProvider({ ...minimax, api: anthropicMessagesApi(), models: minimaxModels }),
-  deepseekProvider(),
+  createProvider<'openai-completions' | 'anthropic-messages'>({
+    id: deepseek.id, name: deepseek.name, auth: deepseek.auth, models: deepseekModels,
+    api: {
+      'anthropic-messages': anthropicMessagesApi(),
+      'openai-completions': openAICompletionsApi(),
+    },
+  }),
   createProvider({
     id: 'zai', name: '智谱 GLM（开放平台）', auth: glm.auth, api: openAICompletionsApi(),
     models: glm.getModels().filter(model => model.id !== 'glm-5.3-highspeed').map(model => ({

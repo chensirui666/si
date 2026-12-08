@@ -59,7 +59,7 @@ for (const mode of ['node', 'vite'] as const) {
       await expect.poll(() => provider.exchanges.length).toBe(1)
       await expect(firstRunStatus).toHaveText(/^正在执行/)
       const first = provider.exchanges[0]!
-      expect(first.path).toBe('/v1/chat/completions')
+      expect(new URL(first.path!, provider.baseURL).pathname).toMatch(/\/v1\/messages$/)
       expect(first.authorized).toBe(true)
       expect(first.body).toMatchObject({ model: 'deepseek-flash', stream: true, thinking: { type: 'enabled' }, reasoning_effort: 'high' })
       expect(first.body.tools).toHaveLength(15)

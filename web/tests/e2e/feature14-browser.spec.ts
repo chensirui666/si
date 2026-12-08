@@ -1,3 +1,4 @@
+import { fixtureReply, fixtureRequest } from './model-wire'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -66,8 +67,8 @@ function controlledModel(url: () => string) {
     ['browser_click', { element: '保存', target: 'button#save' }],
     ['browser_snapshot', {}],
   ] as const
-  return async (_input: string | URL | Request, options?: RequestInit) => {
-    const body = JSON.parse(String(options?.body)) as McpModelRequest
+  return async (input: string | URL | Request, options?: RequestInit) => {
+    const body = fixtureRequest(input, String(options?.body)) as McpModelRequest
     if (body.messages.some(message => message.role === 'system' && message.content?.includes('你是会话标题生成器。'))) {
       return new Response('', { status: 400 })
     }
@@ -77,9 +78,7 @@ function controlledModel(url: () => string) {
     const delta = next ? { tool_calls: [{ index: 0, id: `browser-verification-${stage}`, type: 'function',
       function: { name, arguments: JSON.stringify(next[0] === 'browser_navigate' ? { url: url() } : next[1]) } }] }
       : { content: `页面复验：${body.messages.at(-1)?.content}` }
-    const event = { id: 'browser-verification', model: 'deepseek-flash', created: 1,
-      choices: [{ index: 0, delta, finish_reason: next ? 'tool_calls' : 'stop' }] }
-    return new Response('data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
+    return fixtureReply(input, delta, next ? 'tool_calls' : 'stop', { id: 'browser-verification' })
   }
 }
 

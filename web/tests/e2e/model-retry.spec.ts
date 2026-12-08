@@ -219,7 +219,9 @@ test('5 次重试保留已写文件和工具回填，刷新保留失败原因，
       }
     }
     await expect(detail(page)).toHaveText('本轮运行失败 模型回复中断')
-    const failed = app.observed.updates.find(entry => entry.update.run?.status === 'failed')!.update.run!
+    const failedRun = () => app.observed.updates.find(entry => entry.update.run?.status === 'failed')?.update.run
+    await expect.poll(failedRun).toMatchObject({ status: 'failed', modelId: 'deepseek-flash' })
+    const failed = failedRun()!
     expect(count()).toBe(8)
     const preceding = app.observed.snapshots.length
     await page.reload()

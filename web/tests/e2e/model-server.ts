@@ -1,17 +1,6 @@
 import { createServer, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
-
-type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
-
-type RequestBody = {
-  model: string
-  stream: boolean
-  messages: { role: string; content: string | null | ContentPart[]; reasoning_content?: string; tool_call_id?: string }[]
-  thinking: { type: string }
-  reasoning_effort: string
-  max_tokens: number
-  tools?: unknown
-}
+import { fixtureRequest, fixtureStream, type RequestBody } from './model-wire.js'
 
 // 只替换服务商边界，SDK、Agent、HTTP/WS 与页面全部使用生产实现。
 export async function startModelServer({ deferTitles = false } = {}) {
@@ -35,7 +24,7 @@ export async function startModelServer({ deferTitles = false } = {}) {
     request.setEncoding('utf8')
     let body = ''
     for await (const chunk of request) body += String(chunk)
-    const parsed = JSON.parse(body) as RequestBody
+    const parsed = fixtureRequest(request.url, body)
     const title = parsed.messages.some(message => message.role === 'system' && typeof message.content === 'string' && message.content.startsWith('你是会话标题生成器。'))
     if (!title && nextFailure) {
       rejectedBodies.push(parsed)
@@ -57,26 +46,21 @@ export async function startModelServer({ deferTitles = false } = {}) {
     response.flushHeaders()
     responses.add(response)
     response.once('close', () => responses.delete(response))
-    const id = `controlled-${exchanges.length + 1}`
-    const chunk = (delta: Record<string, unknown>, finishReason: string | null = null) => {
-      response.write(`data: ${JSON.stringify({
-        id, object: 'chat.completion.chunk', created: 1, model: 'deepseek-flash',
-        choices: [{ index: 0, delta, finish_reason: finishReason }],
-      })}\n\n`)
-    }
+    const upstream = fixtureStream(request.url, frame => { response.write(frame) }, {
+      id: `controlled-${exchanges.length + 1}`, model: parsed.model,
+      usage: { prompt_tokens: 17, completion_tokens: 9, total_tokens: 26 },
+    })
+    const apiKey = request.headers['x-api-key']
+    const authorization = request.headers.authorization ?? (typeof apiKey === 'string' ? `Bearer ${apiKey}` : undefined)
     const exchange = {
       path: request.url,
-      authorized: request.headers.authorization === 'Bearer controlled-stage3-key',
-      authorization: request.headers.authorization,
+      authorized: authorization === 'Bearer controlled-stage3-key',
+      authorization,
       body: parsed,
-      delta: (delta: Record<string, unknown>) => chunk(delta),
+      delta: upstream.delta,
       end: () => response.end(),
       finish: (reason: 'stop' | 'tool_calls' | 'length' = 'stop') => {
-        chunk({}, reason)
-        response.write(`data: ${JSON.stringify({
-          id, object: 'chat.completion.chunk', created: 1, model: 'deepseek-flash', choices: [],
-          usage: { prompt_tokens: 17, completion_tokens: 9, total_tokens: 26 },
-        })}\n\ndata: [DONE]\n\n`)
+        upstream.finish(reason)
         response.end()
       },
       closed: false,

@@ -10,6 +10,7 @@ import { once } from 'node:events'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { Type } from 'typebox'
 import WebSocket from 'ws'
+import { eventStream, fixtureReply, fixtureRequest, fixtureStream } from '../../../web/tests/e2e/model-wire.js'
 import { WebServer } from '../src/webserver/index.js'
 import { AgentSession, McpManager, MemoryStore, SessionStore, SessionWriteError, SessionReadError, ToolRuntime, createTools, type SessionSubscriptionEvent, type ConversationSnapshot, type SessionSummary } from '@agent-learning/coding-agent'
 import { createModelStream, type ModelContext, type AssistantMessage, type ModelEvent } from '@agent-learning/model'
@@ -30,7 +31,7 @@ async function setup(options: Partial<ConstructorParameters<typeof WebServer>[0]
     webSettingsPath: join(dir, 'private/settings.json'), ...(!options.createSession && { sessionPath: join(dir, 'private/sessions.sqlite') }), directoryPicker: async () => workspace, browserSecretPath: join(dir, 'private/browser-auth.json'), modelAuthPath: join(dir, 'private/auth.json'), ...options }
   const fixtureFetch = config.modelOptions?.fetch
   if (fixtureFetch) config.modelOptions = { ...config.modelOptions, fetch: (url, init) => {
-    const input = JSON.parse(String(init?.body))
+    const input = fixtureRequest(url, String(init?.body))
     if (String(input.messages?.[0]?.content).startsWith('你是会话标题生成器。')) {
       return Promise.resolve(new Response(JSON.stringify({ error: { message: 'No fixture title' } }), { status: 400 }))
     }
@@ -698,11 +699,10 @@ it('个人 Skill 正文按文件定位，关闭其中一份后同名的另一份
 })
 
 it('MCP 设置损坏时普通聊天仍到达模型，Skill 列表保留可读来源', async () => {
-  const requests: { messages: { role: string; content: string }[] }[] = []
-  const app = await setup({ modelOptions: { fetch: async (_url, init) => {
-    requests.push(JSON.parse(String(init?.body)))
-    const result = { id: 'degraded-skills', choices: [{ index: 0, delta: { content: '收到' }, finish_reason: 'stop' }] }
-    return new Response(`data: ${JSON.stringify(result)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+  const requests: ReturnType<typeof fixtureRequest>[] = []
+  const app = await setup({ modelOptions: { fetch: async (url, init) => {
+    requests.push(fixtureRequest(url, String(init?.body)))
+    return fixtureReply(url, { content: '收到' }, 'stop', { id: 'degraded-skills' })
   } } })
   const auth = await cookie(app.authUrl)
   const headers = { Cookie: auth, 'Content-Type': 'application/json' }
@@ -1364,15 +1364,16 @@ describe('消息提交与模型生命周期', () => {
   })
 
   it('真实 SDK 流跨断线继续，重订阅恢复同一进度；关闭服务取消当前调用', async () => {
-    let upstream: ReadableStreamDefaultController<Uint8Array> | undefined
+    let upstream: ReturnType<typeof fixtureStream> | undefined
     let calls = 0, aborted = false
-    const send = (delta: object, finish_reason: string | null = null) => upstream!.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ id: 'response-1', model: 'provider-model', choices: [{ index: 0, delta, finish_reason }] })}\n\n`))
-    const controlledFetch: typeof fetch = async (_url, init) => {
+    const send = (delta: object) => upstream!.delta(delta)
+    const controlledFetch: typeof fetch = async (url, init) => {
       calls++
-      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer controlled-server-key')
+      expect(new Headers(init?.headers).get('x-api-key')).toBe('controlled-server-key')
+      expect(new URL(String(url)).pathname).toBe('/anthropic/v1/messages')
       expect(JSON.parse(String(init?.body))).toMatchObject({ model: 'deepseek-flash', stream: true })
       return new Response(new ReadableStream<Uint8Array>({ start(controller) {
-        upstream = controller
+        upstream = fixtureStream(url, frame => controller.enqueue(new TextEncoder().encode(frame)), { id: 'response-1', model: 'provider-model' })
         init?.signal?.addEventListener('abort', () => { aborted = true; controller.error(new DOMException('cancelled', 'AbortError')) }, { once: true })
       } }), { headers: { 'Content-Type': 'text/event-stream' } })
     }
@@ -1407,7 +1408,7 @@ describe('消息提交与模型生命周期', () => {
     restored.send(JSON.stringify({ type: 'subscribe', sessionId, subscriptionId: 'restored' }))
     const snapshot = (await first).snapshot
     expect(snapshot.running?.runId).toBe(JSON.parse(response.text).userMessageId)
-    expect(snapshot.messages[1].message.content).toEqual([{ type: 'thinking', thinking: '想一想' }, { type: 'text', text: 'AB' }])
+    expect(snapshot.messages[1].message.content).toEqual([expect.objectContaining({ type: 'thinking', thinking: '想一想' }), { type: 'text', text: 'AB' }])
     expect(calls).toBe(1)
     await app.server.close()
     expect(aborted).toBe(true)
@@ -1527,17 +1528,15 @@ async function serverSnapshot(url: string, auth: string, sessionId: string, subs
 }
 
 it('公开会话列表在浏览另一会话时跟踪待回答、已完成与中止，并在重启后保留结果', async () => {
-  const turns: ReadableStreamDefaultController<Uint8Array>[] = []
-  const app = await setup({ modelOptions: { fetch: async (_url, init) => new Response(new ReadableStream({
+  const turns: ((delta: object, reason: 'stop' | 'tool_calls' | 'length') => void)[] = []
+  const app = await setup({ modelOptions: { fetch: async (url, init) => new Response(new ReadableStream({
     start(controller) {
-      turns.push(controller)
+      const upstream = fixtureStream(url, frame => controller.enqueue(new TextEncoder().encode(frame)), { id: 'sidebar-result', model: 'deepseek-flash' })
+      turns.push((delta, reason) => { upstream.delta(delta); upstream.finish(reason); controller.close() })
       init?.signal?.addEventListener('abort', () => controller.error(new DOMException('cancelled', 'AbortError')), { once: true })
     },
   }), { headers: { 'Content-Type': 'text/event-stream' } }) } })
-  const finish = (turn: number, delta: object, reason = 'stop') => {
-    turns[turn]!.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ id: 'sidebar-result', choices: [{ index: 0, delta, finish_reason: reason }] })}\n\ndata: [DONE]\n\n`))
-    turns[turn]!.close()
-  }
+  const finish = (turn: number, delta: object, reason: 'stop' | 'tool_calls' | 'length' = 'stop') => turns[turn]!(delta, reason)
   const auth = await cookie(app.authUrl)
   const headers = { Cookie: auth, 'Content-Type': 'application/json' }
   const post = (path: string, data: object) => http(app.url + path, headers, 'POST', JSON.stringify(data))
@@ -1597,28 +1596,34 @@ it('公开会话列表在浏览另一会话时跟踪待回答、已完成与中�
 function summaryProvider() {
   let calls = 0, summaryCalls = 0, aborted = false
   let summary: ReadableStreamDefaultController<Uint8Array> | undefined
-  const event = (content: string) => new TextEncoder().encode(`data: ${JSON.stringify({
-    id: 'controlled-compaction', model: 'deepseek-flash', choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }],
-    usage: { prompt_tokens: 200, completion_tokens: 20, total_tokens: 220 },
-  })}\n\ndata: [DONE]\n\n`)
-  const controlledFetch: typeof fetch = async (_url, init) => {
-    const body = JSON.parse(String(init?.body))
+  let finishSummary: (() => void) | undefined
+  const options = { id: 'controlled-compaction', model: 'deepseek-flash', usage: { prompt_tokens: 200, completion_tokens: 20, total_tokens: 220 } }
+  const controlledFetch: typeof fetch = async (url, init) => {
+    const body = fixtureRequest(url, String(init?.body))
     if (String(body.messages[0]?.content).startsWith('你是一名上下文摘要助手。')) {
       summaryCalls++
       return new Response(new ReadableStream<Uint8Array>({ start(controller) {
         summary = controller
-        init?.signal?.addEventListener('abort', () => { aborted = true; controller.error(new DOMException('cancelled', 'AbortError')) }, { once: true })
-      } }), { headers: { 'content-type': 'text/event-stream' } })
+        const upstream = fixtureStream(url, frame => controller.enqueue(new TextEncoder().encode(frame)), options)
+        const abort = () => { aborted = true; controller.error(new DOMException('cancelled', 'AbortError')) }
+        init?.signal?.addEventListener('abort', abort, { once: true })
+        finishSummary = () => {
+          init?.signal?.removeEventListener('abort', abort)
+          upstream.delta({ content: '项目青禾；仅修改临时工作区。' })
+          upstream.finish()
+          controller.close()
+        }
+      } }), eventStream)
     }
     calls++
-    return new Response(event('任务进展已记录。'), { headers: { 'content-type': 'text/event-stream' } })
+    return fixtureReply(url, { content: '任务进展已记录。' }, 'stop', options)
   }
   return {
     fetch: controlledFetch,
     get calls() { return calls }, get summaryCalls() { return summaryCalls }, get aborted() { return aborted },
     finish(failed = false) {
       if (failed) summary!.error(new Error('controlled summary failure'))
-      else { summary!.enqueue(event('项目青禾；仅修改临时工作区。')); summary!.close() }
+      else finishSummary!()
     },
   }
 }
@@ -1756,14 +1761,13 @@ async function pickSession(url: string, auth: string) {
 }
 
 it('后台任务跨轮管理，线程隔离，正常关闭时收尾且重启后编号失效', async () => {
-  const app = await setup({ modelOptions: { fetch: async (_url, init) => {
-    const message = JSON.parse(String(init?.body)).messages.at(-1)
-    const call = message.role === 'user' ? JSON.parse(message.content) : undefined
+  const app = await setup({ modelOptions: { fetch: async (url, init) => {
+    const message = fixtureRequest(url, String(init?.body)).messages.at(-1)
+    const call = message?.role === 'user' ? JSON.parse(String(message.content)) : undefined
     const delta = call ? { tool_calls: [{ index: 0, id: call.id, type: 'function', function: {
       name: call.name, arguments: JSON.stringify(call.args),
     } }] } : { content: '完成' }
-    return new Response(`data: ${JSON.stringify({ id: 'background-test', choices: [{ index: 0, delta, finish_reason: call ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`,
-      { headers: { 'content-type': 'text/event-stream' } })
+    return fixtureReply(url, delta, call ? 'tool_calls' : 'stop', { id: 'background-test' })
   } } })
   const auth = await cookie(app.authUrl)
   const headers = { Cookie: auth, 'Content-Type': 'application/json' }
@@ -1846,12 +1850,12 @@ it('后台任务跨轮管理，线程隔离，正常关闭时收尾且重启后�
 it('取消不写入登记，旧登记兼容，符号链接复用目录，目录不可用时保留历史，重启恢复会话', async () => {
   let selected: string | null = null
   const requests: any[] = []
-  const app = await setup({ directoryPicker: async () => selected, modelOptions: { fetch: async (_url, init) => {
-    const body = JSON.parse(String(init?.body))
+  const app = await setup({ directoryPicker: async () => selected, modelOptions: { fetch: async (url, init) => {
+    const body = fixtureRequest(url, String(init?.body))
     requests.push(body)
     const first = requests.length === 1
     const delta = first ? { tool_calls: [{ index: 0, id: 'write-1', type: 'function', function: { name: 'write', arguments: '{"path":"written.txt","content":"working-directory"}' } }] } : { content: '完成' }
-    return new Response(`data: ${JSON.stringify({ id: 'controlled', choices: [{ index: 0, delta, finish_reason: first ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+    return fixtureReply(url, delta, first ? 'tool_calls' : 'stop', { id: 'controlled' })
   } } })
   const auth = await cookie(app.authUrl)
   const headers = { Cookie: auth, 'Content-Type': 'application/json' }
@@ -2263,32 +2267,33 @@ describe('会话路由', () => {
 
 it('并行会话的相对路径和中止各自归属，另一会话继续完成', async () => {
   let selected = ''
-  const requests = new Map<string, Array<{ role: string; content: string; tool_call_id?: string }[]>>()
-  const pending = new Map<string, ReadableStreamDefaultController<Uint8Array>>()
+  const requests = new Map<string, ReturnType<typeof fixtureRequest>['messages'][]>()
+  const pending = new Map<string, ReturnType<typeof fixtureStream>>()
   const aborted = new Set<string>()
-  const encoder = new TextEncoder()
-  const reply = (delta: object, finish_reason: string | null) => encoder.encode(
-    `data: ${JSON.stringify({ id: 'controlled-session', choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
-  )
-  const controlledFetch: typeof fetch = async (_url, init) => {
-    const { messages } = JSON.parse(String(init?.body))
-    const name = messages.find((message: { role: string }) => message.role === 'user').content as string
+  const controlledFetch: typeof fetch = async (url, init) => {
+    const { messages } = fixtureRequest(url, String(init?.body))
+    const name = String(messages.find(message => message.role === 'user')?.content)
     const turns = requests.get(name) ?? []
     turns.push(messages)
     requests.set(name, turns)
     return new Response(new ReadableStream<Uint8Array>({ start(controller) {
-      pending.set(name, controller)
-      init?.signal?.addEventListener('abort', () => {
+      const upstream = fixtureStream(url, frame => controller.enqueue(new TextEncoder().encode(frame)), { id: 'controlled-session', model: 'deepseek-flash' })
+      const abort = () => {
         aborted.add(name)
         controller.error(new DOMException('cancelled', 'AbortError'))
-      }, { once: true })
+      }
+      init?.signal?.addEventListener('abort', abort, { once: true })
+      pending.set(name, { delta: upstream.delta, finish(reason) {
+        init?.signal?.removeEventListener('abort', abort)
+        upstream.finish(reason)
+        controller.close()
+      } })
     } }), { headers: { 'Content-Type': 'text/event-stream' } })
   }
-  const finish = (name: string, delta: object, reason: string) => {
-    const target = pending.get(name)!
-    target.enqueue(reply(delta, reason))
-    target.enqueue(encoder.encode('data: [DONE]\n\n'))
-    target.close()
+  const finish = (name: string, delta: object, reason: 'stop' | 'tool_calls' | 'length') => {
+    const upstream = pending.get(name)!
+    upstream.delta(delta)
+    upstream.finish(reason)
   }
   const app = await setup({ directoryPicker: async () => selected, modelOptions: { fetch: controlledFetch } })
   const auth = await cookie(app.authUrl), headers = { Cookie: auth, 'Content-Type': 'application/json' }
@@ -2347,7 +2352,7 @@ it('并行会话的相对路径和中止各自归属，另一会话继续完成'
     expect(followup!.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'read-note', content: expect.stringContaining(ownResult) })
     expect(JSON.stringify(followup)).not.toContain(otherResult)
   }
-  pending.get('项目青禾')!.enqueue(reply({ content: '青禾进行中' }, null))
+  pending.get('项目青禾')!.delta({ content: '青禾进行中' })
   await vi.waitFor(async () => expect((await serverSnapshot(app.url, auth, a)).messages.at(-1)?.message).toMatchObject({
     role: 'assistant', content: [{ type: 'text', text: '青禾进行中' }],
   }))
@@ -2421,18 +2426,16 @@ it('服务关闭同时停止两个会话并等待各自收尾', async () => {
 })
 
 it('首发按绑定工作区选说明，真实 edit 后续轮刷新，同目录的会话历史各自独立', async () => {
-  type WireMessage = { role: string; content: string; tool_call_id?: string }
-  const requests: WireMessage[][] = []
+  const requests: ReturnType<typeof fixtureRequest>['messages'][] = []
   let selected = ''
-  const app = await setup({ directoryPicker: async () => selected, modelOptions: { fetch: async (_url, init) => {
-    const { messages } = JSON.parse(String(init?.body)) as { messages: WireMessage[] }
+  const app = await setup({ directoryPicker: async () => selected, modelOptions: { fetch: async (url, init) => {
+    const { messages } = fixtureRequest(url, String(init?.body))
     requests.push(messages)
     const edit = messages.at(-1)?.content === '首发 B'
     const delta = edit ? { tool_calls: [{ index: 0, id: 'edit-context', type: 'function', function: {
       name: 'edit', arguments: JSON.stringify({ path: 'AGENTS.md', edits: [{ oldText: '项目说明 B 旧版', newText: '项目说明 B 新版' }] }),
     } }] } : { content: '任务已完成' }
-    return new Response(`data: ${JSON.stringify({ id: 'project-context', choices: [{ index: 0, delta, finish_reason: edit ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`,
-      { headers: { 'content-type': 'text/event-stream' } })
+    return fixtureReply(url, delta, edit ? 'tool_calls' : 'stop', { id: 'project-context' })
   } } })
   const aPath = app.workspace, bPath = join(aPath, '..', 'workspace-b')
   await mkdir(bPath)
@@ -3089,7 +3092,9 @@ describe('Feature 4 personal extensions from the HTTP entry', () => {
           } finally { ctx.signal.removeEventListener('abort', abort) }
         })
         si.on('after_provider_response', async e => { await mark('http ' + e.status) })
-        si.on('provider_stream_event', async e => { await mark([e.provider, e.api, e.model, e.data.id].join(' ')) })
+        si.on('provider_stream_event', async e => {
+          if (e.data.type === 'message_start') await mark([e.provider, e.api, e.model, e.data.message.id].join(' '))
+        })
         si.on('session_shutdown', async () => { await mark('shutdown') })
       }
     `)
@@ -3098,12 +3103,9 @@ describe('Feature 4 personal extensions from the HTTP entry', () => {
     const requests: string[] = []
     const openStore = vi.spyOn(SessionStore, 'open')
     const app = await setup({ globalContextDirectory: profile, modelOptions: {
-      fetch: async (_url, request) => {
+      fetch: async (url, request) => {
         requests.push(String(request?.body))
-        return new Response('data: ' + JSON.stringify({
-          id: 'response', object: 'chat.completion.chunk', created: 1, model: 'deepseek-flash',
-          choices: [{ index: 0, delta: { content: '模型完成' }, finish_reason: 'stop' }],
-        }) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+        return fixtureReply(url, { content: '模型完成' }, 'stop', { id: 'response' })
       },
     } })
     expect(error).toHaveBeenCalledWith('个人扩展加载失败', join(directory, 'bad.ts'), expect.any(Error))
@@ -3184,7 +3186,7 @@ describe('Feature 4 personal extensions from the HTTP entry', () => {
           { message: { content: 'transformed' } }, { message: { content: [{ text: '模型完成' }] } },
         ] } })
         await vi.waitFor(async () => expect(await trace()).toEqual(['new', 'waiting', 'released', 'http 200',
-          'deepseek openai-completions deepseek-flash response', 'shutdown', 'resume']))
+          'deepseek anthropic-messages deepseek-flash response', 'shutdown', 'resume']))
       }
     } finally {
       await writeFile(release, '')
@@ -3222,12 +3224,10 @@ describe('聊天页附件与引用', () => {
   })
 
   it('从发送时的已提交可见正文引用其他工作区，去重、限制数量并保留原请求回执（14/17/20）', async () => {
-    const requests: { messages: { role: string; content: string }[] }[] = []
-    const app = await setup({ modelOptions: { fetch: async (_url, init) => {
-      requests.push(JSON.parse(String(init?.body)))
-      return new Response(`data: ${JSON.stringify({
-        id: 'refs-controlled', choices: [{ index: 0, delta: { content: '已确认原决定' }, finish_reason: 'stop' }],
-      })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+    const requests: ReturnType<typeof fixtureRequest>[] = []
+    const app = await setup({ modelOptions: { fetch: async (url, init) => {
+      requests.push(fixtureRequest(url, String(init?.body)))
+      return fixtureReply(url, { content: '已确认原决定' }, 'stop', { id: 'refs-controlled' })
     } } })
     const auth = await cookie(app.authUrl)
     const headers = { Cookie: auth, 'Content-Type': 'application/json' }

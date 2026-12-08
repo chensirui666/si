@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { WebServer } from '@agent-learning/server'
 import { expect, test } from './chinese-fixture'
 import { startModelServer } from './model-server'
+import { eventStream, fixtureRequest, fixtureStream } from './model-wire'
 import { addWorkspace, authorize, observe, ready, saveKey, seedSession } from './test-utils'
 
 function compactionServer(temporary: string, modelOptions: NonNullable<ConstructorParameters<typeof WebServer>[0]>['modelOptions'], port = 0) {
@@ -92,16 +93,16 @@ test('重开会话后发送短消息，在模型回复前沿用上次的上下�
   const temporary = await mkdtemp(join(tmpdir(), 'agent-compaction-meter-'))
   const promptTokens = 64_000
   const finishReply: ((content: string) => void)[] = []
-  const controlledFetch: typeof fetch = async (_url, init) => {
-    const body = JSON.parse(String(init?.body))
+  const controlledFetch: typeof fetch = async (url, init) => {
+    const body = fixtureRequest(url, String(init?.body))
     const title = String(body.messages[0]?.content).startsWith('你是会话标题生成器。')
     return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      const upstream = fixtureStream(url, frame => controller.enqueue(new TextEncoder().encode(frame)), {
+        id: 'meter-calibration', model: 'deepseek-flash', usage: { prompt_tokens: promptTokens, completion_tokens: 9, total_tokens: promptTokens + 9 },
+      })
       const finish = (content: string) => {
-        controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({
-          id: 'meter-calibration', model: 'deepseek-flash',
-          choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }],
-          usage: { prompt_tokens: promptTokens, completion_tokens: 9, total_tokens: promptTokens + 9 },
-        })}\n\ndata: [DONE]\n\n`))
+        upstream.delta({ content })
+        upstream.finish()
         controller.close()
       }
       if (title) finish('容量回归测试')
@@ -109,7 +110,7 @@ test('重开会话后发送短消息，在模型回复前沿用上次的上下�
         finishReply.push(finish)
         init?.signal?.addEventListener('abort', () => controller.error(new DOMException('cancelled', 'AbortError')), { once: true })
       }
-    } }), { headers: { 'Content-Type': 'text/event-stream' } })
+    } }), eventStream)
   }
   const createServer = (port = 0) => compactionServer(temporary, { fetch: controlledFetch }, port)
   let server = createServer()

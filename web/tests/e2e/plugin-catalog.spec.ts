@@ -1,3 +1,4 @@
+import { fixtureReply, fixtureRequest } from './model-wire'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test, type Page } from './chinese-fixture'
@@ -215,8 +216,8 @@ test('Feature 14 41：从页面注册 Everything MCP、调用上游 echo 并从�
   const serviceName = 'Everything 验收'
   const marker = 'si-stdio-e2e'
   let echoTool = ''
-  const model = observeMcpModelRequests(async (_input, options) => {
-    const body = JSON.parse(String(options?.body)) as McpModelRequest
+  const model = observeMcpModelRequests(async (url, options) => {
+    const body = fixtureRequest(url, String(options?.body)) as McpModelRequest
     const last = body.messages.at(-1)
     const method = last?.tool_call_id === 'everything-search' ? echoTool
       : last?.role === 'user' && last.content?.includes(marker) ? 'tool_search' : undefined
@@ -224,9 +225,7 @@ test('Feature 14 41：从页面注册 Everything MCP、调用上游 echo 并从�
       tool_calls: [{ index: 0, id: method === 'tool_search' ? 'everything-search' : 'everything-echo', type: 'function',
         function: { name: method, arguments: JSON.stringify(method === 'tool_search' ? { query: 'echo', limit: 1 } : { message: marker }) } }],
     } : { content: last?.tool_call_id === 'everything-echo' ? last.content : '已检查' }
-    const response = { id: 'everything', model: 'deepseek-flash', created: 1,
-      choices: [{ index: 0, delta, finish_reason: method ? 'tool_calls' : 'stop' }] }
-    return new Response('data: ' + JSON.stringify(response) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+    return fixtureReply(url, delta, method ? 'tool_calls' : 'stop', { id: 'everything' })
   })
   const backend = await mcpTestServer({ modelOptions: { fetch: model.fetch } })
   try {

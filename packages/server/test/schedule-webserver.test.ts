@@ -8,6 +8,7 @@ import { expect, it, vi } from 'vitest'
 import { AgentSession, McpManager, SessionStore } from '@agent-learning/coding-agent'
 import { Schedules } from '@agent-learning/scheduler'
 import WebSocket from 'ws'
+import { fixtureReply, fixtureRequest } from '../../../web/tests/e2e/model-wire.js'
 import { WebServer } from '../src/webserver/index.js'
 import type { ConversationSnapshot, ScheduledRunView, ScheduleView, ServerFrame } from '../src/webserver/protocol.js'
 
@@ -21,19 +22,15 @@ type ModelRequest = {
 }
 const primary = { provider: 'deepseek', modelId: 'deepseek-flash', reasoningEffort: 'high' }
 
-function modelResponse(value: ResponseValue) {
+function modelResponse(url: Parameters<typeof fetch>[0], value: ResponseValue) {
   if ('error' in value) return Response.json({ error: { message: 'controlled model failure' } }, { status: value.error })
   const delta = 'tool' in value ? { tool_calls: [{
     index: 0, id: value.id, type: 'function',
     function: { name: value.name ?? 'cronjob_manage', arguments: JSON.stringify(value.tool) },
   }] } : { content: value.text }
-  const chunk = (data: object, finish_reason: string | null) => 'data: ' + JSON.stringify({
-    id: 'controlled-schedules', object: 'chat.completion.chunk', model: 'deepseek-flash',
-    choices: [{ index: 0, delta: data, finish_reason }],
-    usage: finish_reason && { prompt_tokens: 17, completion_tokens: 9, total_tokens: 26 },
-  }) + '\n\n'
-  return new Response(chunk(delta, null) + chunk({}, 'tool' in value ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n',
-    { headers: { 'content-type': 'text/event-stream' } })
+  return fixtureReply(url, delta, 'tool' in value ? 'tool_calls' : 'stop', {
+    id: 'controlled-schedules', usage: { prompt_tokens: 17, completion_tokens: 9, total_tokens: 26 },
+  })
 }
 
 async function withServer(use: (app: {
@@ -66,11 +63,11 @@ async function withServer(use: (app: {
     modelAuthPath: join(directory, 'auth.json'), webSettingsPath: join(directory, 'settings.json'),
     skillHome: join(directory, 'skills'), globalContextDirectory: join(directory, 'context'),
     directoryPicker: async () => join(directory, picked),
-    modelOptions: { fetch: async (_url, init) => {
-      const body: ModelRequest = JSON.parse(String(init?.body))
-      if (String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) return modelResponse({ text: '定时任务验收' })
+    modelOptions: { fetch: async (url, init) => {
+      const body = fixtureRequest(url, String(init?.body)) as ModelRequest
+      if (String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) return modelResponse(url, { text: '定时任务验收' })
       requests.push(body)
-      return modelResponse(await (replies.shift() ?? { error: 400 }))
+      return modelResponse(url, await (replies.shift() ?? { error: 400 }))
     } },
   })
   let boot: Awaited<ReturnType<WebServer['start']>>

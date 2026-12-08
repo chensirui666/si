@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { WebServer } from '@agent-learning/server'
 import { expect, test, type Page } from './chinese-fixture'
 import { parseLiveKey, readLiveKey } from './live-key'
+import { fixtureRequest } from './model-wire'
 import { expectBrowserStorage, addWorkspace, authorize, observe, saveKey, seedSession, startBackend, stop } from './test-utils'
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
@@ -108,15 +109,14 @@ test('真实 DeepSeek 从原图读取并准确抄出缩图中的三段小字', a
   const sessionPath = join(temporary, 'sessions.sqlite')
   const codes = Array.from({ length: 3 }, () => randomUUID().slice(0, 8).toUpperCase())
   type Part = { type: 'image_url'; image_url: { url: string } } | { type: 'text'; text: string }
-  type Message = { role: string; tool_call_id?: string; tool_calls?: { id: string; function: { name: string } }[]; content: string | Part[] | null }
-  const modelRequests: { model: string; messages: Message[] }[] = []
+  const modelRequests: ReturnType<typeof fixtureRequest>[] = []
   const server = new WebServer({
     port: 0, sessionPath, directoryPicker: async () => cwd,
     skillHome: join(temporary, 'skill-home'), globalContextDirectory: join(temporary, 'global-context'),
     browserSecretPath: join(temporary, 'browser-auth.json'), modelAuthPath: join(temporary, 'auth.json'),
     workspacePath: join(temporary, 'workspaces.json'), webSettingsPath: join(temporary, 'settings.json'),
     modelOptions: { fetch: async (url, init) => {
-      const body = JSON.parse(String(init?.body))
+      const body = fixtureRequest(url, String(init?.body))
       if (!String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) modelRequests.push(body)
       return globalThis.fetch(url, init)
     } },
@@ -180,11 +180,10 @@ test('真实 DeepSeek 从原图读取并准确抄出缩图中的三段小字', a
     const request = modelRequests.find(({ messages }) => messages.some(({ content }) =>
       Array.isArray(content) && content.some(part => part.type === 'image_url')))!
     expect(request.model).toBe('deepseek-flash')
-    const [assistant, tool, attachment] = request.messages.slice(-3)
+    const [assistant, tool] = request.messages.slice(-2)
     expect(assistant.tool_calls).toContainEqual(expect.objectContaining({ id: tool.tool_call_id, function: expect.objectContaining({ name: 'read' }) }))
-    expect(tool).toMatchObject({ role: 'tool', content: expect.stringContaining(path) })
-    expect(attachment.role).toBe('user')
-    const urls = (attachment.content as Part[]).flatMap(part => part.type === 'image_url' ? [part.image_url.url] : [])
+    expect(tool).toMatchObject({ role: 'tool', content: expect.arrayContaining([{ type: 'text', text: expect.stringContaining(path) }]) })
+    const urls = (tool.content as Part[]).flatMap(part => part.type === 'image_url' ? [part.image_url.url] : [])
     expect(urls).toHaveLength(1)
     const dataURL = urls[0]
     const base64 = dataURL.split(',')[1]
@@ -267,14 +266,14 @@ test('T1 live: 网页两次读取真实文件，显示工具结果且回答随�
   test.skip(!keyFile, '未提供 DEEPSEEK_LIVE_KEY_FILE')
   const temporary = await mkdtemp(join(tmpdir(), 'agent-learning-feature4-read-'))
   const cwd = join(temporary, 'workspace')
-  const modelRequests: { messages: { role: string; tool_calls?: { id: string }[]; tool_call_id?: string; content?: string }[]; tools?: unknown[] }[] = []
+  const modelRequests: ReturnType<typeof fixtureRequest>[] = []
   const server = new WebServer({
     port: 0, sessionPath: join(temporary, 'sessions.sqlite'), directoryPicker: async () => cwd,
     skillHome: join(temporary, 'skill-home'), globalContextDirectory: join(temporary, 'global-context'),
     browserSecretPath: join(temporary, 'browser-auth.json'), modelAuthPath: join(temporary, 'auth.json'),
     workspacePath: join(temporary, 'workspaces.json'), webSettingsPath: join(temporary, 'settings.json'),
     modelOptions: { fetch: async (url, init) => {
-      const body = JSON.parse(String(init?.body))
+      const body = fixtureRequest(url, String(init?.body))
       if (!String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) modelRequests.push(body)
       return globalThis.fetch(url, init)
     } },
@@ -320,13 +319,17 @@ for (const scenario of ['loop', 'write-once'] as const) test(`Feature6 live ${sc
   test.skip(!keyFile, '未提供 DEEPSEEK_LIVE_KEY_FILE')
   const temporary = await mkdtemp(join(tmpdir(), 'agent-feature6-live-'))
   const cwd = join(temporary, 'workspace')
-  const requests: { messages: { role: string; content?: string; tool_calls?: { id: string; function: { name: string; arguments: string } }[]; tool_call_id?: string }[]; tools?: unknown[] }[] = []
+  const requests: ReturnType<typeof fixtureRequest>[] = []
   const server = new WebServer({
     port: 0, sessionPath: join(temporary, 'sessions.sqlite'), directoryPicker: async () => cwd,
     skillHome: join(temporary, 'skill-home'), globalContextDirectory: join(temporary, 'global-context'),
     browserSecretPath: join(temporary, 'browser-auth.json'), modelAuthPath: join(temporary, 'auth.json'),
     workspacePath: join(temporary, 'workspaces.json'), webSettingsPath: join(temporary, 'settings.json'),
-    modelOptions: { fetch: async (url, init) => { const body = JSON.parse(String(init?.body)); if (!String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) requests.push(body); return globalThis.fetch(url, init) } },
+    modelOptions: { fetch: async (url, init) => {
+      const body = fixtureRequest(url, String(init?.body))
+      if (!String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) requests.push(body)
+      return globalThis.fetch(url, init)
+    } },
   })
   try {
     await mkdir(cwd)
@@ -341,7 +344,7 @@ for (const scenario of ['loop', 'write-once'] as const) test(`Feature6 live ${sc
     const result = await complete(page, observed, scenario === 'loop'
       ? '请根据 index.txt 的线索找到项目名称。请先用 read 读取 index.txt，再根据真实结果继续使用 read，最后只回答项目名称。'
       : '已确认这是新建的空测试工作区，note.txt 不存在。请直接用 write 把“项目名称：青禾”写入 note.txt。本次只允许一次 write 调用，不使用其他工具，不检查目录或读取验证，收到写入结果后直接回答“已保存”。')
-    expect(requests.every(request => request.tools?.length === 15)).toBe(true)
+    expect(requests.every(request => Array.isArray(request.tools) && request.tools.length === 15)).toBe(true)
     const actualResults = observed.updates.flatMap(({ update }) => update.change.type === 'task' && update.change.message?.message.role === 'toolResult' ? [update.change.message] : [])
     expect(actualResults.every(entry => entry.message.role === 'toolResult' && !entry.message.isError)).toBe(true)
     if (scenario === 'loop') {

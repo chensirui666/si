@@ -5,6 +5,7 @@ import { piModels } from './catalog.js'
 import type { Api, AssistantMessage as PiMessage, Context, Model } from '@earendil-works/pi-ai'
 import type { ContextEstimate, ImageContent, ModelContext, ModelMessage, ModelInfo, ToolCall, UserMessage } from './types.js'
 import { omittedRequestImages } from './request-images.js'
+import { isDeepSeekMessages } from './deepseek-messages.js'
 
 const emptyUsage: PiMessage['usage'] = {
   input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
@@ -54,6 +55,10 @@ export function toPiContext(context: ModelContext, target?: Model<Api>): Context
       }
       if (message.role !== 'assistant') return message
       const { usage, ...history } = message
+      if (target && isDeepSeekMessages(target) && history.provider === target.provider && history.model === target.id && history.api === 'openai-completions') {
+        history.api = target.api
+        history.content = history.content.map(block => block.type === 'thinking' ? { ...block, thinkingSignature: '' } : block)
+      }
       if (gemini4 && (history.provider !== target.provider || history.model !== target.id)) {
         const calls = history.content.filter(block => block.type === 'toolCall')
         if (calls.length) {
@@ -175,8 +180,7 @@ function estimateVisibleMessage(message: OpenAI.Chat.Completions.ChatCompletionM
 }
 
 function targetModel(model?: ModelInfo) {
-  return model && !(model.provider === 'deepseek' && model.id === 'deepseek-flash')
-    ? piModels.getModel(model.provider, model.id) : undefined
+  return model ? piModels.getModel(model.provider, model.id) : undefined
 }
 
 function estimatePiMessage(message: ReturnType<typeof toPiContext>['messages'][number]): number {

@@ -6,6 +6,7 @@ import { WebServer, type WebServerOptions } from '@agent-learning/server'
 import type { McpServerView } from '@agent-learning/server/protocol'
 import type { ToolCall } from '@agent-learning/model'
 import { expect, type Page } from './chinese-fixture'
+import { fixtureRequest } from './model-wire'
 import { addWorkspace, authorize, observe, saveKey, seedSession } from './test-utils'
 import { siPluginSourceFixture } from './si-plugin-source'
 
@@ -18,7 +19,7 @@ export function observeMcpModelRequests(fetcher: typeof fetch = globalThis.fetch
   const requests: McpModelRequest[] = []
   const capture: typeof fetch = (input, options) => {
     if (typeof options?.body === 'string' && !options.body.includes('你是会话标题生成器。')) {
-      requests.push(JSON.parse(options.body))
+      requests.push(fixtureRequest(input, options.body) as McpModelRequest)
     }
     return fetcher(input, options)
   }

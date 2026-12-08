@@ -1,3 +1,4 @@
+import { fixtureReply, fixtureRequest } from './model-wire'
 import { createServer } from 'node:http'
 import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -55,8 +56,8 @@ test('Feature 14 Chromium per-session state survives a switch and resets after i
     backend = await mcpTestServer({
       browserPackageFixture: true,
       sessionIdleMs: 900,
-      modelOptions: { fetch: async (_url, init) => {
-        const body = JSON.parse(String(init?.body)) as McpModelRequest
+      modelOptions: { fetch: async (url, init) => {
+        const body = fixtureRequest(url, String(init?.body)) as McpModelRequest
         if (body.messages.some(message => message.role === 'system' && message.content?.includes('你是会话标题生成器。'))) {
           return new Response('', { status: 400 })
         }
@@ -68,9 +69,7 @@ test('Feature 14 Chromium per-session state survives a switch and resets after i
         if (step && !name) return new Response(`Missing declared ${step[0]}`, { status: 500 })
         const delta = step ? { tool_calls: [{ index: 0, id: `lifecycle-${lastUser}-${turn}`, type: 'function',
           function: { name, arguments: JSON.stringify(step[1]) } }] } : { content: 'Browser state checked.' }
-        const event = { id: 'browser-lifecycle', model: 'deepseek-flash', created: 1,
-          choices: [{ index: 0, delta, finish_reason: step ? 'tool_calls' : 'stop' }] }
-        return new Response('data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
+        return fixtureReply(url, delta, step ? 'tool_calls' : 'stop', { id: 'browser-lifecycle' })
       } },
     })
 

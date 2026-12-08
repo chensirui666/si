@@ -32,10 +32,9 @@ for (const replaced of [true, false]) test(`Read after restart uses the original
     })) })
     provider.exchanges[0]!.finish('tool_calls')
     await expect.poll(() => provider.exchanges.length).toBe(2)
-    expect(provider.exchanges[1]!.body.messages.slice(-3)).toMatchObject([
-      { role: 'tool', tool_call_id: 'read-0', content: expect.stringContaining(path) },
+    expect(provider.exchanges[1]!.body.messages.slice(-2)).toMatchObject([
+      { role: 'tool', tool_call_id: 'read-0', content: expect.arrayContaining([{ type: 'text', text: expect.stringContaining(path) }, image]) },
       { role: 'tool', tool_call_id: 'read-1', content: '一段文本' },
-      { role: 'user', content: expect.arrayContaining([image]) },
     ])
     provider.exchanges[1]!.delta({ content: '图片和文本已收到' })
     provider.exchanges[1]!.finish()
@@ -55,7 +54,7 @@ for (const replaced of [true, false]) test(`Read after restart uses the original
     await send.click()
     await expect.poll(() => provider.exchanges.length).toBe(3)
     expect(provider.exchanges[2]!.body.messages).toContainEqual(
-      expect.objectContaining({ role: 'user', content: expect.arrayContaining([image]) }),
+      expect.objectContaining({ role: 'tool', tool_call_id: 'read-0', content: expect.arrayContaining([image]) }),
     )
     provider.exchanges[2]!.delta({ content: '同一会话还能看到原图' })
     provider.exchanges[2]!.finish()
@@ -78,10 +77,9 @@ for (const replaced of [true, false]) test(`Read after restart uses the original
     await send.click()
     await expect.poll(() => provider.exchanges.length).toBe(4)
     const resumed = provider.exchanges[3]!
-    expect(resumed.body.messages).toContainEqual(expect.objectContaining({
-      role: 'tool', tool_call_id: 'read-0',
-      content: expect.stringContaining(`${path}\n[历史图片未随会话保存。需要看图时可按原路径重新调用 read。]`),
-    }))
+    const restoredImageResult = resumed.body.messages.find(message => message.role === 'tool' && message.tool_call_id === 'read-0')
+    expect(restoredImageResult?.content).toContain(path)
+    expect(restoredImageResult?.content).toContain('[历史图片未随会话保存。需要看图时可按原路径重新调用 read。]')
     expect(JSON.stringify(resumed.body.messages)).not.toContain('data:image/')
     resumed.delta({ tool_calls: [{ index: 0, id: 'read-again', type: 'function',
       function: { name: 'read', arguments: JSON.stringify({ path }) } }] })
@@ -89,10 +87,10 @@ for (const replaced of [true, false]) test(`Read after restart uses the original
     await expect.poll(() => provider.exchanges.length).toBe(5)
     const reread = provider.exchanges[4]!
     if (replaced) {
-      expect(reread.body.messages.slice(-2)).toMatchObject([
-        { role: 'tool', tool_call_id: 'read-again', content: expect.stringContaining(path) },
-        { role: 'user', content: expect.arrayContaining([{ type: 'image_url', image_url: { url: `data:image/png;base64,${replacement}` } }]) },
-      ])
+      expect(reread.body.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'read-again', content: expect.arrayContaining([
+        { type: 'text', text: expect.stringContaining(path) },
+        { type: 'image_url', image_url: { url: `data:image/png;base64,${replacement}` } },
+      ]) })
     } else {
       expect(reread.body.messages.at(-1)).toMatchObject({
         role: 'tool', tool_call_id: 'read-again', content: expect.stringContaining('ENOENT'),

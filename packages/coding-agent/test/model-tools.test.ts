@@ -9,19 +9,30 @@ const input: ModelContext = {
   tools: defaultTools,
 }
 
-function chunk(delta: Record<string, unknown> = {}, finish_reason: string | null = null) {
-  return {
-    id: 'tools-response', object: 'chat.completion.chunk', created: 1, model: model.id,
-    choices: [{ index: 0, delta, finish_reason }],
-  }
+function toolFrames(argumentsText = '{"path":"note.txt","offset":1,"limit":5}', name = 'read') {
+  return [
+    { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'original-call-id', name, input: {} } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: argumentsText } },
+    { type: 'content_block_stop', index: 0 },
+  ]
 }
 
-function toolChunk(argumentsText = '{"path":"note.txt","offset":1,"limit":5}', name = 'read') {
-  return chunk({ tool_calls: [{ index: 0, id: 'original-call-id', type: 'function', function: { name, arguments: argumentsText } }] })
+function textFrames(text: string) {
+  return [
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+    { type: 'content_block_stop', index: 0 },
+  ]
 }
 
-function response(chunks: unknown[]) {
-  return new Response(chunks.map(value => `data: ${JSON.stringify(value)}\n\n`).join('') + 'data: [DONE]\n\n', {
+function sse(blocks: { type: string }[], stopReason?: string) {
+  const start = { type: 'message_start', message: { id: 'tools-response', model: model.id, content: [], usage: {} } }
+  const end = stopReason ? [{ type: 'message_delta', delta: { stop_reason: stopReason } }, { type: 'message_stop' }] : []
+  return [start, ...blocks, ...end].map(frame => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join('')
+}
+
+function response(blocks: { type: string }[], stopReason = 'end_turn') {
+  return new Response(sse(blocks, stopReason), {
     headers: { 'content-type': 'text/event-stream' },
   })
 }
@@ -38,22 +49,27 @@ async function receive(stream: ModelEventStream) {
   return { message, calls: deliveredCalls(message) }
 }
 
-describe('eight tool declarations through the real Model and SDK', () => {
+describe('tool declarations through Flash Messages and the real SDK', () => {
   it('sends every real declaration with its name, description and complete parameter rules', async () => {
     let requestBody: Record<string, unknown> | undefined
-    const run = createModelStream(credentials, { fetch: (async (_url, init) => {
+    let requestPath: string | undefined
+    const run = createModelStream(credentials, { fetch: async (url, init) => {
+      requestPath = new URL(String(url)).pathname
       requestBody = JSON.parse(String(init!.body))
-      return response([chunk({ content: '收到。' }), chunk({}, 'stop')])
-    }) as typeof fetch })
+      return response(textFrames('收到。'))
+    } })
 
     const { message } = await receive(run(model, input))
 
     expect(message.stopReason).toBe('stop')
+    expect(requestPath).toBe('/anthropic/v1/messages')
     expect(defaultTools.map(tool => tool.name)).toEqual(['read', 'bash', 'process', 'edit', 'write', 'find', 'grep', 'ls', 'web_search', 'web_fetch'])
-    expect(requestBody!.tools).toEqual(defaultTools.map(tool => ({
-      type: 'function', function: {
-        name: tool.name, description: tool.description, parameters: JSON.parse(JSON.stringify(tool.parameters)),
-      },
+    const declarations = requestBody!.tools as { name: string; description: string; input_schema: { required?: string[] } }[]
+    const normalized = declarations.map(({ input_schema: { required, ...schema }, ...tool }) => ({
+      ...tool, input_schema: { ...schema, ...(required?.length && { required }) },
+    }))
+    expect(normalized).toEqual(defaultTools.map(tool => ({
+      name: tool.name, description: tool.description, input_schema: JSON.parse(JSON.stringify(tool.parameters)),
     })))
   })
 
@@ -61,7 +77,7 @@ describe('eight tool declarations through the real Model and SDK', () => {
     { name: 'unknown_tool', argumentsText: '{"anything":true}', expected: { anything: true } },
     { name: 'read', argumentsText: '{"limit":5}', expected: { limit: 5 } },
   ])('keeps unvalidated $name arguments after sending the actual declarations', async ({ name, argumentsText, expected }) => {
-    const run = createModelStream(credentials, { fetch: async () => response([toolChunk(argumentsText, name), chunk({}, 'tool_calls')]) })
+    const run = createModelStream(credentials, { fetch: async () => response(toolFrames(argumentsText, name), 'tool_use') })
 
     const { calls } = await receive(run(model, input))
 
@@ -69,7 +85,7 @@ describe('eight tool declarations through the real Model and SDK', () => {
   })
 
   it('keeps the original call and argumentsError for later validation', async () => {
-    const run = createModelStream(credentials, { fetch: async () => response([toolChunk('{"path":'), chunk({}, 'tool_calls')]) })
+    const run = createModelStream(credentials, { fetch: async () => response(toolFrames('{"path":'), 'tool_use') })
 
     const { calls } = await receive(run(model, input))
 
@@ -80,8 +96,8 @@ describe('eight tool declarations through the real Model and SDK', () => {
 })
 
 describe('independent caller waits for the final delivery decision', () => {
-  it.each([['stop', 'stop'], ['tool_calls', 'toolUse']])('delivers the original call only after %s completes', async (finish, reason) => {
-    const run = createModelStream(credentials, { fetch: async () => response([toolChunk(), chunk({}, finish)]) })
+  it.each([['end_turn', 'stop'], ['tool_use', 'toolUse']])('delivers the original call only after %s completes', async (finish, reason) => {
+    const run = createModelStream(credentials, { fetch: async () => response(toolFrames(), finish) })
 
     const { message, calls } = await receive(run(model, input))
 
@@ -91,7 +107,7 @@ describe('independent caller waits for the final delivery decision', () => {
   })
 
   it('returns an empty call list for a completed text response', async () => {
-    const run = createModelStream(credentials, { fetch: async () => response([chunk({ content: '只有文字。' }), chunk({}, 'stop')]) })
+    const run = createModelStream(credentials, { fetch: async () => response(textFrames('只有文字。')) })
 
     const { message, calls } = await receive(run(model, input))
 
@@ -99,8 +115,8 @@ describe('independent caller waits for the final delivery decision', () => {
     expect(calls).toEqual([])
   })
 
-  it.each([['length', 'length'], ['content_filter', 'error']])('withholds calls after %s while preserving received parameters', async (finish, reason) => {
-    const run = createModelStream(credentials, { fetch: async () => response([toolChunk(), chunk({}, finish)]) })
+  it.each([['max_tokens', 'length'], ['refusal', 'error']])('withholds calls after %s while preserving received parameters', async (finish, reason) => {
+    const run = createModelStream(credentials, { fetch: async () => response(toolFrames(), finish) })
 
     const { message, calls } = await receive(run(model, input))
 
@@ -114,7 +130,7 @@ describe('independent caller waits for the final delivery decision', () => {
   it('withholds a call cancelled after its arguments arrive and keeps the original message', async () => {
     const controller = new AbortController()
     const run = createModelStream(credentials, { fetch: async () => new Response(new ReadableStream<Uint8Array>({
-      start(body) { body.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(toolChunk())}\n\n`)) },
+      start(body) { body.enqueue(new TextEncoder().encode(sse(toolFrames().slice(0, -1)))) },
     }), { headers: { 'content-type': 'text/event-stream' } }) })
     const stream = run(model, input, { signal: controller.signal })
     for await (const event of stream) {

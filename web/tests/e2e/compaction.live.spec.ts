@@ -8,6 +8,7 @@ import { WebServer } from '@agent-learning/server'
 import { expect, test, type Page } from './chinese-fixture'
 import { buildModelHistory } from '../../../packages/coding-agent/src/compaction'
 import { readLiveKey } from './live-key'
+import { fixtureRequest } from './model-wire'
 import { addWorkspace, authorize, observe, openSession, ready, saveKey, seedSession } from './test-utils'
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
@@ -82,8 +83,8 @@ test('Feature7/10 live 68/21：两次压缩并实测用量，服务重启后继�
     browserSecretPath: join(temporary, 'browser-auth.json'), modelAuthPath: join(temporary, 'auth.json'),
     workspacePath: join(temporary, 'workspaces.json'), webSettingsPath: join(temporary, 'settings.json'),
     modelOptions: { fetch: async (url, init) => {
-      const body = JSON.parse(String(init?.body))
-      if (!String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) requests.push(body)
+      const body = fixtureRequest(url, String(init?.body))
+      if (!String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) requests.push(body as WireRequest)
       return globalThis.fetch(url, init)
     } },
   })
@@ -143,7 +144,7 @@ test('Feature7/10 live 68/21：两次压缩并实测用量，服务重启后继�
       const actual: number[] = []
       for (const input of inputs) {
         const run = createModelStream({ readApiKey: async () => key }, { fetch: async (url, init) => {
-          const serialized = JSON.parse(String(init?.body)) as WireRequest
+          const serialized = fixtureRequest(url, String(init?.body)) as WireRequest
           expect(serialized.messages[0]).toEqual(taskTemplate.messages[0])
           expect(serialized.tools).toEqual(taskTemplate.tools)
           expect(serialized.max_tokens).toBe(model.maxTokens)
@@ -298,8 +299,8 @@ test('Feature8 live 38–39: 两段会话按各自的真实文件和历史接续
     browserSecretPath: join(temporary, 'browser-auth.json'), modelAuthPath: join(temporary, 'auth.json'),
     workspacePath: join(temporary, 'workspaces.json'), webSettingsPath: join(temporary, 'settings.json'),
     modelOptions: { fetch: async (url, init) => {
-      const body = JSON.parse(String(init?.body))
-      if (!String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) requests.push(body)
+      const body = fixtureRequest(url, String(init?.body))
+      if (!String(body.messages[0]?.content).startsWith('你是会话标题生成器。')) requests.push(body as WireRequest)
       return globalThis.fetch(url, init)
     } },
   })

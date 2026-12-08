@@ -1,3 +1,4 @@
+import { fixtureReply, fixtureRequest } from './model-wire'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -195,9 +196,9 @@ test('MCP 网页按需披露、目录刷新和掉线恢复，依照调用编号�
   await new Promise<void>(resolve => remote.listen(0, '127.0.0.1', resolve))
   let backend: Awaited<ReturnType<typeof mcpTestServer>> | undefined
   try {
-    const model = observeMcpModelRequests(async (_url, options) => {
+    const model = observeMcpModelRequests(async (url, options) => {
       if (String(options?.body).includes('你是会话标题生成器。')) return new Response('', { status: 400 })
-      const body = JSON.parse(String(options?.body)) as McpModelRequest
+      const body = fixtureRequest(url, String(options?.body)) as McpModelRequest
       const lastMessage = body.messages.at(-1)
       const issueNumber = Number(body.messages.slice().reverse().find(message => message.role === 'user')?.content?.match(/Issue (\d+)/)?.[1])
       const selected = body.tools?.find(tool => tool.function.name === toolName)
@@ -213,8 +214,7 @@ test('MCP 网页按需披露、目录刷新和掉线恢复，依照调用编号�
       } else {
         delta = { content: `模型读取到：${lastMessage?.content}` }
       }
-      const chunk = { id: 'test', model: 'deepseek-flash', created: 1, choices: [{ index: 0, delta, finish_reason: 'tool_calls' in delta ? 'tool_calls' : 'stop' }] }
-      return new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+      return fixtureReply(url, delta, 'tool_calls' in delta ? 'tool_calls' : 'stop', { id: 'test' })
     })
     const requests = model.requests
     backend = await mcpTestServer({ modelOptions: { fetch: model.fetch } })

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { WebServer } from '@agent-learning/server'
 import { expect, test, type Page } from './chinese-fixture'
 import { readLiveKey } from './live-key'
+import { fixtureRequest } from './model-wire'
 import { addWorkspace, authorize, observe, saveKey, seedSession } from './test-utils'
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
@@ -16,7 +17,7 @@ type RecordedMessage = {
   tool_call_id?: string
   tool_calls?: { id: string; function: { name: string; arguments: string } }[]
 }
-type ChatRequest = { model: string; tools?: unknown[]; messages: RecordedMessage[] }
+type ChatRequest = { model: string; tools?: unknown; messages: RecordedMessage[] }
 type Observed = ReturnType<typeof observe>
 
 function editor(page: Page) {
@@ -38,8 +39,8 @@ async function useLiveChat(page: Page, keyFile: string, run: (observed: Observed
     workspacePath: join(directory, 'workspaces.json'), webSettingsPath: join(directory, 'settings.json'),
     skillHome: join(directory, 'skill-home'), globalContextDirectory: join(directory, 'global-context'),
     modelOptions: { fetch: async (url, init) => {
-      const body: ChatRequest = JSON.parse(String(init?.body))
-      if (body.tools?.length) requests.push(body)
+      const body: ChatRequest = fixtureRequest(url, String(init?.body))
+      if (Array.isArray(body.tools) && body.tools.length) requests.push(body)
       return globalThis.fetch(url, init)
     } },
   })

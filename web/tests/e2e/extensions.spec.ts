@@ -1,3 +1,4 @@
+import { fixtureReply } from './model-wire'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,14 +14,13 @@ test('Feature 4 草稿和正式会话处理 ping，正式工具卡使用实际�
     port: 0, directoryPicker: async () => cwd, skillHome: join(root, 'home'), globalContextDirectory: root,
     modelAuthPath: join(root, 'auth.json'), browserSecretPath: join(root, 'browser.json'),
     sessionPath: join(root, 'sessions.sqlite'), workspacePath: join(root, 'workspaces.json'), webSettingsPath: join(root, 'settings.json'),
-    modelOptions: { fetch: async (_url, options) => {
+    modelOptions: { fetch: async (url, options) => {
       if (String(options?.body).includes('你是会话标题生成器。')) return new Response('', { status: 400 })
       requests.push(String(options?.body))
       const first = requests.length === 1
       const delta = first ? { tool_calls: [{ index: 0, id: 'edit-1', function: { name: 'edit',
         arguments: JSON.stringify({ path: 'original.txt', edits: [{ oldText: 'before', newText: 'after' }] }) } }] } : { content: '完成' }
-      const chunk = { id: 'test', model: 'deepseek-flash', created: 1, choices: [{ index: 0, delta, finish_reason: first ? 'tool_calls' : 'stop' }] }
-      return new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+      return fixtureReply(url, delta, first ? 'tool_calls' : 'stop', { id: 'test' })
     } },
   })
   try {

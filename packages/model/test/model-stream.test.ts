@@ -6,7 +6,7 @@ import * as modelApi from '../src/index.js'
 import type { ModelInfo } from '../src/index.js'
 
 const selected: ModelInfo = {
-  id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'openai-completions', contextWindow: 1_000_000, maxTokens: 65_536,
+  id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'anthropic-messages', contextWindow: 1_000_000, maxTokens: 65_536,
 }
 const context = { messages: [{ role: 'user' as const, content: '  你好\n第二行  ', timestamp: 1 }] }
 const credentials = { readApiKey: async () => 'test-private-key' }
@@ -25,6 +25,64 @@ function response(chunks: unknown[], done = true) {
   })
 }
 
+function messagesStart(usage: Record<string, number> = {}) {
+  return { type: 'message_start', message: { id: 'response-1', type: 'message', role: 'assistant', model: 'reported-model', content: [], usage } }
+}
+
+function messagesEnd(stop_reason = 'end_turn', usage?: Record<string, number>) {
+  return [{ type: 'message_delta', delta: { stop_reason }, ...(usage && { usage }) }, { type: 'message_stop' }]
+}
+
+function blockStart(index: number, content_block: Record<string, unknown>) {
+  return { type: 'content_block_start', index, content_block }
+}
+
+function blockDelta(index: number, delta: Record<string, unknown>) {
+  return { type: 'content_block_delta', index, delta }
+}
+
+function blockStop(index: number) {
+  return { type: 'content_block_stop', index }
+}
+
+function textFrames(text: string, index = 0) {
+  return [blockStart(index, { type: 'text', text: '' }), blockDelta(index, { type: 'text_delta', text }), blockStop(index)]
+}
+
+function thinkingFrames(thinking: string, signature: string, index = 0) {
+  return [blockStart(index, { type: 'thinking', thinking: '', signature: '' }), blockDelta(index, { type: 'thinking_delta', thinking }),
+    blockDelta(index, { type: 'signature_delta', signature }), blockStop(index)]
+}
+
+function toolStart(index: number, id: string, name: string, input: Record<string, unknown> = {}) {
+  return blockStart(index, { type: 'tool_use', id, name, input })
+}
+
+function toolDelta(index: number, partial_json: string) {
+  return blockDelta(index, { type: 'input_json_delta', partial_json })
+}
+
+type MessagesEvent = { type: string; [field: string]: unknown }
+
+function messagesSse(event: MessagesEvent) {
+  return `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
+}
+
+function messagesResponse(events: MessagesEvent[]) {
+  return new Response(events.map(messagesSse).join(''), { headers: { 'content-type': 'text/event-stream' } })
+}
+
+function requestKey(init: RequestInit) {
+  const headers = new Headers(init.headers)
+  return headers.get('x-api-key') ?? headers.get('authorization')?.replace(/^Bearer /, '')
+}
+
+function toolResultBlock(id: string, text: string) {
+  return { type: 'tool_result', tool_use_id: id, content: text }
+}
+
+type WireMessage = { role: string; content: string | { type: string; id?: string; tool_use_id?: string; text?: string }[] }
+
 function liveResponse() {
   let controller!: ReadableStreamDefaultController<Uint8Array>
   let signal!: AbortSignal
@@ -36,7 +94,7 @@ function liveResponse() {
   }) as typeof fetch
   return {
     fetcher,
-    send(value: unknown) { controller.enqueue(encoder.encode(`data: ${JSON.stringify(value)}\n\n`)) },
+    send(...values: MessagesEvent[]) { controller.enqueue(encoder.encode(values.map(messagesSse).join(''))) },
     heartbeat() { controller.enqueue(encoder.encode(': keep-alive\n\n')) },
     end() { controller.close() },
     fail() { controller.error(new Error('private upstream failure test-private-key')) },
@@ -53,34 +111,51 @@ async function consume(stream: ReturnType<typeof modelApi.stream>) {
 
 afterEach(() => vi.useRealTimers())
 
-describe('Model single SDK stream', () => {
+it('routes DeepSeek Flash through Messages and reports the response usage', async () => {
+  const requests: { origin: string; pathname: string; method: string | undefined }[] = []
+  const run = modelApi.createModelStream(credentials, { fetch: async (url, init) => {
+    const { origin, pathname } = new URL(String(url))
+    requests.push({ origin, pathname, method: init?.method })
+    return messagesResponse([messagesStart({ input_tokens: 12, cache_read_input_tokens: 30, cache_creation_input_tokens: 7, output_tokens: 0 }),
+      ...textFrames('hello'), ...messagesEnd('end_turn', { output_tokens: 3 })])
+  } })
+  const model = modelApi.findModel('deepseek-flash')!
+  const { result } = await consume(run(model, context))
+
+  expect(requests).toEqual([{ origin: 'https://api.deepseek.com', pathname: '/anthropic/v1/messages', method: 'POST' }])
+  expect(model.api).toBe('anthropic-messages')
+  expect(result).toMatchObject({ api: 'anthropic-messages', stopReason: 'stop', content: [{ type: 'text', text: 'hello' }], usage: { input: 49, output: 3 } })
+})
+
+describe('DeepSeek Flash Messages', () => {
   it.each([false, true])('fills only missing results per batch without mutating history (next user: %s)', async nextUser => {
     const call = (id: string): modelApi.ToolCall => ({ type: 'toolCall', id, name: 'read', arguments: { path: id } })
     const turn: modelApi.AssistantMessage = { role: 'assistant', api: selected.api, provider: selected.provider, model: selected.id, timestamp: 1,
-      stopReason: 'toolUse', content: [{ type: 'thinking', thinking: '保留思考' }, call('read'), call('bash'), call('write')] }
+      stopReason: 'toolUse', content: [{ type: 'thinking', thinking: '保留思考', thinkingSignature: 'signed' }, call('read'), call('bash'), call('write')] }
     const result = (id: string, text: string, isError = false): modelApi.ToolResultMessage => ({ role: 'toolResult', toolCallId: id, toolName: 'read', content: [{ type: 'text', text }], isError, timestamp: 1 })
-    const history: modelApi.ModelContext['messages'] = [turn, { role: 'system', content: '穿插系统消息', timestamp: 1 }, result('read', '真实文件'), result('bash', '真实取消', true),
+    const history: modelApi.ModelContext['messages'] = [...context.messages, turn, { role: 'system', content: '穿插系统消息', timestamp: 1 }, result('read', '真实文件'), result('bash', '真实取消', true),
       { ...turn, content: [call('read'), call('write')] }, result('read', '新一批真实文件'), ...(nextUser ? context.messages : [])]
     const original = structuredClone(history)
-    const requests: any[] = []
+    const requests: WireMessage[][] = []
     const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
       requests.push(JSON.parse(String(init!.body)).messages)
-      return response([chunk({ content: 'ok' }, 'stop')])
+      return messagesResponse([messagesStart(), ...textFrames('ok'), ...messagesEnd()])
     } })
     for (let i = 0; i < 2; i++) await consume(run(selected, { messages: history, tools: [{ name: 'read', description: 'Read text', parameters: Type.Object({}) }] }))
     const expected = [
-      { role: 'assistant', reasoning_content: '保留思考' },
-      { role: 'tool', tool_call_id: 'read', content: '真实文件' },
-      { role: 'tool', tool_call_id: 'bash', content: '真实取消' },
-      { role: 'tool', tool_call_id: 'write', content: 'No result provided' },
-      { role: 'system', content: '穿插系统消息' },
+      { role: 'user' },
+      { role: 'assistant', content: [{ type: 'thinking', thinking: '保留思考', signature: 'signed' },
+        ...['read', 'bash', 'write'].map(id => ({ type: 'tool_use', id }))] },
+      { role: 'user', content: [toolResultBlock('read', '真实文件'), toolResultBlock('bash', '真实取消'), toolResultBlock('write', 'No result provided')] },
+      { role: 'system', content: [{ type: 'text', text: '穿插系统消息' }] },
       { role: 'assistant' },
-      { role: 'tool', tool_call_id: 'read', content: '新一批真实文件' },
-      { role: 'tool', tool_call_id: 'write', content: 'No result provided' },
-      ...(nextUser ? [{ role: 'user', content: '  你好\n第二行  ' }] : []),
     ]
-    expect(requests[0]).toMatchObject(expected)
-    expect(requests[0]).toHaveLength(expected.length)
+    expect(requests[0].slice(0, expected.length)).toMatchObject(expected)
+    const tail = requests[0].slice(expected.length)
+    expect(tail.every(message => message.role === 'user')).toBe(true)
+    expect(tail.flatMap(message => typeof message.content === 'string' ? [] : message.content.filter(block => block.type === 'tool_result')))
+      .toMatchObject([toolResultBlock('read', '新一批真实文件'), toolResultBlock('write', 'No result provided')])
+    expect(JSON.stringify(tail).includes('第二行')).toBe(nextUser)
     expect(requests[1]).toEqual(requests[0])
     expect(history).toEqual(original)
   })
@@ -92,15 +167,13 @@ describe('Model single SDK stream', () => {
     }]
     const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
       payload = JSON.parse(String(init!.body))
-      return response([chunk({ content: 'ok' }, 'stop')])
+      return messagesResponse([messagesStart(), ...textFrames('ok'), ...messagesEnd()])
     } })
     const { result } = await consume(run(selected, { ...context, tools }))
     expect(result.stopReason).toBe('stop')
-    expect(payload!.tools).toEqual([{
-      type: 'function', function: {
-        name: 'lookup', description: 'Find a record by key',
-        parameters: { type: 'object', properties: { key: { type: 'string' }, count: { type: 'number' } }, required: ['key'] },
-      },
+    expect(payload!.tools).toMatchObject([{
+      name: 'lookup', description: 'Find a record by key',
+      input_schema: { type: 'object', properties: { key: { type: 'string' }, count: { type: 'number' } }, required: ['key'] },
     }])
   })
 
@@ -108,7 +181,7 @@ describe('Model single SDK stream', () => {
     let payload: Record<string, unknown> | undefined
     const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
       payload = JSON.parse(String(init!.body))
-      return response([chunk({ content: 'ok' }, 'stop')])
+      return messagesResponse([messagesStart(), ...textFrames('ok'), ...messagesEnd()])
     } })
     await consume(run(selected, { ...context, tools: [] }))
     expect(payload).not.toHaveProperty('tools')
@@ -124,24 +197,30 @@ describe('Model single SDK stream', () => {
     expect(modelApi.findModel(selected.id)!.name).toBe('DeepSeek Flash')
   })
 
+  it.each(['off', 'low', 'high', 'max'] as const)('uses the Flash Messages request shape for %s thinking', async reasoningEffort => {
+    let request: Record<string, unknown> | undefined
+    const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
+      request = JSON.parse(String(init?.body))
+      return messagesResponse([messagesStart(), ...messagesEnd()])
+    } })
+    expect((await run(selected, context, { reasoningEffort }).result()).stopReason).toBe('stop')
+    expect(request?.thinking).toEqual({ type: reasoningEffort === 'off' ? 'disabled' : 'enabled' })
+    expect(request?.output_config).toEqual(reasoningEffort === 'off' ? undefined : { effort: reasoningEffort })
+    expect(request?.max_tokens).toBe(selected.maxTokens)
+  })
+
   it('sends fixed settings and exact history once, emits all blocks, and shares its final result', async () => {
     const requests: { url: string; init: RequestInit }[] = []
     const run = modelApi.createModelStream(credentials, { fetch: (async (url, init) => {
       requests.push({ url: String(url), init: init! })
-      return response([
-        chunk({ reasoning_content: '先想' }),
-        chunk({ content: '你好' }),
-        chunk({ tool_calls: [{ index: 0, id: 'call-1', type: 'function', function: { name: 'read', arguments: '{"a":' } }] }),
-        chunk({ tool_calls: [{ index: 0, function: { arguments: '1}' } }] }),
-        chunk({}, 'tool_calls'),
-        { id: 'response-1', model: 'reported-model', choices: [], usage: { prompt_tokens: 12, completion_tokens: 7, total_tokens: 19 } },
-      ])
+      return messagesResponse([messagesStart({ input_tokens: 12 }), ...thinkingFrames('先想', 'new-signature'), ...textFrames('你好', 1),
+        toolStart(2, 'call-1', 'read'), toolDelta(2, '{"a":'), toolDelta(2, '1}'), blockStop(2), ...messagesEnd('tool_use', { output_tokens: 7 })])
     }) as typeof fetch })
     const input = {
       systemPrompt: 'system instruction',
       messages: [
         context.messages[0],
-        { role: 'assistant' as const, content: [{ type: 'thinking' as const, thinking: 'old hidden thought' }, { type: 'text' as const, text: 'old reply' }], api: selected.api, provider: selected.provider, model: selected.id, stopReason: 'stop' as const, timestamp: 2 },
+        { role: 'assistant' as const, content: [{ type: 'thinking' as const, thinking: 'old hidden thought', thinkingSignature: 'reasoning_content' }, { type: 'text' as const, text: 'old reply' }], api: 'openai-completions' as const, provider: selected.provider, model: selected.id, stopReason: 'stop' as const, timestamp: 2 },
         { role: 'user' as const, content: [{ type: 'text' as const, text: 'next question' }], timestamp: 3 },
       ],
     }
@@ -150,16 +229,17 @@ describe('Model single SDK stream', () => {
     expect(stream.result()).toBe(resultPromise)
     const { events, result } = await consume(stream)
     expect(requests).toHaveLength(1)
-    expect(requests[0].url).toBe('https://api.deepseek.com/chat/completions')
-    expect(new Headers(requests[0].init.headers).get('authorization')).toBe('Bearer test-private-key')
+    expect(new URL(requests[0].url)).toMatchObject({ origin: 'https://api.deepseek.com', pathname: '/anthropic/v1/messages' })
+    expect(requestKey(requests[0].init)).toBe('test-private-key')
     const payload = JSON.parse(requests[0].init.body as string)
-    expect(payload).toMatchObject({ model: 'deepseek-flash', stream: true, thinking: { type: 'enabled' }, reasoning_effort: 'high', max_tokens: 65_536, stream_options: { include_usage: true } })
-    expect(payload.messages).toEqual([
-      { role: 'system', content: 'system instruction' },
-      { role: 'user', content: '  你好\n第二行  ' },
-      { role: 'assistant', content: 'old reply' },
-      { role: 'user', content: 'next question' },
+    expect(payload).toMatchObject({ model: 'deepseek-flash', stream: true, thinking: { type: 'enabled' }, output_config: { effort: 'high' }, max_tokens: 65_536 })
+    expect(JSON.stringify(payload.system)).toContain('system instruction')
+    expect(payload.messages.map((message: { role: string }) => message.role)).toEqual(['user', 'assistant', 'user'])
+    expect(payload.messages[1].content).toEqual([
+      { type: 'thinking', thinking: 'old hidden thought', signature: '' }, { type: 'text', text: 'old reply' },
     ])
+    expect(JSON.stringify(payload.messages)).toContain(JSON.stringify('  你好\n第二行  '))
+    expect(JSON.stringify(payload.messages)).toContain('next question')
     expect(JSON.stringify(payload)).not.toContain('test-private-key')
     expect(payload).not.toHaveProperty('tools')
     expect(events.map((event) => event.type)).toEqual([
@@ -167,7 +247,7 @@ describe('Model single SDK stream', () => {
       'text_end', 'toolcall_start', 'toolcall_delta', 'toolcall_delta', 'toolcall_end', 'done',
     ])
     expect(result.content).toEqual([
-      { type: 'thinking', thinking: '先想', thinkingSignature: 'reasoning_content' },
+      { type: 'thinking', thinking: '先想', thinkingSignature: 'new-signature' },
       { type: 'text', text: '你好' },
       { type: 'toolCall', id: 'call-1', name: 'read', arguments: { a: 1 } },
     ])
@@ -175,12 +255,11 @@ describe('Model single SDK stream', () => {
     expect(result.durationMs).toBeGreaterThanOrEqual(0)
     expect(await resultPromise).toBe(result)
     expect(events.at(-1)).toEqual({ type: 'done', reason: 'toolUse', message: result })
-    const starts = events.filter((event) => 'partial' in event)
-    expect(starts.every((event) => 'partial' in event && event.partial === result)).toBe(true)
+    expect(events.filter(event => event.type === 'text_delta')).toMatchObject([{ delta: '你好' }])
   })
 
-  it.each([['stop', 'stop'], ['length', 'length'], ['tool_calls', 'toolUse']])('maps %s to %s without fabricated usage', async (finish, reason) => {
-    const run = modelApi.createModelStream(credentials, { fetch: async () => response([chunk({ content: 'a' }), chunk({}, finish)]) })
+  it.each([['end_turn', 'stop'], ['max_tokens', 'length'], ['tool_use', 'toolUse']])('maps %s to %s without fabricated usage', async (finish, reason) => {
+    const run = modelApi.createModelStream(credentials, { fetch: async () => messagesResponse([messagesStart(), ...textFrames('a'), ...messagesEnd(finish)]) })
     const { events, result } = await consume(run(selected, context))
     expect(result.stopReason).toBe(reason)
     expect(result).not.toHaveProperty('usage')
@@ -188,19 +267,22 @@ describe('Model single SDK stream', () => {
   })
 
   it('keeps only reported usage fields', async () => {
-    const run = modelApi.createModelStream(credentials, { fetch: async () => response([chunk({}, 'stop'), { choices: [], usage: { prompt_tokens: 4 } }]) })
-    expect((await consume(run(selected, context))).result.usage).toEqual({ input: 4 })
+    const run = modelApi.createModelStream(credentials, { fetch: async () => messagesResponse([messagesStart({ input_tokens: 4 }), ...messagesEnd()]) })
+    const { result } = await consume(run(selected, context))
+    expect(result.usage?.input).toBe(4)
+    expect(result.usage).not.toHaveProperty('output')
   })
 
-  it('treats optional null stream fields as absent instead of an invalid tool request', async () => {
-    const run = modelApi.createModelStream(credentials, { fetch: async () => response([
-      chunk({ role: 'assistant', content: null, reasoning_content: null, tool_calls: null }),
-      chunk({ content: 'answer', tool_calls: null }), chunk({}, 'stop'),
+  it('preserves usage when the Messages tail omits or nulls input fields', async () => {
+    const [tail, stop] = messagesEnd('end_turn', { output_tokens: 1 })
+    const run = modelApi.createModelStream(credentials, { fetch: async () => messagesResponse([
+      messagesStart({ input_tokens: 3, cache_read_input_tokens: 2 }), ...textFrames('answer'),
+      { ...tail, usage: { ...tail.usage, input_tokens: null, cache_read_input_tokens: null } }, stop,
     ]) })
-    expect((await consume(run(selected, context))).result).toMatchObject({ stopReason: 'stop', content: [{ type: 'text', text: 'answer' }] })
+    expect((await consume(run(selected, context))).result).toMatchObject({ stopReason: 'stop', content: [{ type: 'text', text: 'answer' }], usage: { input: 5, output: 1 } })
   })
 
-  it.each(['data: {invalid private text\n\n', 'data: {"error":{"message":"test-private-key private text"}}\n\n'])('sanitizes malformed SSE and streamed provider errors', async (body) => {
+  it.each(['event: message_start\ndata: {invalid private text\n\n', 'event: error\ndata: {"type":"error","error":{"message":"test-private-key private text"}}\n\n'])('sanitizes malformed SSE and streamed provider errors', async (body) => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     try {
       const run = modelApi.createModelStream(credentials, { fetch: async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } }) })
@@ -214,8 +296,8 @@ describe('Model single SDK stream', () => {
   })
 
   it.each(['', '  ', '{}', '{"a":true,"b":[null,1]}', '[]', 'null', '"x"', '1', 'false', '{"a":"\\q"}', '{"a":"raw\nline"}', '{"a":1'])('strictly finalizes tool arguments %j', async (argumentsText) => {
-    const run = modelApi.createModelStream(credentials, { fetch: async () => response([
-      chunk({ tool_calls: [{ index: 0, id: 'a', type: 'function', function: { name: 'unknown', arguments: argumentsText } }] }), chunk({}, 'tool_calls'),
+    const run = modelApi.createModelStream(credentials, { fetch: async () => messagesResponse([messagesStart(),
+      toolStart(0, 'a', 'unknown'), toolDelta(0, argumentsText), blockStop(0), ...messagesEnd('tool_use'),
     ]) })
     const { events, result } = await consume(run(selected, context))
     const tool = result.content[0]
@@ -234,18 +316,17 @@ describe('Model single SDK stream', () => {
     expect(result.stopReason).toBe('toolUse')
   })
 
-  it('groups interleaved calls by index then ID, retaining and later filling empty identifiers', async () => {
-    const run = modelApi.createModelStream(credentials, { fetch: async () => response([
-      chunk({ tool_calls: [{ index: 0, type: 'function', function: { arguments: '{"a":' } }, { index: 1, id: 'second', type: 'function', function: { name: 'two', arguments: '{"b":' } }] }),
-      chunk({ tool_calls: [{ index: 0, id: 'first', function: { name: 'one', arguments: '1}' } }, { id: 'second', function: { arguments: '2}' } }] }),
-      chunk({ tool_calls: [{ index: 2, type: 'function', function: { name: 'empty', arguments: '{}' } }] }),
-      chunk({}, 'tool_calls'),
+  it('groups interleaved tool deltas by block index and preserves completed starting input', async () => {
+    const run = modelApi.createModelStream(credentials, { fetch: async () => messagesResponse([messagesStart(),
+      toolStart(0, 'first', 'one'), toolDelta(0, '{"a":'), toolStart(1, 'second', 'two'), toolDelta(1, '{"b":'),
+      toolDelta(0, '1}'), blockStop(0), toolDelta(1, '2}'), blockStop(1),
+      toolStart(2, 'third', 'read', { path: 'note.txt' }), blockStop(2), ...messagesEnd('tool_use'),
     ]) })
     const { result } = await consume(run(selected, context))
     expect(result.content).toEqual([
       { type: 'toolCall', id: 'first', name: 'one', arguments: { a: 1 } },
       { type: 'toolCall', id: 'second', name: 'two', arguments: { b: 2 } },
-      { type: 'toolCall', id: '', name: 'empty', arguments: {} },
+      { type: 'toolCall', id: 'third', name: 'read', arguments: { path: 'note.txt' } },
     ])
   })
 
@@ -254,13 +335,13 @@ describe('Model single SDK stream', () => {
     const providers: string[] = []
     const headers: string[] = []
     const run = modelApi.createModelStream({ readApiKey: async provider => { providers.push(provider); return key } }, { fetch: (async (_url, init) => {
-      headers.push(new Headers(init!.headers).get('authorization')!)
+      headers.push(requestKey(init!)!)
       key = 'new-key'
-      return response([chunk({}, 'stop')])
+      return messagesResponse([messagesStart(), ...messagesEnd()])
     }) as typeof fetch })
     await consume(run(selected, context))
     await consume(run(selected, context))
-    expect(headers).toEqual(['Bearer old-key', 'Bearer new-key'])
+    expect(headers).toEqual(['old-key', 'new-key'])
     expect(providers).toEqual(['deepseek', 'deepseek'])
   })
 
@@ -313,8 +394,9 @@ describe('Model single SDK stream', () => {
     expect(JSON.stringify(result)).not.toMatch(/test-private-key|1100000|1048576/)
   })
 
-  it.each([null, 'content_filter', 'network_error', 'unknown'])('fails missing or unsupported finish reason %s while preserving text', async (finish) => {
-    const run = modelApi.createModelStream(credentials, { fetch: async () => response([chunk({ content: 'partial' }, finish)]) })
+  it.each([undefined, 'refusal', 'network_error', 'unknown'])('fails missing or unsupported finish reason %s while preserving text', async (finish) => {
+    const ending = finish === undefined ? [{ type: 'message_stop' }] : messagesEnd(finish)
+    const run = modelApi.createModelStream(credentials, { fetch: async () => messagesResponse([messagesStart(), ...textFrames('partial'), ...ending]) })
     const { events, result } = await consume(run(selected, context))
     expect(result).toMatchObject({ stopReason: 'error', content: [{ type: 'text', text: 'partial' }] })
     expect(events.at(-1)?.type).toBe('error')
@@ -328,14 +410,16 @@ describe('Model single SDK stream', () => {
     expect((await iterator.next()).value.type).toBe('start')
     let settled = false
     void stream.result().then(() => { settled = true })
-    upstream.send(chunk({ content: 'partial', tool_calls: [{ index: 0, id: 'tool', function: { name: 'read', arguments: '{"a":' } }] }, 'stop'))
-    for (let index = 0; index < 4; index++) await iterator.next()
+    upstream.send(messagesStart({ input_tokens: 7 }), ...textFrames('partial'), toolStart(1, 'tool', 'read'), toolDelta(1, '{"a":'), blockStop(1),
+      { type: 'message_delta', delta: { stop_reason: 'tool_use' } })
+    for (let index = 0; index < 6; index++) await iterator.next()
     expect(settled).toBe(false)
     upstream.fail()
     const rest = []
     for await (const event of { [Symbol.asyncIterator]: () => iterator }) rest.push(event)
     const result = await stream.result()
     expect(result.stopReason).toBe('error')
+    expect(result.usage?.input).toBe(7)
     expect(result.content[0]).toEqual({ type: 'text', text: 'partial' })
     expect(result.content[1]).toMatchObject({ type: 'toolCall', arguments: {}, argumentsError: expect.stringContaining('{"a":') })
     expect(rest.at(-1)?.type).toBe('error')
@@ -347,7 +431,7 @@ describe('Model single SDK stream', () => {
     const stream = modelApi.createModelStream(credentials, { fetch: upstream.fetcher })(selected, context)
     const iterator = stream[Symbol.asyncIterator]()
     expect((await iterator.next()).value.type).toBe('start')
-    upstream.send(chunk({ content: 'kept' }, 'stop'))
+    upstream.send(messagesStart(), ...textFrames('kept'), { type: 'message_delta', delta: { stop_reason: 'end_turn' } })
     expect((await iterator.next()).value.type).toBe('text_start')
     expect((await iterator.next()).value.type).toBe('text_delta')
     upstream.failWithAbort()
@@ -360,22 +444,16 @@ describe('Model single SDK stream', () => {
   })
 
   it('keeps distinct text and thinking intervals in their output order around tool calls', async () => {
-    const run = modelApi.createModelStream(credentials, { fetch: async () => response([
-      chunk({ content: 'A' }),
-      chunk({ tool_calls: [{ index: 0, id: 'call', function: { name: 'read', arguments: '{"a":' } }] }),
-      chunk({ content: 'B' }),
-      chunk({ reasoning_content: 'think' }),
-      chunk({ content: 'C' }),
-      chunk({ tool_calls: [{ index: 0, function: { arguments: '1}' } }] }),
-      chunk({ content: 'D' }),
-      chunk({}, 'tool_calls'),
+    const run = modelApi.createModelStream(credentials, { fetch: async () => messagesResponse([messagesStart(),
+      ...textFrames('A'), toolStart(1, 'call', 'read'), toolDelta(1, '{"a":'), toolDelta(1, '1}'), blockStop(1),
+      ...textFrames('B', 2), ...thinkingFrames('think', 'signed', 3), ...textFrames('C', 4), ...textFrames('D', 5), ...messagesEnd('tool_use'),
     ]) })
     const { events, result } = await consume(run(selected, context))
     expect(result.content).toEqual([
       { type: 'text', text: 'A' },
       { type: 'toolCall', id: 'call', name: 'read', arguments: { a: 1 } },
       { type: 'text', text: 'B' },
-      { type: 'thinking', thinking: 'think', thinkingSignature: 'reasoning_content' },
+      { type: 'thinking', thinking: 'think', thinkingSignature: 'signed' },
       { type: 'text', text: 'C' },
       { type: 'text', text: 'D' },
     ])
@@ -390,12 +468,12 @@ describe('Model single SDK stream', () => {
     const stream = modelApi.createModelStream(credentials, { fetch: upstream.fetcher })(selected, context)
     const iterator = stream[Symbol.asyncIterator]()
     expect((await iterator.next()).value.type).toBe('start')
-    upstream.send(chunk({ reasoning_content: 'thought' }))
+    upstream.send(messagesStart(), blockStart(0, { type: 'thinking', thinking: '', signature: '' }), blockDelta(0, { type: 'thinking_delta', thinking: 'thought' }))
     expect((await iterator.next()).value.type).toBe('thinking_start')
     expect((await iterator.next()).value.type).toBe('thinking_delta')
-    upstream.send(chunk({ content: 'answer' }))
+    upstream.send(blockStop(0), ...textFrames('answer', 1))
     const transition = (await iterator.next()).value
-    upstream.send(chunk({}, 'stop'))
+    upstream.send(...messagesEnd())
     upstream.end()
     const rest = []
     for await (const event of { [Symbol.asyncIterator]: () => iterator }) rest.push(event)
@@ -406,19 +484,21 @@ describe('Model single SDK stream', () => {
   })
 
   it('preserves deltas when producer progress leads the event consumer', async () => {
-    const run = modelApi.createModelStream(credentials, { fetch: async () => response([chunk({ content: 'A' }), chunk({ content: 'B' }), chunk({}, 'stop')]) })
+    const run = modelApi.createModelStream(credentials, { fetch: async () => messagesResponse([messagesStart(),
+      blockStart(0, { type: 'text', text: '' }), blockDelta(0, { type: 'text_delta', text: 'A' }), blockDelta(0, { type: 'text_delta', text: 'B' }), blockStop(0), ...messagesEnd(),
+    ]) })
     const stream = run(selected, context)
     await stream.result()
     const { events } = await consume(stream)
     expect(events.filter((event) => event.type === 'text_delta').map((event) => event.delta)).toEqual(['A', 'B'])
-    expect(events.find((event) => event.type === 'start')!.partial.content).toEqual([{ type: 'text', text: 'AB' }])
+    expect((await stream.result()).content).toEqual([{ type: 'text', text: 'AB' }])
   })
 
   it('aborts before request preparation and during generation with a single aborted result', async () => {
     const before = new AbortController()
     before.abort()
     let calls = 0
-    const run = modelApi.createModelStream(credentials, { fetch: async () => { calls++; return response([]) } })
+    const run = modelApi.createModelStream(credentials, { fetch: async () => { calls++; return messagesResponse([]) } })
     const first = await consume(run(selected, context, { signal: before.signal }))
     expect(first.result.stopReason).toBe('aborted')
     expect(calls).toBe(0)
@@ -428,7 +508,7 @@ describe('Model single SDK stream', () => {
     const stream = modelApi.createModelStream(credentials, { fetch: upstream.fetcher })(selected, context, { signal: controller.signal })
     const iterator = stream[Symbol.asyncIterator]()
     expect((await iterator.next()).value.type).toBe('start')
-    upstream.send(chunk({ content: 'kept' }))
+    upstream.send(messagesStart(), blockStart(0, { type: 'text', text: '' }), blockDelta(0, { type: 'text_delta', text: 'kept' }))
     expect((await iterator.next()).value.type).toBe('text_start')
     expect((await iterator.next()).value.type).toBe('text_delta')
     controller.abort()
@@ -439,10 +519,32 @@ describe('Model single SDK stream', () => {
     expect(remaining.filter((event) => event.type === 'error')).toHaveLength(1)
   })
 
+  it('can be cancelled while the key lookup is still pending', async () => {
+    const lookup = Promise.withResolvers<string>()
+    const started = Promise.withResolvers<void>()
+    const controller = new AbortController()
+    const fetcher = vi.fn<typeof fetch>()
+    const run = modelApi.createModelStream({ readApiKey: () => { started.resolve(); return lookup.promise } }, { fetch: fetcher })
+    const execution = consume(run(selected, context, { signal: controller.signal }))
+    let result: Awaited<typeof execution> | undefined
+    void execution.then(settled => { result = settled })
+    await started.promise
+
+    try {
+      controller.abort()
+      await vi.waitFor(() => expect(result?.result.stopReason).toBe('aborted'), { timeout: 500 })
+      expect(result?.events.map(event => event.type)).toEqual(['error'])
+      expect(fetcher).not.toHaveBeenCalled()
+    } finally {
+      lookup.resolve('test-private-key')
+      await execution
+    }
+  })
+
   it('cancels its SDK response reader when a protocol error ends an open body', async () => {
     let cancelled = false
     const run = modelApi.createModelStream(credentials, { fetch: async () => new Response(new ReadableStream({
-      start(controller) { controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk({ content: 42 }))}\n\n`)) },
+      start(controller) { controller.enqueue(encoder.encode(messagesSse(messagesStart()) + 'event: content_block_delta\ndata: {bad event\n\n')) },
       cancel() { cancelled = true },
     }), { headers: { 'content-type': 'text/event-stream' } }) })
     const { events, result } = await consume(run(selected, context))
@@ -451,20 +553,31 @@ describe('Model single SDK stream', () => {
     await vi.waitFor(() => expect(cancelled).toBe(true))
   })
 
+  it('does not release a tool batch if a malformed frame follows message_stop', async () => {
+    const frames = [messagesStart(), toolStart(0, 'read-1', 'read', { path: 'note.txt' }), blockStop(0), ...messagesEnd('tool_use')]
+    const raw = frames.map(messagesSse).join('') + 'event: content_block_delta\ndata: {broken private payload\n\n'
+    const run = modelApi.createModelStream(credentials, { fetch: async () => new Response(raw, { headers: { 'content-type': 'text/event-stream' } }) })
+    const { events, result } = await consume(run(selected, context))
+
+    expect(result.stopReason).toBe('error')
+    expect(events.filter(event => event.type === 'done' || event.type === 'error').map(event => event.type)).toEqual(['error'])
+    expect(JSON.stringify(result)).not.toContain('broken private payload')
+  })
+
   it('allows sustained generation beyond the SDK default ten-minute timeout and waits for usage', async () => {
     vi.useFakeTimers()
     const upstream = liveResponse()
     const stream = modelApi.createModelStream(credentials, { fetch: upstream.fetcher })(selected, context)
     const iterator = stream[Symbol.asyncIterator]()
     expect((await iterator.next()).value.type).toBe('start')
+    upstream.send(messagesStart(), blockStart(0, { type: 'text', text: '' }))
+    expect((await iterator.next()).value.type).toBe('text_start')
     for (let index = 0; index < 4; index++) {
       await vi.advanceTimersByTimeAsync(240_000)
-      upstream.send(chunk({ content: 'a' }))
-      if (index === 0) expect((await iterator.next()).value.type).toBe('text_start')
+      upstream.send(blockDelta(0, { type: 'text_delta', text: 'a' }))
       expect((await iterator.next()).value.type).toBe('text_delta')
     }
-    upstream.send(chunk({}, 'stop'))
-    upstream.send({ choices: [], usage: { completion_tokens: 4 } })
+    upstream.send(blockStop(0), ...messagesEnd('end_turn', { output_tokens: 4 }))
     upstream.end()
     for await (const _event of { [Symbol.asyncIterator]: () => iterator }) { /* drain */ }
     expect(await stream.result()).toMatchObject({ stopReason: 'stop', content: [{ type: 'text', text: 'aaaa' }], usage: { output: 4 } })
@@ -477,7 +590,7 @@ describe('Model single SDK stream', () => {
     const stream = modelApi.createModelStream(credentials, { fetch: upstream.fetcher })(selected, context)
     const iterator = stream[Symbol.asyncIterator]()
     expect((await iterator.next()).value.type).toBe('start')
-    upstream.send(chunk({ content: 'finished body' }, 'stop'))
+    upstream.send(messagesStart(), ...textFrames('finished body'), { type: 'message_delta', delta: { stop_reason: 'end_turn' } })
     await iterator.next()
     await iterator.next()
     await vi.advanceTimersByTimeAsync(300_000)
@@ -490,7 +603,7 @@ describe('Model single SDK stream', () => {
 
   it('does not invent empty content blocks, and rejects an unsupported model before network access', async () => {
     let calls = 0
-    const run = modelApi.createModelStream(credentials, { fetch: async () => { calls++; return response([chunk({ content: '', reasoning_content: '' }), chunk({}, 'stop')]) } })
+    const run = modelApi.createModelStream(credentials, { fetch: async () => { calls++; return messagesResponse([messagesStart(), ...messagesEnd()]) } })
     const empty = await consume(run(selected, context))
     expect(empty.result.content).toEqual([])
     expect(empty.events.map((event) => event.type)).toEqual(['start', 'done'])
@@ -500,42 +613,34 @@ describe('Model single SDK stream', () => {
     expect(calls).toBe(1)
   })
 
-  it('keeps duplicate IDs under different indices visible for whole-batch validation', async () => {
-    const run = modelApi.createModelStream(credentials, { fetch: async () => response([
-      chunk({ tool_calls: [{ index: 0, id: 'same', function: { name: 'read', arguments: '{}' } }] }),
-      chunk({ tool_calls: [{ index: 1, id: 'same', function: { name: 'write', arguments: '{}' } }] }),
-      chunk({}, 'tool_calls'),
+  it('rejects duplicate tool IDs under different block indices before the batch can run', async () => {
+    const run = modelApi.createModelStream(credentials, { fetch: async () => messagesResponse([messagesStart(),
+      toolStart(0, 'same', 'read'), blockStop(0), toolStart(1, 'same', 'write'), blockStop(1), ...messagesEnd('tool_use'),
     ]) })
-    const { result } = await consume(run(selected, context))
-    expect(result.stopReason).toBe('toolUse')
-    expect(result.content).toEqual([
-      { type: 'toolCall', id: 'same', name: 'read', arguments: {} },
-      { type: 'toolCall', id: 'same', name: 'write', arguments: {} },
-    ])
+    const { events, result } = await consume(run(selected, context))
+    expect(result.stopReason).toBe('error')
+    expect(events.some(event => event.type === 'done')).toBe(false)
   })
 
-  it('fails the model response when an indexed call changes its ID mid-stream', async () => {
-    const run = modelApi.createModelStream(credentials, { fetch: async () => response([
-      chunk({ tool_calls: [{ index: 0, id: 'first', function: { name: 'read', arguments: '{' } }] }),
-      chunk({ tool_calls: [{ index: 0, id: 'changed', function: { arguments: '}' } }] }, 'tool_calls'),
+  it('fails the model response when a tool start reuses an open block index', async () => {
+    const run = modelApi.createModelStream(credentials, { fetch: async () => messagesResponse([messagesStart(),
+      toolStart(0, 'first', 'read'), toolDelta(0, '{'), toolStart(0, 'changed', 'write'), toolDelta(0, '}'), blockStop(0), ...messagesEnd('tool_use'),
     ]) })
     const { result } = await consume(run(selected, context))
     expect(result.stopReason).toBe('error')
-    expect(result.errorMessage).toContain('编号')
+    expect(result.errorMessage).toBeTruthy()
   })
 
   it('preserves tool and final-answer reasoning in the next user turn', async () => {
     const requests: Record<string, unknown>[] = []
     const replies = [
-      [chunk({ reasoning_content: 'decide to read' }), chunk({
-        tool_calls: [{ index: 0, id: 'read-1', function: { name: 'read', arguments: '{"path":"notes.txt"}' } }],
-      }, 'tool_calls')],
-      [chunk({ reasoning_content: 'read result understood' }), chunk({ content: 'Read it.' }, 'stop')],
-      [chunk({ content: 'Follow-up answered.' }, 'stop')],
+      [...thinkingFrames('decide to read', 'tool-signature'), toolStart(1, 'read-1', 'read', { path: 'notes.txt' }), blockStop(1), ...messagesEnd('tool_use')],
+      [...thinkingFrames('read result understood', 'answer-signature'), ...textFrames('Read it.', 1), ...messagesEnd()],
+      [...textFrames('Follow-up answered.'), ...messagesEnd()],
     ]
     const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
       requests.push(JSON.parse(String(init!.body)))
-      return response(replies.shift()!)
+      return messagesResponse([messagesStart(), ...replies.shift()!])
     } })
     const tools = [{ name: 'read', description: 'Read text', parameters: Type.Object({ path: Type.String() }) }]
     const first = (await consume(run(selected, { ...context, tools }))).result
@@ -550,18 +655,18 @@ describe('Model single SDK stream', () => {
     expect(requests[1]).not.toHaveProperty('tools')
     expect(requests[1].messages).toMatchObject([
       { role: 'user' },
-      { role: 'assistant', tool_calls: [{ id: 'read-1' }] },
-      { role: 'tool', tool_call_id: 'read-1', content: 'file content' },
+      { role: 'assistant', content: [{ type: 'thinking', thinking: 'decide to read', signature: 'tool-signature' }, { type: 'tool_use', id: 'read-1', input: { path: 'notes.txt' } }] },
+      { role: 'user', content: [toolResultBlock('read-1', 'file content')] },
     ])
-    expect(requests[1].messages).not.toEqual(expect.arrayContaining([expect.objectContaining({ reasoning_content: expect.anything() })]))
     expect(requests[2]).toHaveProperty('tools')
     expect(requests[2].messages).toMatchObject([
       { role: 'user' },
-      { role: 'assistant', reasoning_content: 'decide to read', tool_calls: [{ id: 'read-1' }] },
-      { role: 'tool', tool_call_id: 'read-1', content: 'file content' },
-      { role: 'assistant', content: 'Read it.', reasoning_content: 'read result understood' },
-      { role: 'user', content: 'Next question' },
+      { role: 'assistant', content: [{ type: 'thinking', thinking: 'decide to read', signature: 'tool-signature' }, { type: 'tool_use', id: 'read-1' }] },
+      { role: 'user', content: [toolResultBlock('read-1', 'file content')] },
+      { role: 'assistant', content: [{ type: 'thinking', thinking: 'read result understood', signature: 'answer-signature' }, { type: 'text', text: 'Read it.' }] },
+      { role: 'user' },
     ])
+    expect(JSON.stringify(requests[2].messages)).toContain('Next question')
   })
 
   it('times out the first response wait at five minutes and aborts the transport without retry', async () => {
@@ -600,14 +705,15 @@ describe('Model single SDK stream', () => {
     const iterator = stream[Symbol.asyncIterator]()
     expect((await iterator.next()).value.type).toBe('start')
     await vi.advanceTimersByTimeAsync(240_000)
-    upstream.send(chunk({ content: 'A' }))
+    upstream.send(messagesStart(), blockStart(0, { type: 'text', text: '' }), blockDelta(0, { type: 'text_delta', text: 'A' }))
     expect((await iterator.next()).value.type).toBe('text_start')
     expect((await iterator.next()).value.type).toBe('text_delta')
     await vi.advanceTimersByTimeAsync(240_000)
-    upstream.send(chunk({ content: 'B' }))
+    upstream.send(blockDelta(0, { type: 'text_delta', text: 'B' }))
     expect((await iterator.next()).value.type).toBe('text_delta')
     await vi.advanceTimersByTimeAsync(240_000)
     upstream.heartbeat()
+    upstream.send({ type: 'ping' })
     await vi.advanceTimersByTimeAsync(59_999)
     expect(upstream.aborted()).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
@@ -646,26 +752,67 @@ it('replays foreign tool calls into DeepSeek with paired normalized IDs and no f
     ],
     tools: [{ name: 'read', description: '', parameters: Type.Object({ path: Type.String() }) }],
   }
-  let sent: { role: string; content: string; reasoning_content?: string; tool_calls?: { id: string }[]; tool_call_id?: string }[] = []
+  let sent: WireMessage[] = []
   await consume(modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
     sent = JSON.parse(String(init?.body)).messages
-    return response([chunk({ content: 'seen' }), chunk({}, 'stop')])
+    return messagesResponse([messagesStart(), ...textFrames('seen'), ...messagesEnd()])
   } })(selected, history))
-  expect(sent[0].reasoning_content).toBe('')
-  expect(sent[0].tool_calls?.[0].id).toMatch(/^[a-zA-Z0-9_-]{1,40}$/)
-  expect(sent[1]).toMatchObject({ tool_call_id: sent[0].tool_calls?.[0].id, content: 'note contents' })
+  expect(JSON.stringify(sent)).not.toContain('foreign-reasoning')
+  const assistant = sent[0].content
+  const tool = typeof assistant === 'string' ? undefined : assistant.find(block => block.type === 'tool_use')
+  expect(tool).toMatchObject({ type: 'tool_use', id: expect.stringMatching(/^[a-zA-Z0-9_-]{1,64}$/) })
+  expect(sent[1]).toMatchObject({ role: 'user', content: [toolResultBlock(tool!.id!, 'note contents')] })
   expect(history.messages[1]).toMatchObject({ toolCallId: calls[0].id })
+})
+
+it('replays uploaded and tool-result images from an old Flash Chat Completions session', async () => {
+  const upload = { type: 'image' as const, mimeType: 'image/png' as const, data: 'AAAA' }
+  const toolImage = { ...upload, data: 'BBBB' }
+  const history: modelApi.ModelContext = {
+    messages: [
+      { role: 'user', timestamp: 1, content: [{ type: 'text', text: 'uploaded diagram' }, upload] },
+      { role: 'assistant', api: 'openai-completions', provider: 'deepseek', model: selected.id, timestamp: 2, stopReason: 'toolUse', content: [
+        { type: 'thinking', thinking: 'old hidden thought', thinkingSignature: 'reasoning_content' },
+        { type: 'toolCall', id: 'read-img', name: 'read', arguments: { path: 'photo.png' } },
+      ] },
+      { role: 'toolResult', toolCallId: 'read-img', toolName: 'read', isError: false, timestamp: 3,
+        content: [{ type: 'text', text: 'read photo' }, toolImage] },
+      { role: 'user', content: 'describe both images', timestamp: 4 },
+    ],
+  }
+  const original = structuredClone(history)
+  let sent: WireMessage[] = []
+  const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
+    sent = JSON.parse(String(init?.body)).messages
+    return messagesResponse([messagesStart(), ...textFrames('seen'), ...messagesEnd()])
+  } })
+  expect((await run(selected, history).result()).stopReason).toBe('stop')
+  expect(sent.slice(0, 2)).toMatchObject([
+    { role: 'user', content: [{ type: 'text', text: 'uploaded diagram' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: upload.data } }] },
+    { role: 'assistant', content: [{ type: 'thinking', thinking: 'old hidden thought', signature: '' },
+      { type: 'tool_use', id: 'read-img', name: 'read', input: { path: 'photo.png' } }] },
+  ])
+  const tail = sent.slice(2)
+  expect(tail[0]).toMatchObject({ role: 'user', content: expect.arrayContaining([
+    expect.objectContaining({ type: 'tool_result', tool_use_id: 'read-img', content: [
+      { type: 'text', text: 'read photo' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: toolImage.data } },
+    ] }),
+  ]) })
+  expect(JSON.stringify(tail)).toContain('describe both images')
+  expect(JSON.stringify(sent)).not.toContain('reasoning_content')
+  expect(history).toEqual(original)
 })
 
 it('keeps both upload and read paths when DeepSeek Pro replays an image-bearing Flash conversation', async () => {
   const model = modelApi.findModel('deepseek-v4-pro')!
+  expect(model.api).toBe('openai-completions')
   const uploadPath = '/attachment-store/screenshot'
   const readPath = '/workspace/read.png'
   const image = { type: 'image' as const, mimeType: 'image/png' as const, data: 'AAAA' }
   const history: modelApi.ModelContext = {
     messages: [
       { role: 'user', timestamp: 1, content: [{ type: 'text', text: uploadPath }, image] },
-      { role: 'assistant', api: selected.api, provider: selected.provider, model: selected.id, timestamp: 2,
+      { role: 'assistant', api: 'openai-completions', provider: selected.provider, model: selected.id, timestamp: 2,
         stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'read-image', name: 'read', arguments: { path: readPath } }] },
       { role: 'toolResult', toolCallId: 'read-image', toolName: 'read', isError: false, timestamp: 3,
         content: [{ type: 'text', text: readPath }, image] },
@@ -674,11 +821,14 @@ it('keeps both upload and read paths when DeepSeek Pro replays an image-bearing 
     tools: [{ name: 'read', description: '', parameters: Type.Object({ path: Type.String() }) }],
   }
   const requests: { model: string; messages: { role: string; content: unknown; tool_call_id?: string; tool_calls?: { id: string }[] }[] }[] = []
-  const { result } = await consume(modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
+  const paths: string[] = []
+  const { result } = await consume(modelApi.createModelStream(credentials, { fetch: async (url, init) => {
+    paths.push(new URL(String(url)).pathname)
     requests.push(JSON.parse(String(init?.body)))
     return response([chunk({ content: '已继续' }, 'stop')])
   } })(model, history))
   expect(result).toMatchObject({ model: model.id, stopReason: 'stop', content: [{ type: 'text', text: '已继续' }] })
+  expect(paths).toEqual(['/chat/completions'])
   expect(requests[0].model).toBe('deepseek-v4-pro')
   const transcript = JSON.stringify(requests[0].messages)
   expect(transcript).not.toContain('image_url')
@@ -871,7 +1021,7 @@ const responsesText = [
   { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'partial' },
 ]
 const routes = [
-  [selected, [chunk({ content: 'partial' })]],
+  [selected, [messagesStart(), blockStart(0, { type: 'text', text: '' }), blockDelta(0, { type: 'text_delta', text: 'partial' })]],
   [modelApi.findModel('chat-latest', 'openai')!, responsesText],
   [modelApi.findModel('kimi-k3', 'moonshotai-cn')!, [chunk({ content: 'partial' })]],
   [modelApi.findModel('claude-sonnet-5-5', 'anthropic')!, [
@@ -1002,11 +1152,16 @@ it('classifies a socket closed after sending the Gemini request and before respo
 
 it.each([selected, modelApi.findModel('kimi-k3', 'moonshotai-cn')!])('observes HTTP metadata and raw chunks before consumption for $provider', async model => {
   const timeline: string[] = []
-  const packets = [chunk({ content: '早' }), chunk({ content: '上' }), chunk({}, 'stop')]
+  const messages = model.api === 'anthropic-messages'
+  const messagesPackets = [messagesStart(), blockStart(0, { type: 'text', text: '' }), blockDelta(0, { type: 'text_delta', text: '早' }),
+    blockDelta(0, { type: 'text_delta', text: '上' }), blockStop(0), ...messagesEnd()]
+  const chatPackets = [chunk({ content: '早' }), chunk({ content: '上' }), chunk({}, 'stop')]
+  const packets = messages ? messagesPackets : chatPackets
+  const frames = messages ? messagesPackets.map(messagesSse).join('') : chatPackets.map(packet => `data: ${JSON.stringify(packet)}\n\n`).join('') + 'data: [DONE]\n\n'
   const body = new ReadableStream<Uint8Array>({
     pull(reader) {
       timeline.push('body')
-      reader.enqueue(encoder.encode(packets.map(packet => `data: ${JSON.stringify(packet)}\n\n`).join('') + 'data: [DONE]\n\n'))
+      reader.enqueue(encoder.encode(frames))
       reader.close()
     },
   }, { highWaterMark: 0 })
@@ -1025,13 +1180,13 @@ it.each([selected, modelApi.findModel('kimi-k3', 'moonshotai-cn')!])('observes H
   } })
   expect(raw).toEqual(packets)
   expect(timeline.slice(0, 2)).toEqual(['http', 'body'])
-  expect(timeline.indexOf('raw:1')).toBeLessThan(timeline.indexOf('text:早'))
-  expect(timeline.indexOf('raw:2')).toBeLessThan(timeline.indexOf('text:上'))
+  expect(timeline.indexOf(messages ? 'raw:3' : 'raw:1')).toBeLessThan(timeline.indexOf('text:早'))
+  expect(timeline.indexOf(messages ? 'raw:4' : 'raw:2')).toBeLessThan(timeline.indexOf('text:上'))
 })
 
 it('takes a per-delta snapshot for message Hooks even when the consumer is behind', async () => {
-  const stream = modelApi.createModelStream(credentials, { fetch: async () => response([
-    chunk({ content: '早' }), chunk({ content: '上' }), chunk({}, 'stop'),
+  const stream = modelApi.createModelStream(credentials, { fetch: async () => messagesResponse([messagesStart(),
+    blockStart(0, { type: 'text', text: '' }), blockDelta(0, { type: 'text_delta', text: '早' }), blockDelta(0, { type: 'text_delta', text: '上' }), blockStop(0), ...messagesEnd(),
   ]) })(selected, context, { snapshotPartials: true })
   await stream.result()
   const { events } = await consume(stream)
