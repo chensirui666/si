@@ -1,15 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionStore, type ConversationMessage } from '@agent-learning/coding-agent'
 import { WebServer } from '@agent-learning/server'
 import { expect, test, type Page } from './chinese-fixture'
-import { readLiveKey } from './live-key'
+import { readLiveKey, readZaiLiveKey } from './live-key'
 import { addWorkspace, authorize, observe, saveKey, seedSession } from './test-utils'
 
 const keyFile = process.env.DEEPSEEK_LIVE_KEY_FILE
-test.skip(!keyFile, '未提供 DEEPSEEK_LIVE_KEY_FILE')
+const zaiKeyFile = process.env.ZAI_LIVE_KEY_FILE
 test.setTimeout(240_000)
 
 type SavedCheck = (store: SessionStore, rootId: string) => void
@@ -19,7 +19,8 @@ type Setup = {
   send(prompt: string): Promise<() => Promise<string>>
 }
 
-async function live(page: Page, scenario: (setup: Setup) => Promise<SavedCheck>) {
+async function live(page: Page, scenario: (setup: Setup) => Promise<SavedCheck>,
+  saveProvider = async () => saveKey(page, await readLiveKey(keyFile!))) {
   const root = await mkdtemp(join(tmpdir(), 'si-subagent-live-'))
   const cwd = join(root, 'workspace'), home = join(root, 'home'), sessionPath = join(root, 'sessions.sqlite')
   const server = new WebServer({
@@ -34,7 +35,7 @@ async function live(page: Page, scenario: (setup: Setup) => Promise<SavedCheck>)
     const observed = observe(page)
     await authorize(page, (await server.start()).authUrl)
     const workspace = await addWorkspace(page)
-    await saveKey(page, await readLiveKey(keyFile!))
+    await saveProvider()
     const rootId = await seedSession(page, observed, workspace)
     const verify = await scenario({ cwd, home, send: async prompt => {
       const from = observed.updates.length
@@ -60,7 +61,7 @@ async function live(page: Page, scenario: (setup: Setup) => Promise<SavedCheck>)
   }
 }
 
-function calls(messages: readonly ConversationMessage[], name: 'subagent' | 'team') {
+function calls(messages: readonly ConversationMessage[], name: string) {
   return messages.flatMap(entry => entry.message.role === 'assistant' ? entry.message.content.flatMap((block, index) =>
     block.type === 'toolCall' && block.name === name ? [{
       id: block.id, args: block.arguments,
@@ -69,6 +70,7 @@ function calls(messages: readonly ConversationMessage[], name: 'subagent' | 'tea
 }
 
 test('59 DeepSeek Flash 按注册角色审查文件，并沿原子会话继续', async ({ page }) => {
+  test.skip(!keyFile, '未提供 DEEPSEEK_LIVE_KEY_FILE')
   await live(page, async ({ home, cwd, send }) => {
     const marker = 'missing-negative-' + randomUUID().slice(0, 8)
     const implementation = join(cwd, 'normalize.ts')
@@ -113,6 +115,7 @@ test('59 DeepSeek Flash 按注册角色审查文件，并沿原子会话继续',
 })
 
 test('60 DeepSeek Flash 前台并行，侦查用 team 把独有识别码交给审查', async ({ page }) => {
+  test.skip(!keyFile, '未提供 DEEPSEEK_LIVE_KEY_FILE')
   await live(page, async ({ cwd, send }) => {
     const marker = 'survey-' + randomUUID()
     await writeFile(join(cwd, 'scout-input.txt'), marker + '\n')
@@ -151,5 +154,68 @@ reviewer 的任务：第一步立即用前台 bash 运行 touch reviewer-ready; 
       expect(JSON.stringify(delegated[0]?.result)).toContain('reviewer')
       expect(JSON.stringify(delegated[0]?.result)).toContain(marker)
     }
+  })
+})
+
+test('真实网页聊天委派个人 scout 搜索函数和测试', async ({ page }, testInfo) => {
+  test.skip(!zaiKeyFile, '未提供 ZAI_LIVE_KEY_FILE')
+  await live(page, async ({ home, cwd, send }) => {
+    const marker = 'negative-' + randomUUID().slice(0, 8)
+    await copyFile(new URL('../../../resources/subagents/scout.md', import.meta.url), join(home, '.si', 'agents', 'scout.md'))
+    await writeFile(join(cwd, 'numbers.ts'), '// 数值工具\n\nexport function clampToZero(value: number) { return Math.max(0, value) }\n')
+    await writeFile(join(cwd, 'floor.spec.ts'), [
+      "import assert from 'node:assert/strict'",
+      "import { clampToZero } from './numbers.ts'",
+      '',
+      '// 负数归零',
+      `assert.equal(clampToZero(-19), 0, '${marker}')`,
+      '',
+    ].join('\n'))
+
+    const picker = page.getByRole('combobox', { name: '模型', exact: true })
+    await picker.click()
+    await page.getByRole('dialog', { name: '选择模型' }).getByRole('button', { name: 'GLM-5.3-Flash', exact: true }).click()
+    await expect(picker).toHaveText('GLM-5.3-Flash')
+    const effort = page.getByRole('combobox', { name: '推理强度', exact: true })
+    await effort.click()
+    await page.getByRole('option', { name: '高', exact: true }).click()
+    await expect(effort).toHaveText('高')
+
+    const prompt = '请交给个人角色 scout，找出 clampToZero 的定义和对应的现有测试。请汇总它找到的路径:行号，并引用定义和测试断言原文。'
+    const finished = await send(prompt)
+    const answer = await finished()
+    const locations = ['numbers.ts:3', 'floor.spec.ts:5']
+    for (const evidence of [...locations, marker]) expect(answer).toContain(evidence)
+    await expect(page.locator('.message-item-assistant').last()).toContainText(marker)
+
+    return (store, rootId) => {
+      const root = store.loadSession(rootId)!
+      const children = store.listSubagents(rootId)
+      expect(children).toHaveLength(1)
+      const scout = store.loadSession(children[0]!.id)!
+      expect(scout.summary.subagent?.role).toMatchObject({ name: 'scout', source: 'user' })
+      expect(root.runs).toContainEqual(expect.objectContaining({
+        provider: 'zai', modelId: 'glm-5.3-flash', reasoningEffort: 'high', status: 'completed',
+      }))
+      expect(scout.runs).toMatchObject([{
+        provider: 'zai', modelId: 'glm-5.3-flash', reasoningEffort: 'low', status: 'completed',
+      }])
+      const delegation = store.listDelegations(rootId).find(entry => entry.items.some(item => item.sessionId === scout.summary.id))
+      expect(delegation).toMatchObject({ finished: true, items: [{ sessionId: scout.summary.id, name: 'scout', status: 'completed' }] })
+      const dispatched = calls(root.messages, 'subagent').find(call => call.id === delegation?.call.toolCallId)
+      expect(dispatched).toMatchObject({ args: { action: 'run' }, result: { role: 'toolResult', toolCallId: dispatched?.id, isError: false } })
+      for (const evidence of [...locations, marker]) expect(delegation!.items[0]!.output).toContain(evidence)
+      const evidenceCall = ['grep', 'read'].flatMap(name => calls(scout.messages, name).map(call => ({ name, ...call })))
+        .find(call => call.result?.role === 'toolResult' && !call.result.isError && JSON.stringify(call.result).includes(marker))
+      expect(evidenceCall).toBeDefined()
+      testInfo.annotations.push({ type: '验收证据', description: `scout 使用 ${evidenceCall!.name}，返回 ${locations.join('、')}，测试原文包含 ${marker}` })
+    }
+  }, async () => {
+    const url = new URL('/api/providers/zai', page.url())
+    const apiKey = await readZaiLiveKey(zaiKeyFile!)
+    const response = await page.request.put(url.href, { data: { apiKey } }).catch(() => {
+      throw new Error('智谱 API Key 保存失败，内容已省略')
+    })
+    expect(response.status()).toBe(200)
   })
 })

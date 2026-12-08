@@ -24,6 +24,9 @@ async function readKeyFile(path: string, parse: (contents: string) => string) {
 }
 
 export const readLiveKey = (path: string) => readKeyFile(path, parseLiveKey)
+export const readZaiLiveKey = (path: string) => readKeyFile(path, contents =>
+  parseKey(contents, /^\s*(?:export\s+)?(?:ZAI_API_KEY|GLM)\s*=\s*(.*?)\s*$/m,
+    '真实智谱凭据文件需要非空的 ZAI_API_KEY 或 GLM 变量，内容已省略'))
 export const readGitHubMcpKey = (path: string) => readKeyFile(path, contents =>
   parseKey(contents, /^\s*(?:export\s+)?(?:GitHub|GitHub_TOKEN|GitHub_MCP_TOKEN|GitHub_PAT)\s*=\s*(.*?)\s*$/im,
     'GitHub 凭据文件需要非空的 GitHub 或 GITHUB_MCP_TOKEN 变量，内容已省略'))

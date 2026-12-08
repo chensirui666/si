@@ -1,4 +1,4 @@
-import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SessionStore } from '@agent-learning/coding-agent'
@@ -105,6 +105,53 @@ it('02 缺少项目角色开关的旧工作区仍可用，项目角色默认关�
   await settle(app, id, denied)
   expect(provider.exchanges).toHaveLength(2)
   expect((await app.snapshot(id)).subagents ?? []).toEqual([])
+}, 15000)
+
+it('个人 scout 用 GLM 低档只读搜索并回报行号，通用子 Agent 沿用主会话高档', async () => {
+  const { app, directory, id, requestNumber } = await setup()
+  const path = rolePath(personal(directory), 'scout')
+  await mkdir(dirname(path), { recursive: true })
+  await copyFile(new URL('../../../resources/subagents/scout.md', import.meta.url), path)
+  await writeFile(join(directory, 'normalize.ts'), '// 实现\nexport function normalize(value: number) { return Math.max(0, value) }\n')
+  await writeFile(join(directory, 'normalize.test.ts'), "// 测试\nimport { normalize } from './normalize'\nexpect(normalize(-1)).toBe(0)\n")
+
+  const task = '查找 normalize 的定义和现有测试'
+  const delegate = { action: 'run', task, background: false }
+  await app.accept(id, 'scout-unavailable', '使用个人 scout 搜索代码')
+  toolCall(await requestNumber(1), 'subagent', { ...delegate, agent: 'scout', agentScope: 'user' })
+  const unavailable = await requestNumber(2)
+  expect(result(unavailable, 'subagent')).toContain('子 Agent 角色模型不可用或不唯一：zai/glm-5.3-flash')
+  await settle(app, id, unavailable)
+  expect((await app.snapshot(id)).subagents ?? []).toEqual([])
+
+  await app.saveKey('zai')
+  const selection = { provider: 'zai', modelId: 'glm-5.3-flash', reasoningEffort: 'high' } as const
+  expect((await app.call('/api/model-selection', { ...selection, sessionId: id }, 'PUT')).status).toBe(200)
+  await app.accept(id, 'scout-search', '先用 scout 查找定义和测试，再交给通用子 Agent', selection)
+  const parent = await requestNumber(3)
+  expect(parent.body).toMatchObject({ model: 'glm-5.3-flash', reasoning_effort: 'high' })
+  expect(roleCatalog(parent)).toMatch(/^- scout：.+/)
+  toolCall(parent, 'subagent', { ...delegate, agent: 'scout' })
+
+  const scout = await requestNumber(4)
+  expect(scout.body).toMatchObject({ model: 'glm-5.3-flash', reasoning_effort: 'low' })
+  const tools = scout.body.tools as { function: { name: string } }[]
+  expect(tools.map(tool => tool.function.name).sort()).toEqual(['find', 'grep', 'ls', 'read', 'team'])
+  toolCall(scout, 'grep', { pattern: 'normalize', glob: '*.ts' })
+  const matches = await requestNumber(5)
+  const evidence = result(matches, 'grep')
+  expect(evidence).toContain('normalize.ts:2: export function normalize')
+  expect(evidence).toContain('normalize.test.ts:3: expect(normalize(-1)).toBe(0)')
+  finish(matches, '定义在 normalize.ts:2，测试在 normalize.test.ts:3。')
+
+  const followup = await requestNumber(6)
+  expect(result(followup, 'subagent')).toContain('定义在 normalize.ts:2，测试在 normalize.test.ts:3。')
+  toolCall(followup, 'subagent', delegate)
+  const generic = await requestNumber(7)
+  expect(generic.body).toMatchObject({ model: 'glm-5.3-flash', reasoning_effort: 'high' })
+  finish(generic)
+  await settle(app, id, await requestNumber(8))
+  expect((await app.snapshot(id)).subagents).toContainEqual(expect.objectContaining({ name: 'scout', status: 'completed' }))
 }, 15000)
 
 it('03 启用项目角色后默认采用项目版，明确指定 user 时采用个人版', async () => {
