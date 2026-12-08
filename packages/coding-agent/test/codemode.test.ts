@@ -247,10 +247,11 @@ it('12 keeps an accepted background Bash job under the session after timeout', a
 it.each([false, true])('13/14 restores honest state when SQLite rejects a checkpoint, failure after write %s', async afterWrite => {
   const fixture = await setup('await tools.write({path:"notes.txt", content:"new"}); return "done";',
     { failCheckpoint: afterWrite ? 'UPDATE' : 'INSERT' })
-  await writeFile(join(fixture.cwd, 'notes.txt'), 'original')
   await fixture.start()
   const history = await fixture.idle()
-  expect(await readFile(join(fixture.cwd, 'notes.txt'), 'utf8')).toBe(afterWrite ? 'new' : 'original')
+  const target = join(fixture.cwd, 'notes.txt')
+  if (afterWrite) expect(await readFile(target, 'utf8')).toBe('new')
+  else await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
   expect(fixture.requests).toHaveLength(1)
   expect(history.nestedToolCalls).toEqual(afterWrite ? [expect.objectContaining({ status: 'unknown', argumentsPreview: expect.objectContaining({ path: 'notes.txt' }) })] : undefined)
   const snapshot = (await fixture.session.subscribe(AbortSignal.timeout(200)).next()).value

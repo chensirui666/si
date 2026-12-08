@@ -35,8 +35,8 @@ const context: ModelContext = {
 - read：读取本地 UTF-8 文本或 PNG、JPEG、WebP 图片。文本可按行读取，图片超出发送大小时尝试等比缩小。
 - bash：在当前工作目录执行 Bash 命令，默认前台限时 240 秒。传入 background: true 可在后台运行。
 - process：列出当前会话的后台 Bash 任务，按编号查状态、读日志或停止。
-- edit：通过精确匹配原文来修改文件，一次调用可修改同一文件中多处互不重叠的内容。
-- write：创建或完整覆盖文本文件。
+- edit：Use read first, then make one or more non-overlapping text replacements.
+- write：Create or fully overwrite a text file. Use read before overwriting an existing file and again if it changes.
 - find：按通配规则查找文件或目录，返回相对于搜索目录的路径。
 - grep：搜索文件内容，返回文件路径、行号、命中文本及可选的上下文。长行返回命中附近的片段和可直接交给 read 的参数。
 - ls：列出目录的直接子项，包括隐藏项。目录名以 / 结尾。

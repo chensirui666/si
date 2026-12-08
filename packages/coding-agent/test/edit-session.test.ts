@@ -21,17 +21,21 @@ async function setup(calls: AssistantMessage['content'], hook?: (event: Extensio
   const summary = { id: 'edit-session', workspaceId: 'workspace', name: 'Edit test', createdAt: new Date().toISOString() }
   store.save(summary.id, { summary })
   const requests: ModelContext[] = []
+  let readCalls: AssistantMessage['content'] = []
   const tools = () => createTools(runtime, { web_search: async () => '', web_fetch: async () => '' }, cwd)
   const session = new AgentSession({
     resolveDirectory: async () => cwd, skillHome: cwd, persistence: { store, summary },
     tools,
-    ...(hook && { extensions: [{ path: 'edit-hook', entry(api) { api.on('tool_call', hook) } }] }),
+    ...(hook && { extensions: [{ path: 'edit-hook', entry(api) {
+      api.on('tool_call', event => { if (event.toolName === 'edit') return hook(event) })
+    } }] }),
     stream(model, context) {
       requests.push(context)
-      const reason = requests.length === 1 ? 'toolUse' : 'stop'
+      const next = (readCalls.length ? [readCalls, calls] : [calls])[requests.length - 1]
+      const reason = next ? 'toolUse' : 'stop'
       const message: AssistantMessage = {
         role: 'assistant', api: model.api, provider: model.provider, model: model.id, timestamp: 1, stopReason: reason,
-        content: reason === 'toolUse' ? calls : [{ type: 'text', text: 'done' }],
+        content: next ?? [{ type: 'text', text: 'done' }],
       }
       return { result: async () => message, async *[Symbol.asyncIterator]() { yield { type: 'done', reason, message } } }
     },
@@ -44,12 +48,13 @@ async function setup(calls: AssistantMessage['content'], hook?: (event: Extensio
   })
   return {
     cwd, tools,
-    async run() {
+    async run(paths: string[] = []) {
+      readCalls = paths.map((path, index) => ({ type: 'toolCall', id: `setup-read-${index}`, name: 'read', arguments: { path } }))
       expect(await session.submit({ clientMessageId: 'first', modelId: 'deepseek-flash', text: 'Edit the fixtures' }))
         .toMatchObject({ kind: 'message' })
       await vi.waitFor(() => expect(session.activeRunId).toBeUndefined(), { timeout: 4000 })
-      expect(requests).toHaveLength(2)
-      const results = requests[1].messages.filter(message => message.role === 'toolResult')
+      expect(requests).toHaveLength(readCalls.length ? 3 : 2)
+      const results = requests.at(-1)!.messages.filter(message => message.role === 'toolResult' && !message.toolCallId.startsWith('setup-read-'))
       return { history: store.loadSession(summary.id)!, results }
     },
   }
@@ -82,13 +87,14 @@ it('prepares edit arguments before extensions and pairs the results with their o
   })
   const names = ['json', 'object', 'legacy', 'conflict', 'bad-field', 'bad-switch', 'blocked', 'redirect', 'bad-rewrite', 'actual']
   await Promise.all(names.map(name => writeFile(join(cwd, name + '.txt'), 'before\n')))
-  const { history, results } = await run()
+  const { history, results } = await run(names.map(name => name + '.txt'))
 
   expect(Object.fromEntries(seen.map(({ id, args }) => [id, args]))).toEqual(
     Object.fromEntries(['json', 'object', 'legacy', 'blocked', 'redirect', 'bad-rewrite'].map(id =>
       [id, { path: id + '.txt', edits: [edit] }])),
   )
-  expect(history.messages.find(entry => entry.message.role === 'assistant')?.message).toMatchObject({ content: calls })
+  expect(history.messages.find(entry => entry.message.role === 'assistant' &&
+    entry.message.content.some(block => block.type === 'toolCall' && block.id === 'json'))?.message).toMatchObject({ content: calls })
   expect(results.map(result => result.toolCallId)).toEqual(names.slice(0, -1))
   expect(results.map(result => result.isError)).toEqual([false, false, false, true, true, true, true, false, true])
   expect(resultText(results[3])).toContain('冲突')
@@ -122,7 +128,7 @@ it('uses the edit declaration after argument preparation in a session without ex
   const { cwd, run } = await setup(calls)
   await writeFile(join(cwd, 'array-json.txt'), 'before')
   await writeFile(join(cwd, 'object-json.txt'), 'before')
-  const { results } = await run()
+  const { results } = await run(['array-json.txt', 'object-json.txt'])
 
   expect(results).toMatchObject([{ toolCallId: 'array-json', isError: false }, { toolCallId: 'object-json', isError: true }])
   expect(resultText(results[1])).toContain('不符合声明')
@@ -186,7 +192,7 @@ it('prepares Code Mode edit arguments and uses the child ID for execution and de
   })
   await writeFile(join(cwd, 'updated.txt'), 'before')
   await writeFile(join(cwd, 'protected.txt'), 'before')
-  const { history, results } = await run()
+  const { history, results } = await run(['updated.txt', 'protected.txt'])
 
   expect(seen).toEqual([
     { id: 'program/1', args: { path: 'updated.txt', edits: [edit] } },

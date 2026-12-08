@@ -18,8 +18,11 @@ test('Feature 4 草稿和正式会话处理 ping，正式工具卡使用实际�
       if (String(options?.body).includes('你是会话标题生成器。')) return new Response('', { status: 400 })
       requests.push(String(options?.body))
       const first = requests.length === 1
-      const delta = first ? { tool_calls: [{ index: 0, id: 'edit-1', function: { name: 'edit',
-        arguments: JSON.stringify({ path: 'original.txt', edits: [{ oldText: 'before', newText: 'after' }] }) } }] } : { content: '完成' }
+      const delta = first ? { tool_calls: [
+        { index: 0, id: 'read-1', function: { name: 'read', arguments: JSON.stringify({ path: 'actual.txt' }) } },
+        { index: 1, id: 'edit-1', function: { name: 'edit',
+          arguments: JSON.stringify({ path: 'original.txt', edits: [{ oldText: 'before', newText: 'after' }] }) } },
+      ] } : { content: '完成' }
       return fixtureReply(url, delta, first ? 'tool_calls' : 'stop', { id: 'test' })
     } },
   })
@@ -37,8 +40,10 @@ test('Feature 4 草稿和正式会话处理 ping，正式工具卡使用实际�
         si.on('before_agent_start', () => ({
           message: { customType: 'test', content: '隐藏附加指令', display: false }
         }))
-        si.on('tool_call', event => { event.input.path = 'actual.txt' })
-        si.on('tool_result', () => ({ isError: true, content: [{ type: 'text', text: '扩展改写结果' }] }))
+        si.on('tool_call', event => { if (event.toolName === 'edit') event.input.path = 'actual.txt' })
+        si.on('tool_result', event => {
+          if (event.toolName === 'edit') return { isError: true, content: [{ type: 'text', text: '扩展改写结果' }] }
+        })
       }
     `)
     const observed = observe(page)
@@ -66,7 +71,7 @@ test('Feature 4 草稿和正式会话处理 ping，正式工具卡使用实际�
     expect(requests[1]).toContain('扩展改写结果')
     expect(requests[1]).toContain('最终状态：失败')
     expect(await readFile(join(cwd, 'actual.txt'), 'utf8')).toBe('after\n')
-    const card = page.locator('.tool-block').filter({ hasText: 'actual.txt' })
+    const card = page.locator('.tool-block').filter({ hasText: 'actual.txt', has: page.locator('[data-state="error"]') })
     await expect(card).toHaveCount(1)
     await expect(card.locator('[data-state="error"]')).toHaveCount(1)
     await expect(card).not.toContainText('original.txt')

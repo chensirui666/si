@@ -21,6 +21,7 @@ import { withModelRetry } from './model-retry.js'
 import { extractPlan, planCommandArgument, planGitArgs, planInstruction, planReadTools } from './plan-mode.js'
 import { buildSystemPrompt, escapePromptAttribute } from './system-prompt.js'
 import { defaultTools, protectMemoryRead, type CodingTool } from './tools.js'
+import type { FileVersions } from './local-tools.js'
 import { createMemoryTool, MEMORY_TOOL_NAME } from './memory-tool.js'
 import { createMemorySourceTool, MEMORY_SOURCE_TOOL_NAME } from './memory-source-tool.js'
 import { formatMemoryInstructions, formatProjectMemory, formatUserMemory, formatUserMemoryTargets } from './memory-prompt.js'
@@ -117,6 +118,7 @@ export class AgentSession {
   private readonly runtime?: ExtensionRuntime
   private readonly sessionId: string
   private readonly toolResultRetention: ToolResultRetention
+  private readonly fileVersions: FileVersions = new Map()
   private cwd?: string
   private readonly handled = new Map<string, { input: SubmissionInput; result: SubmissionHandled }>()
   private readonly approvedPlans = new Map<string, SubmissionAccepted>()
@@ -167,7 +169,7 @@ export class AgentSession {
     toolResultsRoot?: string
     isWorkspaceRegistered?: (id: string) => Promise<boolean>
     resolveWorkspaceDirectory?: (id: string) => Promise<string>
-    tools?: (cwd: string) => CodingTool[]
+    tools?: (cwd: string, fileVersions: FileVersions) => CodingTool[]
     mcp?: McpToolSource
     documentationRoot?: string
     skillHome?: string
@@ -261,7 +263,7 @@ export class AgentSession {
       const selected = model ?? (selection && findModel(selection.modelId, selection.provider))
       if (selected && selection && !model) selected.defaultReasoningEffort = selection.reasoningEffort
       const ctx = this.extensionContext(path, selected, signal)
-      const reserved = [...defaultTools, ...this.options.tools?.(path) ?? []].map(tool => tool.name)
+      const reserved = [...defaultTools, ...this.options.tools?.(path, this.fileVersions) ?? []].map(tool => tool.name)
       reserved.push(CODEMODE_TOOL)
       if (this.options.subagents) reserved.push(SUBAGENT_TOOL, TEAM_TOOL)
       if (this.options.mcp) reserved.push(MCP_TOOL_SEARCH_NAME)
@@ -1048,7 +1050,7 @@ export class AgentSession {
     const selectedSkill = namedSkill ? skills.find(skill => skill.name === namedSkill) : undefined
     const skillInvocation = selectedSkill ? await loadSkill(selectedSkill) : undefined
     const userId = goalWork?.id ?? randomUUID()
-    const tools = (this.options.tools?.(cwd) ?? []).filter(tool => tool.name !== ASK_USER_QUESTION_TOOL_NAME && tool.name !== CODEMODE_TOOL)
+    const tools = (this.options.tools?.(cwd, this.fileVersions) ?? []).filter(tool => tool.name !== ASK_USER_QUESTION_TOOL_NAME && tool.name !== CODEMODE_TOOL)
     const storage = this.options.persistence
     const subagents = storage && this.options.subagents?.()
     if (!manual && subagents && storage) {

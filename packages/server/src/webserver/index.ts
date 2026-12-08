@@ -264,7 +264,7 @@ export class WebServer {
       createSession: this.options.createSession ?? ((resolveDirectory, persistence, permissionMode, sessionId) => new AgentSession({
         resolveDirectory, persistence, permissionMode, sessionId, extensions, stream, subagents: () => this.sessions.subagents, discoverModels: () => this.modelDiscovery(),
         toolResultsRoot,
-        tools: cwd => createTools(runtime, createWebTools(this.webSettings, runtime, sessionId), cwd, sessionId, toolResultsRoot),
+        tools: (cwd, fileVersions) => createTools(runtime, createWebTools(this.webSettings, runtime, sessionId), cwd, sessionId, toolResultsRoot, fileVersions),
         compaction: this.options.compaction,
         mcp: this.mcp, pluginSkills: () => this.plugins?.skillSnapshot(), questionWait: () => this.readQuestionWaitSettings(),
         memory: {

@@ -1,4 +1,5 @@
 import { createNestedToolRunner } from './nested-tools.js'
+import { createToolRegistrationOrder } from './tool-registration.js'
 import { isDeepStrictEqual } from 'node:util'
 import { stream } from '@agent-learning/model'
 import type { AssistantMessage, ModelContext, ModelInfo, ToolCall, ToolResultMessage } from '@agent-learning/model'
@@ -103,14 +104,16 @@ export class Agent {
           this.emit(event)
           return event.result
         }
+        const reserveRegistration = createToolRegistrationOrder()
         const runTool = async (call: ToolCall, contentIndex: number, tool: ExecutableTool | undefined,
           toolSignal: AbortSignal, nested = false): Promise<NestedToolOutcome> => {
+          const registration = tool?.orderedRegistration && reserveRegistration()
           const truncated = response.stopReason === 'length'
           let output: string | ToolResultMessage['content']
           let isError = false
           let errorCode: string | undefined
           const details: unknown[] = []
-          let executed = false
+          const execution = { started: false }
           let actualArguments: ToolCall['arguments'] | undefined
           let normalizedArguments = call.arguments
           let prepared = call
@@ -123,9 +126,10 @@ export class Agent {
           const saveNested = (checkpoint: Pick<NestedToolCheckpoint, 'arguments'> &
             ({ status: 'running' } | { status: Exclude<NestedToolCheckpoint['status'], 'running'>; outcome: NestedToolOutcome })) =>
             saveNestedToolCheckpoint?.({ contentIndex, id: call.id, name: call.name, ...checkpoint })
-          let savingStart = false
-          if (observe) await observe('tool_execution_start', { ...identity, args: call.arguments })
+          let recordingStart = true
           try {
+            if (observe) await observe('tool_execution_start', { ...identity, args: call.arguments })
+            recordingStart = false
             if (toolSignal.aborted) throw Object.assign(new Error('任务已取消，工具未执行。'), { code: 'interrupted' })
             if (truncated) throw new Error('本批工具未执行：本轮回复截断，请重新提供完整的工具调用。')
             if (call.argumentsError) throw new Error(call.argumentsError)
@@ -147,31 +151,40 @@ export class Agent {
             if (call.arguments !== prepared.arguments && JSON.stringify(call.arguments) !== JSON.stringify(prepared.arguments)) {
               actualArguments = prepared.arguments
             }
-            const denial = beforeToolCall?.(prepared, tool, nested)
-            if (denial) throw Object.assign(new Error(denial.message), { code: denial.code })
-            if (nested) {
-              savingStart = true
-              await saveNested({ status: 'running', arguments: prepared.arguments })
-              savingStart = false
+            const checkPermission = () => {
               toolSignal.throwIfAborted()
-              const latestDenial = beforeToolCall?.(prepared, tool, true)
-              if (latestDenial) throw Object.assign(new Error(latestDenial.message), { code: latestDenial.code })
-            } else this.emit({ type: 'tool_start', contentIndex, ...(actualArguments && { actualArguments }) })
-            executed = true
+              const denial = beforeToolCall?.(prepared, tool, nested)
+              if (denial) throw Object.assign(new Error(denial.message), { code: denial.code })
+            }
+            const startExecution = async <T>(execute: () => Promise<T>): Promise<T> => {
+              checkPermission()
+              if (nested) {
+                recordingStart = true
+                await saveNested({ status: 'running', arguments: prepared.arguments })
+                recordingStart = false
+                checkPermission()
+              } else this.emit({ type: 'tool_start', contentIndex, ...(actualArguments && { actualArguments }) })
+              execution.started = true
+              return execute()
+            }
+            if (registration) checkPermission()
             const args = prepareToolCall || tool.prepareArguments ? structuredClone(prepared.arguments) : prepared.arguments
-            const toolOutput = await tool.execute(args,
+            const execute = () => tool.execute(args,
               { signal: nestedRunner ? AbortSignal.any([toolSignal, nestedRunner.signal]) : toolSignal, toolCallId: call.id, contentIndex, recordDetails: detail => { details.push(detail) },
+                ...(registration && { registerExecution: registration.register, startExecution }),
                 ...(nested && { nestedToolCallId: call.id }), ...nestedRunner?.context })
+            const toolOutput = await (registration ? execute() : startExecution(execute))
             if (typeof toolOutput === 'string' || Array.isArray(toolOutput)) output = toolOutput
             else ({ content: output, isError, errorCode } = toolOutput)
           } catch (error) {
-            if (savingStart) throw error
+            if (recordingStart) throw error
             isError = true
             output = error instanceof Error ? error.message : '工具执行失败。'
             if (toolSignal.aborted && error === toolSignal.reason) errorCode = 'interrupted'
             if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') errorCode = error.code
-          }
+          } finally { registration?.release() }
           await nestedRunner?.finish()
+          const executed = execution.started
           let result: ToolResultMessage = {
             role: 'toolResult', toolCallId: call.id, toolName: call.name,
             content: typeof output === 'string' ? [{ type: 'text', text: output }] : output, isError, timestamp: Date.now(),

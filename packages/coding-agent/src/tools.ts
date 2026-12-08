@@ -3,7 +3,7 @@ import { Check } from 'typebox/value'
 import type { ExecutableTool } from '@agent-learning/agent'
 import type { JsonObject, Tool, ToolResultMessage } from '@agent-learning/model'
 import { realpath } from 'node:fs/promises'
-import { createLocalTools, pathFrom, type EditPreviewPermission, type LocalToolContext } from './local-tools.js'
+import { createLocalTools, pathFrom, type EditPreviewPermission, type FileVersions, type LocalToolContext, type ReadAccessCheck } from './local-tools.js'
 import { markBashCapture, type ToolRuntime } from './tool-runtime.js'
 import type { MemoryProject, MemoryStore } from './memory-store.js'
 import type { McpToolBinding } from './mcp/manager.js'
@@ -31,12 +31,12 @@ const processParameters = Type.Object({
 })
 
 const editParameters = Type.Object({
-  path: Type.String({ description: '要修改的文本文件路径' }),
+  path: Type.String({ description: 'Path to the text file to edit.' }),
   edits: Type.Array(Type.Object({
-    oldText: Type.String({ description: '先在原文件中精确查找，默认要求唯一。未命中时仅忽略行尾普通空格和 Tab。替换范围不得重叠' }),
-    newText: Type.String({ description: '替换后的文本' }),
-    replaceAll: Type.Optional(Type.Boolean({ description: '设为 true 时，从左到右替换原文件中所有互不重叠的精确字面命中，包括词内命中' })),
-  }), { description: '对同一原文件提出的一处或多处替换，不按前一处替换后的内容匹配' }),
+    oldText: Type.String({ description: 'Match exact text in the original file. If no match is found, ignore trailing spaces and tabs. Matches must not overlap.' }),
+    newText: Type.String({ description: 'Replacement text.' }),
+    replaceAll: Type.Optional(Type.Boolean({ description: 'Replace all non-overlapping exact matches from left to right, including matches within words.' })),
+  }), { description: 'One or more replacements, all matched against the original file.' }),
 }, { additionalProperties: false })
 
 function prepareEditArguments(args: JsonObject): JsonObject {
@@ -64,8 +64,8 @@ function prepareEditArguments(args: JsonObject): JsonObject {
 }
 
 const writeParameters = Type.Object({
-  path: Type.String({ description: '要创建或覆盖的文本文件路径' }),
-  content: Type.String({ description: '要写入的文本内容，允许为空字符串' }),
+  path: Type.String({ description: 'Path to the text file to create or overwrite.' }),
+  content: Type.String({ description: 'Complete replacement text. An empty string is allowed.' }),
 })
 
 const findParameters = Type.Object({
@@ -103,8 +103,8 @@ const declarations = {
   read: { name: 'read', description: '读取本地 UTF-8 文本或 PNG、JPEG、WebP 图片。文本可按行读取，图片超出发送大小时尝试等比缩小。', parameters: readParameters },
   bash: { name: 'bash', description: '在工作目录运行 Bash 命令。前台默认限时 240 秒，显式后台运行时返回任务编号。', parameters: bashParameters },
   process: { name: 'process', description: '列出当前会话的后台 Bash 任务，按编号查状态、读最近日志或停止任务。', parameters: processParameters },
-  edit: { name: 'edit', description: '对同一原文件进行文本替换。每条编辑默认只允许一处匹配，显式设置 replaceAll: true 可替换所有不重叠的精确命中。', parameters: editParameters },
-  write: { name: 'write', description: '创建或完整覆盖文本文件。', parameters: writeParameters },
+  edit: { name: 'edit', description: 'Replace matching text in a file. Use read first and again if the file changes. Each edit must match once unless replaceAll is true.', parameters: editParameters },
+  write: { name: 'write', description: 'Create or fully overwrite a text file. Use read before overwriting an existing file and again if it changes.', parameters: writeParameters },
   find: { name: 'find', description: '按通配规则查找文件或目录，返回相对于搜索目录的路径。', parameters: findParameters },
   grep: { name: 'grep', description: '在文件中搜索文本，返回文件路径、行号、命中文本及可选的上下文。', parameters: grepParameters },
   ls: { name: 'ls', description: '列出目录的直接子项，包括隐藏项。目录名以 / 结尾。', parameters: lsParameters },
@@ -117,21 +117,26 @@ export type CodingTool = ExecutableTool & {
   planVersion?: CodingTool
   preserveFailure?: true
   mcpBinding?: McpToolBinding
+  withReadAccess?: (check: ReadAccessCheck) => CodingTool
   withEditPreview?: (canRead: EditPreviewPermission) => CodingTool
 }
 
 export function protectMemoryRead(tool: CodingTool, cwd: string, store: MemoryStore, access: () => { enabled: boolean; project?: MemoryProject }): CodingTool {
-  return { ...tool, async execute(args, context) {
-    if (!Check(readParameters, args)) return tool.execute(args, context)
-    const target = pathFrom(cwd, args.path)
-    const actual = await realpath(target).catch(() => target)
-    context.signal.throwIfAborted()
+  const check: ReadAccessCheck = async (target, actual, signal) => {
+    signal.throwIfAborted()
     if (store.isManagedPath(target) || store.isManagedPath(actual)) {
       const { enabled, project } = access()
       if (!enabled) throw Object.assign(new Error('已关闭长期记忆，无法读取记忆文件。'), { code: 'permission_denied' })
       await store.validateRead(project, actual)
-      context.signal.throwIfAborted()
+      signal.throwIfAborted()
     }
+  }
+  if (tool.withReadAccess) return tool.withReadAccess(check)
+  return { ...tool, async execute(args, context) {
+    if (!Check(readParameters, args)) return tool.execute(args, context)
+    const target = pathFrom(cwd, args.path)
+    const actual = await realpath(target).catch(() => target)
+    await check(target, actual, context.signal)
     return tool.execute(actual === target ? args : { ...args, path: actual }, context)
   } }
 }
@@ -139,7 +144,7 @@ export function protectMemoryRead(tool: CodingTool, cwd: string, store: MemorySt
 const promptSnippets: Record<string, string> = {
   bash: '在当前工作目录执行 Bash 命令，默认前台限时 240 秒。传入 background: true 可在后台运行。',
   process: '列出当前会话的后台 Bash 任务，按编号查状态、读日志或停止。',
-  edit: '通过精确匹配原文来修改文件，一次调用可修改同一文件中多处互不重叠的内容。',
+  edit: 'Use read first, then make one or more non-overlapping text replacements.',
   grep: '搜索文件内容，返回文件路径、行号、命中文本及可选的上下文。长行返回命中附近的片段和可直接交给 read 的参数。',
   web_search: '搜索网页，返回标题、链接和相关片段。',
   web_fetch: '获取指定公网网页的正文。',
@@ -168,11 +173,12 @@ function executable<Schema extends TSchema>(
   return {
     ...declaration,
     promptSnippet: promptSnippets[declaration.name],
-    async execute(args, { signal, recordDetails, nestedToolCallId }) {
+    ...(fileKind && { orderedRegistration: true }),
+    async execute(args, { signal, recordDetails, nestedToolCallId, registerExecution, startExecution }) {
       try {
         signal.throwIfAborted()
         if (!Check(declaration.parameters, args)) throw new Error(`${declaration.name} 工具参数不符合声明`)
-        return await execute(args, { cwd, signal, recordDetails,
+        return await execute(args, { cwd, signal, recordDetails, registerExecution, startExecution,
           ...(fileKind && { recordFileOperation: path => recordDetails({ kind: fileKind, path }) }),
           ...(retainOutput && { recordOutputFile: {
             nested: nestedToolCallId !== undefined,
@@ -189,8 +195,10 @@ function executable<Schema extends TSchema>(
   }
 }
 
-export function createTools(runtime: ToolRuntime, web: WebTools, cwd: string, sessionId?: string, toolResultsRoot?: string): CodingTool[] {
-  const local = createLocalTools(runtime, sessionId, toolResultsRoot)
+export function createTools(runtime: ToolRuntime, web: WebTools, cwd: string, sessionId?: string, toolResultsRoot?: string, fileVersions?: FileVersions): CodingTool[] {
+  const local = createLocalTools(runtime, sessionId, toolResultsRoot, fileVersions)
+  const bindRead = (checkReadAccess?: ReadAccessCheck) =>
+    executable(declarations.read, (args, context) => local.read(args, { ...context, checkReadAccess }), cwd, 'read')
   const bindEdit = (canReadEditPreview?: EditPreviewPermission): CodingTool => ({
     ...executable(declarations.edit, (args, context) => local.edit(args, { ...context, canReadEditPreview }), cwd, 'modified'),
     prepareArguments: prepareEditArguments,
@@ -204,7 +212,7 @@ export function createTools(runtime: ToolRuntime, web: WebTools, cwd: string, se
   }, cwd, undefined, retainOutput)
   planBash.promptSnippet = planBashDescription
   return [
-    executable(declarations.read, local.read, cwd, 'read'),
+    { ...bindRead(), withReadAccess: bindRead },
     { ...executable(declarations.bash, local.bash, cwd, undefined, retainOutput), planVersion: planBash },
     executable(declarations.process, local.process, cwd),
     { ...bindEdit(), withEditPreview: bindEdit },
