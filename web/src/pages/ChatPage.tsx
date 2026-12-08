@@ -10,6 +10,7 @@ import { ChatFileDrop } from '../components/ChatFileDrop'
 import { DraftAttachments } from '../components/MessageAttachments'
 import { PlanReview } from '../components/PlanReview'
 import { GoalBar } from '../components/GoalBar'
+import { TaskTodos } from '../components/TaskTodos'
 import { PluginsPage, PluginsSidebar, type PluginSelection } from './PluginsPage'
 import { readPageLocation, writePageLocation, type MainSection, type PageLocation } from './page-location'
 import { useAttachmentDrafts } from '../chat/attachment-drafts'
@@ -1553,6 +1554,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
               onSync={() => syncConversation(sessionId)} />)}
           {sessionId && goal && <GoalBar key={`${sessionId}:${goal.id}`} goal={goal} sessionId={sessionId}
             disabled={state.connection !== 'ready'} onSync={() => syncConversation(sessionId)} />}
+          {sessionId && displaySnapshot && <TaskTodos key={`todos:${sessionId}`} messages={displaySnapshot.messages} />}
           <MessageInput key={draftId} editorRef={editor} draft={draft} onDraftChange={saveCurrentDraft} hidden={!!openedQuestion}
             controlFeedback={<>
               {extensionNotice?.sessionId === sessionId && <InlineFeedback tone={extensionNotice.notice.level} role="status">{extensionNotice.notice.message}</InlineFeedback>}

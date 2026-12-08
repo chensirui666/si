@@ -1,3 +1,4 @@
+import { TODO_WRITE_TOOL_NAME } from './todo-write.js'
 import type { ModelInfo, stream } from '@agent-learning/model'
 import type { ConversationMessage, SaveFailure } from './types.js'
 
@@ -118,7 +119,7 @@ export async function judgeGoal(call: typeof stream, model: ModelInfo, goal: Goa
   const byId = new Map(messages.map(entry => [entry.id, entry]))
   const latest = new Map<string, { id: string; tool: string; arguments?: unknown; failed: boolean; output: string }>()
   for (const entry of messages) {
-    if (entry.message.role !== 'toolResult' || !entry.toolCall) continue
+    if (entry.message.role !== 'toolResult' || !entry.toolCall || entry.message.toolName === TODO_WRITE_TOOL_NAME) continue
     const assistant = byId.get(entry.toolCall.assistantMessageId)
     const message = assistant?.message
     const block = message?.role === 'assistant' && message.content[entry.toolCall.contentIndex]

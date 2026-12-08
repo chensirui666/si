@@ -1,5 +1,7 @@
+import { findModel, type AssistantMessage } from '@agent-learning/model'
 import { describe, expect, it } from 'vitest'
-import { applyGoalVerdict, goalArgument, parseGoalVerdict, type GoalRecord } from '../src/goals.js'
+import { applyGoalVerdict, goalArgument, judgeGoal, parseGoalVerdict, type GoalRecord } from '../src/goals.js'
+import type { ConversationMessage } from '../src/types.js'
 
 const goal: GoalRecord = {
   id: 'goal', sessionId: 'session', revision: 1, objective: 'Fix search', status: 'active',
@@ -43,4 +45,28 @@ describe('持续目标判定规则', () => {
     expect(applyGoalVerdict(goal, { verdict: 'blocked', reason: 'need input', evidence: [] }))
       .toMatchObject({ status: 'paused', reason: 'need input' })
   })
+})
+
+it('excludes checklist receipts from goal evidence', async () => {
+  const receipt = (name: string, output: string): ConversationMessage => ({
+    id: name, toolCall: { assistantMessageId: 'assistant', contentIndex: 0 },
+    message: { role: 'toolResult', toolName: name, toolCallId: name, content: [{ type: 'text', text: output }],
+      isError: false, timestamp: Date.now() },
+  })
+  const verdict = await judgeGoal((_model, context) => {
+    const input = JSON.stringify(context.messages)
+    expect(input).toContain('Actual test output')
+    expect(input).not.toContain('Checklist updated')
+    const message: AssistantMessage = {
+      role: 'assistant', provider: 'deepseek', api: 'openai-completions', model: 'deepseek-flash',
+      stopReason: 'stop', timestamp: Date.now(),
+      content: [{ type: 'text', text: JSON.stringify({ verdict: 'done', reason: 'Tests passed', evidence: ['bash'] }) }],
+    }
+    return {
+      result: async () => message,
+      async *[Symbol.asyncIterator]() { yield { type: 'done', reason: 'stop', message } },
+    }
+  }, findModel('deepseek-flash')!, goal, 'Verified the changes',
+  [receipt('todo_write', 'Checklist updated'), receipt('bash', 'Actual test output')], new AbortController().signal)
+  expect(verdict).toEqual({ verdict: 'done', reason: 'Tests passed', evidence: ['bash'] })
 })

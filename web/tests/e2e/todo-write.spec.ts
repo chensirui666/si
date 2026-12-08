@@ -1,0 +1,80 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, test } from './chinese-fixture'
+import { startModelServer } from './model-server'
+import { addWorkspace, authorize, observe, ready, saveKey, startBackend, stop } from './test-utils'
+
+test('显示已确认的待办，刷新及重启后恢复，新任务接收后清空', async ({ page }) => {
+  const directory = await mkdtemp(join(tmpdir(), 'si-todo-web-'))
+  const secret = join(directory, 'browser-auth.json')
+  const provider = await startModelServer()
+  let backend: Awaited<ReturnType<typeof startBackend>> | undefined
+  try {
+    backend = await startBackend(secret, 0, provider.baseURL)
+    const observed = observe(page)
+    await authorize(page, backend.result.authUrl)
+    await addWorkspace(page)
+    await saveKey(page, 'controlled-stage3-key')
+    const editor = page.getByRole('textbox', { name: '消息', exact: true })
+    const send = page.getByRole('button', { name: '发送', exact: true })
+    const abort = page.getByRole('button', { name: '中止', exact: true })
+    const checklist = page.getByRole('region', { name: '待办', exact: true })
+    const toggle = checklist.getByRole('button', { name: '待办 · 1/2' })
+    await editor.fill('根据接口定义写发布说明')
+    await send.click()
+    await expect.poll(() => provider.exchanges.length).toBe(1)
+    expect(provider.exchanges[0].body.tools).toEqual(expect.arrayContaining([
+      expect.objectContaining({ function: expect.objectContaining({ name: 'todo_write' }) }),
+    ]))
+    const todos = [
+      { content: '读取接口定义', status: 'completed' },
+      { content: '逐条核对发布说明', status: 'pending' },
+    ]
+    provider.exchanges[0].delta({ tool_calls: [{
+      index: 0, id: 'todo-create', type: 'function', function: { name: 'todo_write', arguments: JSON.stringify({ todos }) },
+    }] })
+    provider.exchanges[0].finish('tool_calls')
+    await expect(checklist).toHaveCount(1)
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await toggle.click()
+    await expect(checklist.getByRole('listitem')).toHaveText(['读取接口定义', '逐条核对发布说明'])
+    const before = observed.snapshots.length
+    await page.reload()
+    await ready(page, observed, before, false)
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect.poll(() => provider.exchanges.length).toBe(2)
+    provider.exchanges[1].delta({ content: '发布说明草稿已完成。' })
+    provider.exchanges[1].finish()
+    await expect.poll(() => provider.exchanges.length).toBe(3)
+    expect(provider.exchanges[2].body.messages.at(-1)?.content).toContain('Current task checklist:')
+    await expect(abort).toBeEnabled()
+    await expect(page.getByText('发布说明草稿已完成。', { exact: true })).toBeVisible()
+    provider.exchanges[2].delta({ content: '缺少完整的接口定义，逐条核对仍未完成。' })
+    provider.exchanges[2].finish()
+    await expect(send).toBeVisible()
+    await expect(toggle).toBeVisible()
+    await expect(page.getByText('缺少完整的接口定义，逐条核对仍未完成。', { exact: true })).toBeVisible()
+    await expect(page.getByText('Current task checklist:', { exact: false })).toHaveCount(0)
+
+    const port = Number(new URL(backend.result.url).port)
+    await stop(backend.child)
+    backend = await startBackend(secret, port, provider.baseURL)
+    const beforeRestart = observed.snapshots.length
+    await page.reload()
+    await ready(page, observed, beforeRestart, false)
+    await expect(toggle).toBeVisible()
+
+    await editor.fill('请打招呼')
+    await send.click()
+    await expect.poll(() => provider.exchanges.length).toBe(4)
+    await expect(checklist).toHaveCount(0)
+    provider.exchanges[3].delta({ content: '你好！' })
+    provider.exchanges[3].finish()
+    await expect(send).toBeVisible()
+    expect(provider.exchanges).toHaveLength(4)
+  } finally {
+    await Promise.allSettled([stop(backend?.child), provider.close()])
+    await rm(directory, { recursive: true, force: true })
+  }
+})
