@@ -52,7 +52,7 @@ test('Feature 15 用例 34 真实模型凭一个目标修复搜索串台并通�
         return globalThis.fetch(url, init)
       }
       const request = String(init?.body)
-      const judgment: (typeof judgments)[number] = { model: body.model, containsFailure: request.includes(regression) && request.includes('退出码 1') }
+      const judgment: (typeof judgments)[number] = { model: body.model, containsFailure: request.includes(regression) && request.includes('Exit code 1') }
       const firstJudge = judgments.length === 0
       judgments.push(judgment)
       if (firstJudge) firstRoundKeptImplementation = (await readFile(searchImplementation, 'utf8')) === initialImplementation
@@ -119,10 +119,10 @@ test('Feature 15 用例 34 真实模型凭一个目标修复搜索串台并通�
     expect(work.slice(1).every(run => run.goal?.source === 'continue')).toBe(true)
     expect(work[1]?.goal?.sourceRunId).toBe(work[0]?.id)
     const failed = saved.tests.find(result => result.runId === work[0]!.id && result.failed && result.output.includes(regression))
-    expect(failed).toMatchObject({ command: 'npm test', output: expect.stringMatching(/退出码 1\s*$/) })
+    expect(failed).toMatchObject({ command: 'npm test', output: expect.stringMatching(/Exit code 1\s*$/) })
     expect(firstRoundKeptImplementation).toBe(true)
     const passed = saved.tests.filter(result => result.runId !== work[0]!.id && !result.failed && result.output.includes(regression)).at(-1)
-    expect(passed).toMatchObject({ command: 'npm test', output: expect.stringMatching(/退出码 0\s*$/) })
+    expect(passed).toMatchObject({ command: 'npm test', output: expect.stringMatching(/Exit code 0\s*$/) })
     expect(goal!.evidence).toContain(passed?.id)
     expect(judgments.some(judgment => judgment.containsFailure && judgment.status === 200)).toBe(true)
     expect(judgments.filter(judgment => judgment.status === 200).length).toBeGreaterThanOrEqual(work.length)

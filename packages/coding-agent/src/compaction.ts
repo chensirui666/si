@@ -45,8 +45,8 @@ function memorySensitiveChild(record: NestedToolCallRecord, hiddenPath: HiddenMe
   return paths.some(path => typeof path === 'string' && hiddenPath(path))
 }
 
-const archiveFooter = /(?:^|\n\n)\[(?:[^\n]+已保存到 [^\n]+。可用 read 按 offset\/column 分段读取，或用 grep 搜索。|原文未保存。)\](?=$|\n\n)/g
-const archiveOmission = '\n[工具结果中间已省略]\n'
+const archiveFooter = /(?:^|\n\n)\[(?:[^\n]+ saved to [^\n]+\. Use read with offset\/column or search with grep\.|Full result was not saved\.|[^\n]+已保存到 [^\n]+。可用 read 按 offset\/column 分段读取，或用 grep 搜索。|原文未保存。)\](?=$|\n\n)/g
+const archiveOmission = /\n\[(?:Middle of tool result omitted|工具结果中间已省略)\]\n/g
 const omittedArguments = '已关闭长期记忆，旧工具实参及含有实参的原文路径已省略。'
 
 function withoutFinalEcho(text: string, echo: string, clipped = false) {
@@ -59,18 +59,18 @@ function withoutArchivedEcho(text: string, echo: string) {
   if (!footer) return text
   const display = text.slice(0, footer.index)
   const notice = text.slice(footer.index + footer[0].length)
-  const omitted = display.lastIndexOf(archiveOmission)
+  const omitted = [...display.matchAll(archiveOmission)].at(-1)
   let safeDisplay = withoutFinalEcho(display, echo)
-  if (omitted >= 0) {
-    const head = display.slice(0, omitted)
-    const tail = display.slice(omitted + archiveOmission.length)
+  if (omitted) {
+    const head = display.slice(0, omitted.index)
+    const tail = display.slice(omitted.index + omitted[0].length)
     const safeTail = withoutFinalEcho(tail, echo, true)
     if (safeTail !== tail) {
       // A large echo can also reach into the first 1,500 characters of the preview.
       const start = head.lastIndexOf('\n') + 1
       const fragment = head.slice(start)
       const safeHead = fragment && echo.startsWith(fragment) ? head.slice(0, Math.max(0, start - 1)) : head
-      safeDisplay = safeTail ? safeHead + archiveOmission + safeTail : safeHead
+      safeDisplay = safeTail ? safeHead + omitted[0] + safeTail : safeHead
     }
   }
   const safeNotice = withoutFinalEcho(notice, echo)

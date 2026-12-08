@@ -224,7 +224,7 @@ async function bash(runtime: ToolRuntime, sessionId: string | undefined, { comma
   if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0)) throw new Error('timeout 必须是正数')
   if (background) {
     const job = await runtime.startBashJob(nonEmpty(sessionId ?? '', 'sessionId'), command, cwd, signal, timeout)
-    return JSON.stringify({ ...job, message: '后台进程已启动。可用 process 查询状态或日志。' })
+    return JSON.stringify({ ...job, message: 'Background job started. Use process to check status or logs.' })
   }
   return runtime.bash(command, cwd, signal, timeout, sessionId, recordOutputFile)
 }

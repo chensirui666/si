@@ -1,14 +1,18 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
+import { fstatSync } from 'node:fs'
 import { chmod, mkdtemp, open, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { BashOutputFilter, cleanBashCapture, type BashStream } from './bash-output.js'
+import { describeBashExit, identifyBashCommand } from './bash-status.js'
 import { readToolOutputRange } from './tool-result-retention.js'
 
 export const MAX_OUTPUT_BYTES = 50 * 1024
 export const MAX_OUTPUT_LINES = 2000
 const MAX_FINISHED_JOBS = 100
+const EXIT_STDIO_GRACE_MS = 100
 // UTF-8 needs at most three bytes per UTF-16 code unit. Beyond this size the text
 // cannot fit the 12,500-token estimate at four code units per token.
 const MAX_INLINE_BASH_BYTES = 150_000
@@ -51,7 +55,15 @@ type JobRecord<T extends BashJob> = { sessionId: string; view: T; output: Buffer
 type RunningJobRecord = JobRecord<RunningBashJob> & { stop: AbortController; done: Promise<FinishedBashJob> }
 
 type SearchBinary = 'fd' | 'rg'
-type ChildResult = { code: number | null; signal: NodeJS.Signals | null; stderr: string; stopped?: string; aborted?: boolean }
+type OutputSnapshot = { size: number } | { error: unknown }
+type ChildResult = {
+  code: number | null
+  signal: NodeJS.Signals | null
+  stderr: string
+  stopped?: string
+  aborted?: boolean
+  outputSnapshot?: OutputSnapshot
+}
 type RunOptions = {
   cwd: string
   signal: AbortSignal
@@ -61,7 +73,8 @@ type RunOptions = {
   processGroup?: boolean
   timeout?: number
   onSpawn?: () => void
-  output?: (chunk: Buffer, stream: 'stdout' | 'stderr') => void
+  output?: (chunk: Buffer, stream: BashStream) => void
+  bash?: boolean
   abortMessage?: string
 }
 
@@ -127,6 +140,12 @@ function decodeTail(bytes: Buffer) {
   let start = 0
   while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++
   return bytes.subarray(start).toString('utf8')
+}
+
+function bashEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: '1' }
+  delete env.FORCE_COLOR
+  return env
 }
 
 export class ToolRuntime {
@@ -240,7 +259,8 @@ export class ToolRuntime {
 
   run(command: string, args: string[], options: RunOptions): Promise<ChildResult> {
     return this.active(options.signal, signal => new Promise((resolve, reject) => {
-      const { cwd, stdout, outputFd, processGroup = false, timeout, env, onSpawn, output, abortMessage = '任务已取消' } = options
+      const { cwd, stdout, outputFd, processGroup = false, timeout, env, onSpawn, output, bash = false,
+        abortMessage = bash ? 'Task canceled' : '任务已取消' } = options
       const child = spawn(command, args, {
         cwd, env, detached: processGroup,
         stdio: ['ignore', outputFd ?? 'pipe', processGroup ? outputFd ?? 'pipe' : 'pipe'],
@@ -251,57 +271,100 @@ export class ToolRuntime {
       let aborted = false
       let timer: ReturnType<typeof setTimeout> | undefined
       let error: Error | undefined
+      let waitingForOutput = false
+      let drainTimer: ReturnType<typeof setTimeout> | undefined
+      let outputSnapshot: OutputSnapshot | undefined
+      const deadline = timeout === undefined ? undefined : performance.now() + timeout * 1000
 
+      const snapshotOutput = () => {
+        if (!bash || outputFd === undefined || outputSnapshot) return
+        // Only scan bytes that were present when Bash stopped or we observed its exit.
+        try { outputSnapshot = { size: fstatSync(outputFd).size } }
+        catch (error) { outputSnapshot = { error } }
+      }
+      const closePipes = () => {
+        child.stdout?.destroy()
+        child.stderr?.destroy()
+      }
       const stop = (reason: string, cancelled = false) => {
-        if (stopped || error || child.exitCode !== null || child.signalCode !== null) return
+        if (child.exitCode !== null || child.signalCode !== null) {
+          if (waitingForOutput) closePipes()
+          return
+        }
+        if (stopped || error) return
         stopped = reason
         aborted = cancelled
+        snapshotOutput()
         if (processGroup) stopGroup(child)
         else child.kill('SIGKILL')
+        // At a stop, keep the chunks already received and stop reading inherited pipes.
+        if (output) closePipes()
       }
-      const onAbort = () => stop(this.shutdown.signal.aborted ? '服务关闭' : abortMessage, true)
+      const onAbort = () => stop(this.shutdown.signal.aborted ? (bash ? 'Service shutting down' : '服务关闭') : abortMessage, true)
+      const onTimeout = () => stop(bash ? `Timed out after ${timeout} seconds` : `执行超时（${timeout} 秒）`)
       if (signal.aborted) onAbort()
       else signal.addEventListener('abort', onAbort, { once: true })
       if (onSpawn) child.once('spawn', () => { if (!signal.aborted) onSpawn() })
 
-      if (timeout !== undefined) {
-        const deadline = performance.now() + timeout * 1000
+      if (deadline !== undefined) {
         const checkDeadline = () => {
           const remaining = deadline - performance.now()
           if (remaining > 0) timer = setTimeout(checkDeadline, Math.min(remaining, 2_147_483_647))
-          else stop(`执行超时（${timeout} 秒）`)
+          else onTimeout()
         }
         checkDeadline()
       }
 
-      child.stdout?.on('data', (chunk: Buffer) => {
-        if (output) { output(chunk, 'stdout'); return }
-        if (stopped) return
-        try {
-          if (stdout?.(chunk) === false) stop('达到结果上限')
-        } catch (cause) {
-          stop('处理工具输出失败')
-          error = cause instanceof Error ? cause : new Error(String(cause))
-        }
-      })
-      child.stderr?.on('data', (chunk: Buffer) => {
-        if (output) output(chunk, 'stderr')
-        else stderr = (stderr + decoder.write(chunk)).slice(-4096)
-      })
+      const failOutput = (cause: unknown) => {
+        stop(bash ? 'Failed to process tool output' : '处理工具输出失败')
+        error = cause instanceof Error ? cause : new Error(String(cause))
+      }
+      for (const stream of ['stdout', 'stderr'] as const) {
+        const pipe = child[stream]
+        pipe?.on('data', (chunk: Buffer) => {
+          try {
+            if (output) {
+              if (deadline !== undefined && performance.now() >= deadline) {
+                onTimeout()
+                return
+              }
+              output(chunk, stream)
+            } else if (stream === 'stderr') {
+              stderr = (stderr + decoder.write(chunk)).slice(-4096)
+            } else if (!stopped && stdout?.(chunk) === false) {
+              stop('达到结果上限')
+            }
+          } catch (cause) {
+            failOutput(cause)
+          }
+        })
+      }
       child.once('error', cause => { error = cause })
       // The tool has ended when its foreground command exits. Reap background jobs in its group.
-      if (processGroup) child.once('exit', () => stopGroup(child))
+      if (processGroup) child.once('exit', () => {
+        snapshotOutput()
+        stopGroup(child)
+        if (output) {
+          // Drain buffered output without letting a detached descendant extend the job.
+          waitingForOutput = true
+          drainTimer = setTimeout(closePipes, EXIT_STDIO_GRACE_MS)
+        }
+      })
       child.once('close', (code, exitSignal) => {
+        waitingForOutput = false
+        clearTimeout(drainTimer)
         signal.removeEventListener('abort', onAbort)
         clearTimeout(timer)
         if (error) reject(error)
-        else resolve({ code, signal: exitSignal, stderr: (stderr + decoder.end()).trim(), stopped, aborted })
+        else resolve({ code, signal: exitSignal, stderr: (stderr + decoder.end()).trim(), stopped, aborted, outputSnapshot })
       })
     }))
   }
 
   bash(command: string, cwd: string, signal: AbortSignal, timeout = 240, sessionId?: string, outputMode?: BashOutputMode): Promise<string> {
-    return this.runWithSavedOutput('/bin/bash', ['-c', command], cwd, signal, timeout, undefined, sessionId, outputMode)
+    return this.runWithSavedOutput('/bin/bash', ['-c', command], {
+      cwd, signal, timeout, env: bashEnv(), sessionId, outputMode, bashCommand: command,
+    })
   }
 
   async gitReadOnly([verb, ...options]: string[], cwd: string, signal: AbortSignal, timeout = 30, sessionId?: string, outputMode?: BashOutputMode): Promise<string> {
@@ -335,77 +398,124 @@ export class ToolRuntime {
     const flags = verb === 'diff' ? ['--no-ext-diff', '--no-textconv', '--ignore-submodules=all'] : ['--ignore-submodules=all']
     const remaining = (deadline - performance.now()) / 1000
     if (remaining <= 0) throw new Error(`执行超时（${timeout} 秒）`)
-    return this.runWithSavedOutput('git', [...config, ...filters, verb!, ...flags, ...options], cwd, signal, remaining, env, sessionId, outputMode)
+    return this.runWithSavedOutput('git', [...config, ...filters, verb!, ...flags, ...options], {
+      cwd, signal, timeout: remaining, env, sessionId, outputMode,
+    })
   }
 
-  private runWithSavedOutput(command: string, args: string[], cwd: string, signal: AbortSignal, timeout?: number,
-    env?: NodeJS.ProcessEnv, sessionId?: string, outputMode?: BashOutputMode): Promise<string> {
+  private runWithSavedOutput(command: string, args: string[], { cwd, signal, timeout, env, sessionId, outputMode, bashCommand }:
+    Pick<RunOptions, 'cwd' | 'signal' | 'timeout' | 'env'> & { sessionId?: string; outputMode?: BashOutputMode; bashCommand?: string }): Promise<string> {
     return this.active(signal, async activeSignal => {
       const nested = outputMode?.nested
+      const bash = bashCommand !== undefined
       // Top-level captures are consumed while a session may already be closing.
       const path = join(await this.temporaryDirectory(outputMode && !nested ? undefined : sessionId), `bash-${randomUUID()}.txt`)
-      const file = await open(path, 'wx+', 0o600)
+      const rawPath = bash ? path + '.raw' : path
+      const raw = await open(rawPath, 'wx+', 0o600)
+      let file = raw
       let keep = false
       try {
+        const knownCommand = bashCommand === undefined ? undefined : await identifyBashCommand(bashCommand, cwd, env ?? process.env)
         const result = await this.run(command, args, {
-          cwd, signal: activeSignal, outputFd: file.fd, processGroup: true, timeout, env,
+          cwd, signal: activeSignal, outputFd: raw.fd, processGroup: true, timeout, env, bash,
         })
-        const size = (await file.stat()).size
-        const status = result.stopped ?? (result.code === null ? `进程因 ${result.signal} 结束` : `退出码 ${result.code}`)
+        const status = result.stopped
+          ?? (bash ? describeBashExit(knownCommand, result.code, result.signal) ?? `Exit code ${result.code}`
+            : result.code === null ? `进程因 ${result.signal} 结束` : `退出码 ${result.code}`)
         const trailer = [result.stderr, status].filter(Boolean).join('\n')
         const record = (value: Omit<BashCapture, 'status' | 'nested'> = {}) =>
           outputMode?.record({ ...value, status, ...(nested && { nested: true }) })
-        const finish = (text: string) => {
-          if (result.code !== 0 || result.stopped) throw Object.assign(new Error(text), result.aborted ? { code: 'interrupted' } : {})
+        const formatOutput = async () => {
+          const snapshot = result.outputSnapshot
+          if (snapshot && 'error' in snapshot) throw snapshot.error
+          const sourceSize = snapshot?.size ?? (await raw.stat()).size
+          let size = sourceSize
+          if (bash) {
+            if (!sourceSize) {
+              record()
+              return trailer
+            }
+            // Only the cleaned copy can be read by extensions or retained as an archive.
+            try {
+              file = await open(path, 'wx+', 0o600)
+            } catch (cause) {
+              record()
+              const message = cause instanceof Error ? cause.message : String(cause)
+              return [`Failed to save Bash output: ${message}`, trailer].join('\n')
+            }
+            const saved = await cleanBashCapture(raw, file, sourceSize)
+            size = saved.size
+            if (saved.error) {
+              const length = Math.min(size, MAX_OUTPUT_BYTES)
+              const bytes = await readToolOutputRange(file, size - length, length).catch(() => Buffer.alloc(0))
+              record()
+              return [decodeTail(bytes), saved.error, trailer].filter(Boolean).join('\n')
+            }
+          }
+          if (outputMode && size <= (nested ? MAX_BASH_EXTENSION_BYTES : MAX_INLINE_BASH_BYTES)) {
+            const bytes = await readToolOutputRange(file, 0, size)
+            record()
+            return [bytes.toString('utf8'), trailer].filter(Boolean).join('\n')
+          }
+          if (outputMode && !nested) {
+            const head = await readToolOutputRange(file, 0, 1_500 * 4)
+            const tail = await readToolOutputRange(file, size - 500 * 4, 500 * 4)
+            const prefix = Array.from(head.toString('utf8')).slice(0, 1_500).join('')
+            const suffix = Array.from(`${decodeTail(tail)}\n${trailer}`).slice(-500).join('')
+            let notice = bash ? '[Middle of tool output omitted]' : '[工具结果中间已省略]'
+            try {
+              const end = Buffer.from('\n' + trailer)
+              const { bytesWritten } = await file.write(end, 0, end.length, size)
+              if (bytesWritten !== end.length) throw new Error('Incomplete write of exit status')
+              record({ source: { path, size: size + bytesWritten }, overflow: true })
+              keep = true
+            } catch {
+              record({ overflow: true })
+              notice = bash ? '[Middle of tool output omitted. Full output was not saved.]' : '[工具结果中间已省略，原文未保存。]'
+            }
+            return [prefix, notice, suffix].join('\n')
+          }
+          const length = Math.min(size, MAX_OUTPUT_BYTES)
+          const bytes = await readToolOutputRange(file, size - length, length)
+          let output = decodeTail(bytes)
+          const lines = output.split('\n')
+          const trailingNewline = lines.at(-1) === '' ? 1 : 0
+          if (size > bytes.length || lines.length - trailingNewline > MAX_OUTPUT_LINES) {
+            output = lines.slice(-MAX_OUTPUT_LINES - trailingNewline).join('\n')
+            output += bash ? `\n[Output truncated] Full output saved to ${path}` : `\n[输出已截断] 完整输出已保存到 ${path}`
+            keep = true
+          }
+          const text = [output, trailer].filter(Boolean).join('\n')
+          if (outputMode) {
+            record({ source: { path, size }, overflow: true, legacyNestedContent: text })
+            return status
+          }
           return text
         }
-        if (outputMode && size <= (nested ? MAX_BASH_EXTENSION_BYTES : MAX_INLINE_BASH_BYTES)) {
-          const bytes = await readToolOutputRange(file, 0, size)
+        // The child outcome is known before reading back the capture.
+        const text = await formatOutput().catch(cause => {
+          if (!bash) throw cause
           record()
-          return finish([bytes.toString('utf8'), trailer].filter(Boolean).join('\n'))
+          const message = cause instanceof Error ? cause.message : String(cause)
+          return [`Failed to read Bash output: ${message}`, trailer].join('\n')
+        })
+        if (result.code !== 0 || result.stopped) {
+          throw Object.assign(new Error(text), result.aborted ? { code: 'interrupted' } : {})
         }
-        if (outputMode && !nested) {
-          const head = await readToolOutputRange(file, 0, 1_500 * 4)
-          const tail = await readToolOutputRange(file, size - 500 * 4, 500 * 4)
-          const prefix = Array.from(head.toString('utf8')).slice(0, 1_500).join('')
-          const suffix = Array.from(`${decodeTail(tail)}\n${trailer}`).slice(-500).join('')
-          let notice = '[工具结果中间已省略]'
-          try {
-            const end = Buffer.from('\n' + trailer)
-            const { bytesWritten } = await file.write(end, 0, end.length, size)
-            if (bytesWritten !== end.length) throw new Error('未完整写入退出状态')
-            record({ source: { path, size: size + bytesWritten }, overflow: true })
-            keep = true
-          } catch {
-            record({ overflow: true })
-            notice = '[工具结果中间已省略，原文未保存。]'
-          }
-          return finish([prefix, notice, suffix].join('\n'))
-        }
-        const length = Math.min(size, MAX_OUTPUT_BYTES)
-        const bytes = await readToolOutputRange(file, size - length, length)
-        let output = decodeTail(bytes)
-        const lines = output.split('\n')
-        const trailingNewline = lines.at(-1) === '' ? 1 : 0
-        if (size > bytes.length || lines.length - trailingNewline > MAX_OUTPUT_LINES) {
-          output = lines.slice(-MAX_OUTPUT_LINES - trailingNewline).join('\n')
-          output += `\n[输出已截断] 完整输出已保存到 ${path}`
-          keep = true
-        }
-        const text = [output, trailer].filter(Boolean).join('\n')
-        if (outputMode) {
-          record({ source: { path, size }, overflow: true, legacyNestedContent: text })
-          return finish(status)
-        }
-        return finish(text)
+        return text
       } finally {
-        await file.close()
-        if (!keep) await rm(path, { force: true })
+        // Cleanup also runs after a canceled command and must preserve that result.
+        if (file !== raw) await file.close().catch(() => undefined)
+        await raw.close().catch(() => undefined)
+        if (rawPath !== path) await rm(rawPath, { force: true }).catch(() => undefined)
+        if (!keep) await rm(path, { force: true }).catch(() => undefined)
       }
     })
   }
 
-  startBashJob(sessionId: string, command: string, cwd: string, signal: AbortSignal, timeout?: number): Promise<RunningBashJob> {
+  async startBashJob(sessionId: string, command: string, cwd: string, signal: AbortSignal, timeout?: number): Promise<RunningBashJob> {
+    const env = bashEnv()
+    const knownCommand = await identifyBashCommand(command, cwd, env)
     return new Promise((resolve, reject) => {
       const jobId = randomUUID()
       const view: RunningBashJob = { jobId, command, status: 'running' }
@@ -415,6 +525,7 @@ export class ToolRuntime {
       else signal.addEventListener('abort', cancelStartup, { once: true })
 
       const decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') }
+      const filters = { stdout: new BashOutputFilter(), stderr: new BashOutputFilter() }
       const append = (text: string) => {
         if (!text) return
         const chunk = Buffer.from(text)
@@ -425,8 +536,8 @@ export class ToolRuntime {
         signal.removeEventListener('abort', cancelStartup)
         this.startingJobs.delete(jobId)
         if (this.runningJobs.delete(jobId)) {
-          append(decoders.stdout.end())
-          append(decoders.stderr.end())
+          append(decoders.stdout.end(filters.stdout.end()))
+          append(decoders.stderr.end(filters.stderr.end()))
           this.finishedJobs.set(jobId, { sessionId, view: result, output: job.output })
           if (this.finishedJobs.size > MAX_FINISHED_JOBS) this.finishedJobs.delete(this.finishedJobs.keys().next().value!)
         }
@@ -436,19 +547,20 @@ export class ToolRuntime {
       const job: RunningJobRecord = {
         sessionId, view, stop, output: Buffer.alloc(0),
         done: this.run('/bin/bash', ['-c', command], {
-          cwd, signal: stop.signal, processGroup: true, timeout, abortMessage: '已停止',
+          cwd, signal: stop.signal, processGroup: true, timeout, abortMessage: 'Stopped', env, bash: true,
           onSpawn: () => {
             signal.removeEventListener('abort', cancelStartup)
             this.startingJobs.delete(jobId)
             this.runningJobs.set(jobId, job)
             resolve(view)
           },
-          output: (chunk, stream) => append(decoders[stream].write(chunk)),
+          output: (chunk, stream) => append(decoders[stream].write(filters[stream].write(chunk))),
         }).then(result => {
-          if (!this.runningJobs.has(jobId)) reject(signal.aborted ? signal.reason : new Error(result.stopped ?? '后台任务启动失败'))
+          if (!this.runningJobs.has(jobId)) reject(signal.aborted ? signal.reason : new Error(result.stopped ?? 'Background job failed to start'))
+          const reason = result.stopped ?? describeBashExit(knownCommand, result.code, result.signal)
           return finish({
             jobId, command, status: result.stopped ? 'stopped' : 'exited',
-            exitCode: result.code, signal: result.signal, ...(result.stopped && { reason: result.stopped }),
+            exitCode: result.code, signal: result.signal, ...(reason && { reason }),
           })
         }, error => {
           reject(error)

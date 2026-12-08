@@ -25,7 +25,7 @@ function textOf(message: ToolResultMessage) {
 }
 
 function archivePath(message: ToolResultMessage) {
-  const path = /全文已保存到 (.*?\.txt)。/.exec(textOf(message))?.[1]
+  const path = /Full result saved to (.*?\.txt)\./.exec(textOf(message))?.[1]
   expect(path).toBeDefined()
   return path!
 }
@@ -76,8 +76,8 @@ it('adds a display notice to short output and records only archives that were sa
   const path = archivePath(updated)
   expect(recordArchive).toHaveBeenCalledExactlyOnceWith(path)
   expect(await readFile(path, 'utf8')).toBe('短结果😀')
-  expect(textOf(updated)).toMatch(/^短结果😀\n\n\[全文已保存到/)
-  expect(textOf(updated)).not.toContain('中间已省略')
+  expect(textOf(updated)).toMatch(/^短结果😀\n\n\[Full result saved to/)
+  expect(textOf(updated)).not.toContain('Middle of tool result omitted')
   expect(textOf(updated)).toMatch(/\n\n已按每页字符上限显示。$/)
 })
 
@@ -91,7 +91,7 @@ it('uses the tool preview for display while archiving the full output', async ()
 
   const overBudget = result('body'.repeat(20_000), 'web_fetch')
   const retained = await retention.retain(overBudget, 'session', undefined, { forceArchive: true, previewText })
-  expect(textOf(retained).split('\n').slice(0, 3)).toEqual(['读'.repeat(1500), '[工具结果中间已省略]', '😀'.repeat(500)])
+  expect(textOf(retained).split('\n').slice(0, 3)).toEqual(['读'.repeat(1500), '[Middle of tool result omitted]', '😀'.repeat(500)])
   expect(await readFile(archivePath(retained), 'utf8')).toBe(textOf(overBudget))
 })
 
@@ -105,7 +105,7 @@ it('archives text over budget and keeps exactly the Unicode ends, images and too
   const retained = await new ToolResultRetention(root).retain(original, '../outside')
   expect(retained).toMatchObject({ ...original, content: expect.any(Array) })
   expect(retained.content).toContain(image)
-  expect(textOf(retained).split('\n').slice(0, 3)).toEqual([head, '[工具结果中间已省略]', tail])
+  expect(textOf(retained).split('\n').slice(0, 3)).toEqual([head, '[Middle of tool result omitted]', tail])
   expect(textOf(retained)).not.toContain('MID-34741')
   const path = archivePath(retained)
   expect(path.startsWith(root + '/')).toBe(true)
@@ -120,7 +120,7 @@ it('keeps the useful preview and true result state when storage is unavailable',
   const recordArchive = vi.fn()
   const retained = await new ToolResultRetention(root).retain(original, 'session', undefined, { recordArchive })
   expect(retained).toMatchObject({ ...original, content: expect.any(Array) })
-  expect(textOf(retained)).toMatch(/^left[\s\S]*right\n\n\[原文未保存。\]$/)
+  expect(textOf(retained)).toMatch(/^left[\s\S]*right\n\n\[Full result was not saved\.\]$/)
   expect(textOf(retained)).not.toContain(root)
   expect(recordArchive).not.toHaveBeenCalled()
 })
@@ -140,7 +140,7 @@ it('uses the complete file for both small outputs and large output previews', as
   truncated.content.push({ type: 'text', text: status })
   await writeFile(path, long)
   const retained = await retention.retain(truncated, 'session', { path, size: Buffer.byteLength(long) })
-  expect(textOf(retained).startsWith(head + '\n[工具结果中间已省略]\n' + Array.from(tail + '\n' + status).slice(-500).join(''))).toBe(true)
+  expect(textOf(retained).startsWith(head + '\n[Middle of tool result omitted]\n' + Array.from(tail + '\n' + status).slice(-500).join(''))).toBe(true)
   await rm(path)
   expect(await readFile(archivePath(retained), 'utf8')).toBe(long + '\n' + status)
 })
