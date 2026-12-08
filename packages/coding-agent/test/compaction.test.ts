@@ -43,7 +43,7 @@ describe('effective model history', () => {
     const history = buildModelHistory(entries, { ...previous, fileOperations })
     const promptDocument = readFileSync(new URL('../../../docs/prompts/compaction/content.md', import.meta.url), 'utf8')
     const template = promptDocument.split('```text\n')[1].split('\n```')[0]
-    const summary = `${previous.summary}\n\n工具确认的文件操作（readFiles 仅读，modifiedFiles 已改）：${JSON.stringify(fileOperations)}`
+    const summary = `${previous.summary}\n\nTool-confirmed file operations (readFiles: read only, modifiedFiles: changed): ${JSON.stringify(fileOperations)}`
     expect(history).toHaveLength(3)
     expect(history[0]).toEqual({ role: 'user', timestamp: 1, content: template.replace('${summary}', () => summary) })
     expect(serialized(history)).not.toContain('superseded raw fact')
@@ -117,6 +117,9 @@ describe('compaction preparation', () => {
       assistant('a2', [{ type: 'text', text: '已确认更正' }]), user('u3', 'next task '.repeat(100))]
     const prepared = ready(prepareCompaction(entries, previous, 10, true))
     const context = createSummaryContext(prepared)
+    expect(context.systemPrompt).not.toMatch(/\p{Script=Han}/u)
+    expect(context.systemPrompt).toContain('Apply the latest explicit user corrections')
+    expect(context.systemPrompt).toContain('even if the new messages do not repeat them')
     expect(prepared.previousSummary).toBe(previous.summary)
     expect(prepared.firstKeptMessageId).toBe('u3')
     expect(serialized(context.messages)).toContain('项目名称：青禾')
@@ -158,7 +161,7 @@ describe('summary context', () => {
     const context = createSummaryContext(preparation(result('r1', text).message))
     const rendered = serialized(context.messages)
     expect(rendered).toContain(text)
-    expect(rendered).not.toContain('截断')
+    expect(rendered).not.toContain('Middle of tool result truncated')
   })
 
   it('preserves a failed tool result as a failure rather than successful evidence', () => {
@@ -180,7 +183,7 @@ describe('summary context', () => {
     const rendered = serialized(context.messages)
     expect(rendered).toContain(head)
     expect(rendered).toContain(tail)
-    expect(rendered).toContain('截断')
+    expect(rendered).toContain('Middle of tool result truncated')
     expect(rendered).not.toContain('MIDDLE_ONLY')
     expect(rendered).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u)
   })

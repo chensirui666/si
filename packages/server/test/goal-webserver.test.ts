@@ -100,7 +100,7 @@ it('26/28/33 服务启动时接回待判定轮；待执行编号仅被领取一�
 
   const recovered = await start()
   const work = await requestNumber(4)
-  expect(userTexts(work).at(-1)).toContain('继续目标')
+  expect(userTexts(work).at(-1)).toContain('Resume the goal')
   const snapshots = await Promise.all([recovered.snapshot(id), recovered.snapshot(id)])
   for (const snapshot of snapshots) expect(snapshot.running).toMatchObject({ runId: continuationId })
   finish(work, '已整理并核对说明')

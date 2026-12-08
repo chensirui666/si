@@ -27,7 +27,7 @@ export const subagentSchema = `
   CREATE TABLE IF NOT EXISTS delegation_items (
     delegation_id TEXT NOT NULL REFERENCES delegations(id), item_index INTEGER NOT NULL CHECK(item_index >= 0),
     status TEXT NOT NULL CHECK(status IN ('not-started', 'running', 'completed', 'failed', 'aborted', 'interrupted')),
-    session_id TEXT, run_id TEXT, name TEXT, output TEXT, error TEXT,
+    session_id TEXT, run_id TEXT, name TEXT, output TEXT, error TEXT, model_error TEXT,
     PRIMARY KEY (delegation_id, item_index),
     CHECK(run_id IS NULL OR session_id IS NOT NULL),
     CHECK(status NOT IN ('running', 'completed', 'interrupted') OR run_id IS NOT NULL),
@@ -45,6 +45,7 @@ function readItem(row: Row): DelegationItem {
     ...(typeof row.name === 'string' && { name: row.name }),
     ...(typeof row.output === 'string' && { output: row.output }),
     ...(typeof row.error === 'string' && { error: row.error }),
+    ...(typeof row.model_error === 'string' && { modelError: row.model_error }),
   }
 }
 
@@ -121,9 +122,9 @@ export class SubagentStore {
         .get(next.sessionId ?? null, next.runId, prior.root_session_id!)
       if (linked?.status !== next.status) throw new Error('Delegation item does not match its stored run')
     }
-    this.db.prepare(`UPDATE delegation_items SET status = ?, session_id = ?, run_id = ?, name = ?, output = ?, error = ?
+    this.db.prepare(`UPDATE delegation_items SET status = ?, session_id = ?, run_id = ?, name = ?, output = ?, error = ?, model_error = ?
       WHERE delegation_id = ? AND item_index = ?`).run(next.status, next.sessionId ?? null, next.runId ?? null, next.name ?? null,
-        next.output ?? null, next.error ?? null, id, index)
+        next.output ?? null, next.error ?? null, next.modelError ?? null, id, index)
   }
 
   finish(id: string): Delegation {
@@ -138,7 +139,7 @@ export class SubagentStore {
   }
 
   recover(): Delegation[] {
-    this.db.exec(`UPDATE delegation_items SET status = 'interrupted', error = '服务中断，子任务未完成'
+    this.db.exec(`UPDATE delegation_items SET status = 'interrupted', error = 'The server stopped before the subtask finished.'
       WHERE status = 'running' AND delegation_id IN (SELECT id FROM delegations WHERE finished_at IS NULL)`)
     this.db.prepare(`UPDATE delegations SET finished_at = ?,
       report = CASE WHEN background = 1 THEN coalesce(report, 'pending') END WHERE finished_at IS NULL`).run(Date.now())

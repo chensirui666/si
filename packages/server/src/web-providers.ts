@@ -29,17 +29,17 @@ export function createTavilyProvider(credentials: Credentials, fetchRequest = gl
       })
     } catch (error) {
       if (signal.aborted && (error === signal.reason || (error instanceof Error && error.name === 'AbortError'))) throw signal.reason
-      throw new Error('Tavily 请求失败，请检查网络。')
+      throw new Error('Tavily request failed. Check the network.')
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {})
-      throw new Error(`Tavily 请求失败（HTTP ${response.status}）。`)
+      throw new Error(`Tavily request failed (HTTP ${response.status}).`)
     }
     const data = object(await response.json().catch(error => {
       if (signal.aborted && (error === signal.reason || (error instanceof Error && error.name === 'AbortError'))) throw signal.reason
       return undefined
     }))
-    if (!Array.isArray(data.results)) throw new Error('Tavily 返回了无效响应。')
+    if (!Array.isArray(data.results)) throw new Error('Tavily returned an invalid response.')
     return {
       results: data.results.map(object),
       failures: Array.isArray(data.failed_results) ? data.failed_results.map(object) : [],
@@ -64,9 +64,9 @@ export function createTavilyProvider(credentials: Credentials, fetchRequest = gl
       const { results, failures } = await request('extract', { urls, extract_depth: 'basic', timeout: 60 }, signal)
       return urls.map((url): WebFetchPage => {
         const key = urlKey(url)
-        if (failures.some(item => urlKey(item.url) === key)) return { url, error: 'Tavily 未能获取该网址的正文。' }
+        if (failures.some(item => urlKey(item.url) === key)) return { url, error: 'Tavily could not fetch text from this URL.' }
         const result = results.find(item => urlKey(item.url) === key)
-        if (typeof result?.raw_content !== 'string' || !result.raw_content.trim()) return { url, error: 'Tavily 未返回该网址的正文。' }
+        if (typeof result?.raw_content !== 'string' || !result.raw_content.trim()) return { url, error: 'Tavily returned no text for this URL.' }
         return { url, content: result.raw_content, ...(typeof result.title === 'string' && { title: result.title }) }
       })
     },

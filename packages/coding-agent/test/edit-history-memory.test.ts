@@ -116,7 +116,7 @@ it('filters old previews whose saved edit path is an alias outside the managed d
 })
 
 it('keeps newly authorized ordinary file previews and their Code Mode results with memory disabled', () => {
-  const readablePreviewHeading = '可读原文片段（→ 表示 Tab，· 表示空格）'
+  const readablePreviewHeading = 'Readable source excerpts (→ = tab, · = space)'
   const match = applyFileEdits('\tfunction demo()', [{ oldText: '  function demo()', newText: 'X' }])
   expect(match).toMatchObject({ ok: false, previews: expect.stringContaining(readablePreviewHeading) })
 

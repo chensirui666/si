@@ -12,7 +12,7 @@ export async function readSettingsFile(filename = defaultPath): Promise<Record<s
   const contents = await readCredentialFile(filename)
   if (contents === undefined) return {}
   const value: unknown = JSON.parse(contents)
-  if (!isSettingsObject(value)) throw new Error('本机设置文件无效，请修复后重试。')
+  if (!isSettingsObject(value)) throw new Error('Invalid local settings. Fix the file and try again.')
   return value
 }
 

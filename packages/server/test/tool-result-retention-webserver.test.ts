@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest'
 import { finish, fixture, stop, toolCall, type Exchange } from './collaboration-fixture.js'
 
 const marker = 'RETENTION-MIDDLE-7FD4'
-const json = JSON.stringify({ head: 'a'.repeat(10_000), marker, tail: ('汉😀'.repeat(2_000) + 'z"'.repeat(14_000)).repeat(3) })
+const json = JSON.stringify({ head: 'a'.repeat(10_000), marker, tail: ('汉😀'.repeat(2_000) + 'z"'.repeat(14_000)).repeat(6) })
 const bashResult = json + '\nExit code 0'
 const bashId = 'call-bash'
 
@@ -16,7 +16,7 @@ function resultText(exchange: Exchange, id: string) {
 }
 
 function archivePath(preview: string) {
-  const path = /\[Full result saved to (.+?)\. Use read/.exec(preview)?.[1]
+  const path = /Full result saved to (.+?)\. Use read/.exec(preview)?.[1]
   expect(path).toEqual(expect.stringContaining('/sessions.sqlite.files/tool-results/'))
   return path!
 }
@@ -60,9 +60,11 @@ it('通过正式会话入口保存 Bash 原文，重启后用同一路径逐页�
   toolCall(await requestNumber(1), 'bash', { command: "printf x >> execution-count; cat out.json" })
   const firstResult = await requestNumber(2)
   const before = resultText(firstResult, bashId)
-  expect(before.slice(0, 120)).toMatch(/^\{"head":"a{100}/)
+  expect(before).not.toContain('"head"')
   expect(before).not.toContain(marker)
   expect(before).toContain('Exit code 0')
+  expect(before).toMatch(/\[Showing last .*? \(50 KiB limit\)\. Full result saved to .+?\. Use read/)
+  expect(Buffer.byteLength(before, 'utf8')).toBeLessThanOrEqual(50 * 1024 + 512)
   const path = archivePath(before)
   expect(await readFile(path, 'utf8')).toBe(bashResult)
   finish(firstResult)
@@ -80,7 +82,7 @@ it('通过正式会话入口保存 Bash 原文，重启后用同一路径逐页�
   expect(resultText(request, bashId)).toBe(before)
   let position: { offset: number; column: number } | null = { offset: 1, column: 1 }
   const parts: string[] = []
-  for (let page = 1; position && page <= 10; page++) {
+  for (let page = 1; position && page <= 15; page++) {
     const read = await readPage(request, () => requestNumber(3 + page), path, position.offset, position.column, page)
     request = read.request
     parts.push(read.content)
@@ -126,7 +128,7 @@ it('对比只用预览、按需读一页和读完全文的模型输入与请求�
 
     let position: { offset: number; column: number } | null = { offset: 1, column: 1 }
     const pages: string[] = []
-    const maxPages = { preview: 0, onePage: 1, allPages: 10 }[mode]
+    const maxPages = { preview: 0, onePage: 1, allPages: 15 }[mode]
     for (let page = 1; position && page <= maxPages; page++) {
       const read = await readPage(request, () => requestNumber(startIndex + 2 + page), path, position.offset, position.column, page)
       request = read.request

@@ -152,7 +152,7 @@ it('27 resumes an interrupted write with the original call and unknown result, w
     expect(context.messages).toContainEqual(expect.objectContaining({ role: 'assistant',
       content: expect.arrayContaining([expect.objectContaining({ id: 'write-once', name: 'write' })]) }))
     expect(context.messages).toContainEqual(expect.objectContaining({ role: 'toolResult', toolCallId: 'write-once',
-      content: [expect.objectContaining({ text: expect.stringContaining('实际结果未知') })] }))
+      content: [expect.objectContaining({ text: expect.stringContaining('outcome is unknown') })] }))
     expect(f.write).not.toHaveBeenCalled()
     expect(await readFile(f.touchedFile, 'utf8')).toBe('已写入\n')
     f.working()[0].reply(text('已经核对工作区'))

@@ -26,11 +26,16 @@
 | JSON 字段 | 含义与应用规则 |
 | --- | --- |
 | `id`、`clientMessageId` | 消息 ID。用户提交产生的首条消息还保存本次提交 ID。 |
-| `message` | 正文及角色。用户消息保存输入，助手消息保存文本、思考和工具调用等内容块，工具结果保存工具名、调用 ID、结果及错误标记。时间 `timestamp` 使用 Unix 毫秒。 |
+| `message` | 正文及角色。用户消息保存输入，助手消息保存文本、思考和工具调用等内容块，工具结果保存工具名、调用 ID、结果及错误标记。成功归档的长文本在结果内容中保存预览和全文路径。时间 `timestamp` 使用 Unix 毫秒。 |
 | `toolCall`、`toolErrorCode` | 工具结果通过 `assistantMessageId` 和 `contentIndex` 指向同一次运行中之前保存的工具调用。还可保存实际参数与工具错误码。 |
 | `imageOmitted` | 工具结果含图片时，写入库前保留文本块，并设此值为 `true`。 |
 | `skillInvocation`、`extension` | 可选。分别保存用户调用 Skill 的信息和扩展插入消息的来源信息。 |
 | `attachments`、`references` | 可选。分别保存附件元数据和其他会话的引用摘录及快照信息。 |
 | `fileOperation` | 可选。记录本条消息涉及的文件路径，以及读取（`read`）或修改（`modified`）类型。 |
+| `memoryExcluded` | 可选。`true` 表示这条记录产生时使用了关闭长期记忆后的上下文，供后续准备模型请求时判断能否复用。 |
 
 [表定义与恢复校验](../../packages/coding-agent/src/session-store.ts#L114) · [消息结构](../../packages/coding-agent/src/types.ts#L20) · [各角色的消息结构](../../packages/model/src/types.ts#L5)
+
+## 长工具结果归档
+
+主模型收到结果前，会话会为超出文本限额的结果写入独立 UTF-8 文件。文件按会话 ID 的哈希存放在 `<数据库路径>.files/tool-results/` 下，每条归档使用单独文件名。消息表保存结果的预览、路径和执行状态，重启后可按原路径回读。 [目录与预览生成](../../packages/coding-agent/src/tool-result-retention.ts#L65) · [正式入口验收](../../packages/server/test/tool-result-retention-webserver.test.ts)

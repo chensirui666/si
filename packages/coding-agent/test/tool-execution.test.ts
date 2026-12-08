@@ -88,7 +88,7 @@ it('returns a decoding error and records no successful read for a truncated imag
   const source = await sharp({ create: { width: 16, height: 16, channels: 3, background: 'red' } }).png().toBuffer()
   await writeFile(path, source.subarray(0, 40))
   const recordDetails = vi.fn()
-  await expect(tool('read')({ path }, { ...context(), recordDetails })).rejects.toThrow(/图片.*解码.*broken\.png/)
+  await expect(tool('read')({ path }, { ...context(), recordDetails })).rejects.toThrow(/Could not decode.*broken\.png/)
   expect(recordDetails).not.toHaveBeenCalled()
 })
 
@@ -97,7 +97,7 @@ it('bounds the source file read for an oversized image', async () => {
   await writeFile(path, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
   await truncate(path, 50 * 1024 * 1024 + 1)
   const recordDetails = vi.fn()
-  await expect(tool('read')({ path }, { ...context(), recordDetails })).rejects.toThrow(/图片.*50 MiB/)
+  await expect(tool('read')({ path }, { ...context(), recordDetails })).rejects.toThrow(/Source image exceeds 50 MiB/)
   expect(recordDetails).not.toHaveBeenCalled()
 })
 
@@ -194,7 +194,7 @@ it('uses the unique tab-trimmed candidate while preserving mixed line endings an
     { oldText: '尾行', newText: '尾行\n末尾' },
     { oldText: '标题\n正文', newText: '新标题\n新正文' },
   ] }, context())
-  expect(result).toContain('完成 2 处替换')
+  expect(result).toContain('Replacements: 2')
   expect(await readFile(path)).toEqual(Buffer.from('\uFEFF保留\n新标题\r\n新正文\r不动\r尾行\r末尾'))
 })
 
@@ -206,17 +206,17 @@ it('reports the number and final line ranges for exact replaceAll and the origin
     { oldText: 'remove\n', newText: '' },
     { oldText: 'x', newText: 'a\nb', replaceAll: true },
   ] }, context())
-  expect(result).toContain('完成 7 处替换')
+  expect(result).toContain('Replacements: 7')
   expect(result).toMatch(/1[–—-]2/)
-  expect(result).toMatch(/原(?:文)?第?\s*2\s*行/)
-  expect(result).toMatch(/省略|另有/)
+  expect(result).toMatch(/original line 2/)
+  expect(result).toMatch(/and \d+ more/)
   expect(await readFile(path)).toEqual(Buffer.from('a\nbylophone a\nb\na\nb\na\nb\na\nb\na\nb\n'))
 })
 
 it.each([
-  { edits: [{ oldText: 'a', newText: 'X', replaceAll: 'true' }], reason: /不符合声明/ },
-  { edits: [{ oldText: 'a\n', newText: 'X', replaceAll: true }], reason: /未找到/ },
-  { edits: [{ oldText: 'a', newText: 'X', replaceAll: true }, { oldText: 'ab', newText: 'Y' }], reason: /重叠/ },
+  { edits: [{ oldText: 'a', newText: 'X', replaceAll: 'true' }], reason: /do not match the schema/ },
+  { edits: [{ oldText: 'a\n', newText: 'X', replaceAll: true }], reason: /was not found/ },
+  { edits: [{ oldText: 'a', newText: 'X', replaceAll: true }, { oldText: 'ab', newText: 'Y' }], reason: /overlap/ },
 ])('leaves the original bytes intact when replaceAll fails with $reason', async ({ edits, reason }) => {
   const path = join(cwd, 'note.txt')
   const original = Buffer.from('\uFEFFa\t\r\nab\n')
@@ -246,7 +246,7 @@ it('keeps missing-match hints bounded and attaches original text only when it is
   const { read, edit } = createLocalTools(runtime)
   const cwdContext = { cwd, signal: new AbortController().signal }
   await read({ path }, cwdContext)
-  await expect(edit(args, cwdContext)).rejects.toThrow(/候选行号[\s\S]*3[\s\S]*offset=1[\s\S]*limit=5/)
+  await expect(edit(args, cwdContext)).rejects.toThrow(/Candidate lines[\s\S]*3[\s\S]*offset=1[\s\S]*limit=5/)
   await expect(edit(args, cwdContext)).rejects.not.toThrow(/secret|before-|matchMe/)
   const previewError = await edit(args, { ...cwdContext, canReadEditPreview: async () => true }).catch(error => error as Error)
   expect(previewError).toBeInstanceOf(Error)
@@ -259,12 +259,12 @@ it('keeps missing-match hints bounded and attaches original text only when it is
 })
 
 it.each([
-  ['标题  \n正文\n标题   \n正文\n', [{ oldText: '标题\n正文', newText: '替换' }], /唯一/],
-  ['“青禾”\n', [{ oldText: '"青禾"', newText: '替换' }], /未找到/],
-  ['foobar\n', [{ oldText: 'foo\t', newText: 'X' }], /未找到/],
-  ['abc\n', [{ oldText: 'ab', newText: 'X' }, { oldText: 'bc', newText: 'Y' }], /重叠/],
-  ['abc\n', [{ oldText: 'abc', newText: 'abc' }], /变化/],
-  ['abc\r\nabc\n', [{ oldText: 'abc', newText: 'X' }], /唯一/],
+  ['标题  \n正文\n标题   \n正文\n', [{ oldText: '标题\n正文', newText: '替换' }], /must match once/],
+  ['“青禾”\n', [{ oldText: '"青禾"', newText: '替换' }], /was not found/],
+  ['foobar\n', [{ oldText: 'foo\t', newText: 'X' }], /was not found/],
+  ['abc\n', [{ oldText: 'ab', newText: 'X' }, { oldText: 'bc', newText: 'Y' }], /overlap/],
+  ['abc\n', [{ oldText: 'abc', newText: 'abc' }], /did not change/],
+  ['abc\r\nabc\n', [{ oldText: 'abc', newText: 'X' }], /must match once/],
 ] as const)('protects the original bytes when an edit fails for %j', async (original, edits, error) => {
   const path = join(cwd, 'note.txt')
   await writeFile(path, original)
@@ -393,7 +393,7 @@ it('后台 Bash 启动后脱离原轮次，同会话可读日志及重复停止'
   const pid = Number(await readFile(join(cwd, 'pid'), 'utf8'))
   expect(JSON.parse(await manage('status'))).toMatchObject({ jobId, command, status: 'running' })
   expect(JSON.parse(await tool('process')({ action: 'list' }, context()))).toMatchObject([{ jobId }])
-  await expect(manage('stop', 'thread-b')).rejects.toThrow('任务记录不可用')
+  await expect(manage('stop', 'thread-b')).rejects.toThrow('job record unavailable')
   expect(() => process.kill(pid, 0)).not.toThrow()
   const results = await Promise.all([manage('stop'), manage('stop')])
   expect(results[0]).toBe(results[1])
@@ -490,7 +490,7 @@ it.each(['write', 'read', 'close'] as const)('preserves interruption on Bash cap
       read: 'Failed to read Bash output: 磁盘错误',
       close: 'partial',
     }
-    expect(await output).toMatchObject({ code: 'interrupted', message: expected[operation] + '\nTask canceled' })
+    expect(await output).toMatchObject({ code: 'interrupted', message: expected[operation] + '\nTask cancelled' })
   } finally {
     controller.abort()
     releaseWrite.resolve()
@@ -547,7 +547,7 @@ it('stops a running Bash process group when the service closes', async () => {
   const output = tool('bash')({
     command: "printf '\\033[32mstarted\\033[0m'; touch ready; (sleep 0.6; touch survived) & wait",
   }, context())
-  const result = expect(output).rejects.toThrow(/^started\nService shutting down$/)
+  const result = expect(output).rejects.toThrow(/^started\nServer shutting down$/)
   await vi.waitFor(async () => { await readFile(join(cwd, 'ready')) })
   await runtime.close()
   await result
@@ -678,7 +678,7 @@ it.each(['bash', 'find', 'grep'])('user cancellation stops the real %s process b
   try {
     await Promise.race([ready.promise, output.then(() => { throw new Error('工具未通知 ready 就已结束') })])
     controller.abort()
-    expect(await settled).toMatchObject({ code: 'interrupted', message: expect.stringMatching(name === 'bash' ? /^partial\nTask canceled$/ : /任务已取消/) })
+    expect(await settled).toMatchObject({ code: 'interrupted', message: expect.stringMatching(name === 'bash' ? /^partial\nTask cancelled$/ : /Task cancelled/) })
     await writeFile(join(cwd, 'go'), '')
     await expect(readFile(join(cwd, 'survived'))).rejects.toHaveProperty('code', 'ENOENT')
   } finally {
@@ -708,7 +708,7 @@ it.skipIf(!installed('fd') && !installed('fdfind'))('find keeps long paths up to
   const limited = await tool('find')({ pattern: '*.txt', limit: 359 }, context())
   const rows = String(limited).split('\n')
   const notice = rows.pop()
-  expect(notice).toContain('359 条')
+  expect(notice).toContain('limit of 359')
   expect(new Set(rows).size).toBe(359)
   expect(names).toEqual(expect.arrayContaining(rows))
 })
@@ -725,13 +725,13 @@ it('retains fd partial results and distinguishes an execution failure', async ()
   await mkdir(bin)
   await writeFile(join(bin, 'fd'), '#!/bin/sh\n[ "$1" = --version ] && exit 0\nprintf "known.txt\\000"; echo "read failed" >&2; exit 2\n', { mode: 0o700 })
   vi.stubEnv('PATH', bin)
-  await expect(tool('find')({ pattern: '*.txt' }, context())).rejects.toThrow(/部分结果[\s\S]*known.txt[\s\S]*fd.*read failed/)
+  await expect(tool('find')({ pattern: '*.txt' }, context())).rejects.toThrow(/Partial results[\s\S]*known.txt[\s\S]*fd.*read failed/)
 })
 
 it('rejects altered release bytes before extracting a search executable', async () => {
   vi.stubEnv('PATH', cwd)
   vi.stubGlobal('fetch', async () => new Response('not the pinned bytes'))
-  await expect(tool('find')({ pattern: '*.txt' }, context())).rejects.toThrow(/fd.*校验失败/)
+  await expect(tool('find')({ pattern: '*.txt' }, context())).rejects.toThrow(/fd.*checksum mismatch/)
 })
 
 it.skipIf(!installed('rg'))('grep distinguishes matched lines from context and stops at the global limit', async () => {
@@ -741,9 +741,9 @@ it.skipIf(!installed('rg'))('grep distinguishes matched lines from context and s
   }, context())
   expect(result).toContain('note.txt-1- before\nnote.txt:2: -Hit.\nnote.txt-3- after')
   expect(result).not.toContain('note.txt:5:')
-  expect(result).toContain('1 条')
+  expect(result).toContain('limit of 1')
   await expect(tool('grep')({ pattern: '[', path: 'note.txt' }, context())).rejects.toThrow(/rg/)
-  expect(await tool('grep')({ pattern: '不存在', path: 'note.txt' }, context())).toContain('未找到')
+  expect(await tool('grep')({ pattern: '不存在', path: 'note.txt' }, context())).toContain('No matches')
 })
 
 
@@ -886,15 +886,15 @@ it('lists hidden files, directory symlinks and empty directories', async () => {
   await symlink('missing', join(cwd, 'broken'))
   await writeFile(join(cwd, '.gitignore'), '')
   expect(await tool('ls')({}, context())).toBe('.gitignore\nlink/\nsrc/')
-  expect(await tool('ls')({ path: 'src' }, context())).toContain('空目录')
+  expect(await tool('ls')({ path: 'src' }, context())).toContain('Empty directory')
 })
 
 it('reports missing, unreadable and non-directory targets', async () => {
-  await expect(tool('ls')({ path: 'missing' }, context())).rejects.toThrow('路径不存在')
+  await expect(tool('ls')({ path: 'missing' }, context())).rejects.toThrow('Path does not exist')
   await writeFile(join(cwd, 'file.txt'), '')
-  await expect(tool('ls')({ path: 'file.txt' }, context())).rejects.toThrow('不是目录')
+  await expect(tool('ls')({ path: 'file.txt' }, context())).rejects.toThrow('Not a directory')
   const locked = join(cwd, 'locked')
   await mkdir(locked, { mode: 0o000 })
-  try { await expect(tool('ls')({ path: 'locked' }, context())).rejects.toThrow('无法读取目录') }
+  try { await expect(tool('ls')({ path: 'locked' }, context())).rejects.toThrow('Cannot read directory') }
   finally { await chmod(locked, 0o700) }
 })

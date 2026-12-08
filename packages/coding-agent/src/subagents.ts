@@ -3,10 +3,10 @@ import { constants } from 'node:fs'
 import { access, realpath, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { defaultSelection, type ModelDiscovery, type ModelSelection } from '@agent-learning/model'
-import type { AgentSession } from './agent-session.js'
+import { SessionSubmitError, type AgentSession } from './agent-session.js'
 import type { AgentInputSource } from './collaboration.js'
 import type { PermissionMode } from './permissions.js'
-import type { SessionStore } from './session-store.js'
+import { SessionReadError, SessionWriteError, type SessionStore } from './session-store.js'
 import type { SessionSummary } from './sessions.js'
 import { discoverSubagentRoles, resolveSubagentRole } from './subagent-roles.js'
 import type { SubagentArgs, SubagentTask } from './subagent-tools.js'
@@ -20,7 +20,7 @@ export async function resolveSubagentDirectory(path: string) {
     if (!(await stat(cwd)).isDirectory()) throw new Error()
     await access(cwd, constants.X_OK)
     return cwd
-  } catch { throw new Error(`子任务工作目录不可用：${path}`) }
+  } catch { throw new Error(`Subagent working directory unavailable: ${path}`) }
 }
 
 type RunningBatch = { root: string; controller: AbortController; done: Promise<Delegation> }
@@ -28,17 +28,39 @@ type RunArgs = Extract<SubagentArgs, { task?: string }>
 type BatchTask = { target: AgentSession; input: Omit<Parameters<AgentSession['runDelegatedTask']>[0], 'text'>; text: string; source: AgentInputSource; discard?: () => Promise<void> }
 
 const stateText: Record<string, string> = {
-  idle: '目标会话空闲。', running: '目标会话正在运行或接收任务。', stopping: '目标会话正在停止。',
-  review: '目标会话有方案待审核。', queued: '目标会话已有待发任务。', closed: '会话正在关闭。',
+  idle: 'Target session is idle.', running: 'Target session is running or accepting work.', stopping: 'Target session is stopping.',
+  review: 'Target session has a plan awaiting review.', queued: 'Target session has queued work.', closed: 'Session is closing.',
 }
 
-function errorText(error: unknown) { return error instanceof Error ? error.message : String(error) }
+function admissionError(error: unknown, aborted: boolean) {
+  const message = error instanceof Error ? error.message : String(error)
+  const modelError = aborted ? 'The subtask was cancelled before it started.'
+    : error instanceof SessionSubmitError ? ({
+      invalid: 'The target session could not accept the subtask.',
+      busy: 'The target session is busy.',
+      closed: 'The target session is closing.',
+      model_selection_changed: 'The target session model selection changed.',
+    })[error.code]
+    : error instanceof SessionWriteError ? ({
+      'storage-full': 'The subtask could not be saved because storage is full.',
+      'write-failed': 'Could not save the subtask.',
+      unconfirmed: 'Could not confirm whether the subtask was saved.',
+    })[error.reason]
+    : error instanceof SessionReadError ? 'Could not read the target session.' : undefined
+  return { error: message, ...(modelError && { modelError }) }
+}
 
-function resultFor({ id, mode, items }: Delegation) {
+function resultFor({ id, mode, items }: Delegation, forModel = false) {
   return {
     delegationId: id, status: items.every(item => item.status === 'completed') ? 'completed' : 'incomplete',
-    items, ...(mode === 'chain' && { output: items.at(-1)?.output }),
+    items: items.map(({ modelError, ...item }) => forModel && modelError ? { ...item, error: modelError } : item),
+    ...(mode === 'chain' && { output: items.at(-1)?.output }),
   }
+}
+
+function toolResultFor(delegation: Delegation, display: (text: string) => void) {
+  if (delegation.items.some(item => item.modelError)) display(JSON.stringify(resultFor(delegation)))
+  return resultFor(delegation, true)
 }
 
 function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -200,17 +222,19 @@ export class Subagents {
     }
     const target = this.options.get(delegation.callerSessionId)
     const members = delegation.items.map(item => item.name ?? item.sessionId).filter(Boolean)
+    const name = members.join(', ') || 'Subagent'
+    const prefix = `[Background completion report from ${name}]\n`
     const source = { kind: 'report' as const, sessionId: delegation.items.length === 1
-      ? delegation.items[0]?.sessionId ?? delegation.id : delegation.id, name: members.join('、') || '子 Agent' }
-    const receipt = target?.receiveAgentInput(`report:${delegation.id}`, source,
-      `[后台完成报告 · ${source.name}]\n${JSON.stringify(resultFor(delegation))}`)
+      ? delegation.items[0]?.sessionId ?? delegation.id : delegation.id, name,
+      ...(delegation.items.some(item => item.modelError) && { modelText: prefix + JSON.stringify(resultFor(delegation, true)) }) }
+    const receipt = target?.receiveAgentInput(`report:${delegation.id}`, source, prefix + JSON.stringify(resultFor(delegation)))
     if (receipt?.status === 'accepted') this.store.setDelegationReport(delegation.id, 'delivered')
   }
 
   private async reserveSlot(root: string, signal: AbortSignal, wait: boolean) {
     signal.throwIfAborted()
     while ((this.slots.get(root) ?? 0) >= 8) {
-      if (!wait) throw new Error('已达到当前会话的 8 个子任务并发上限。')
+      if (!wait) throw new Error('This session is at the limit of 8 concurrent subtasks.')
       await new Promise<void>((resolve, reject) => {
         const clear = () => {
           this.capacityListeners.delete(available)
@@ -236,11 +260,11 @@ export class Subagents {
     const { id, workspaceId, name: parentName } = parent.delegationSession!
     const context = parent.delegationContext
     const { selection, permissionMode } = context
-    if (!selection || !context.cwd) throw new Error('当前会话缺少模型或工作目录。')
+    if (!selection || !context.cwd) throw new Error('This session has no model or working directory.')
     const taskText = task.task.trim()
-    if (!taskText) throw new Error('请填写子任务。')
+    if (!taskText) throw new Error('Provide a subtask.')
     const nameHint = task.name?.trim()
-    if (task.name !== undefined && (!nameHint || nameHint === 'parent')) throw new Error('子 Agent 名称无效。')
+    if (task.name !== undefined && (!nameHint || nameHint === 'parent')) throw new Error('Invalid subagent name.')
     const role = task.agent && await resolveSubagentRole(task.agent, {
       home: this.options.home, workspace: await this.options.workspace(workspaceId),
       projectEnabled: await this.options.projectEnabled(workspaceId), scope,
@@ -254,7 +278,7 @@ export class Subagents {
     const base = nameHint ?? (role ? role.name === 'parent' ? 'parent-2' : role.name : 'worker')
     let name = base
     for (let suffix = 2; occupied.has(name) || names.has(name); suffix++) {
-      if (nameHint) throw new Error(`子 Agent 名称已使用：${nameHint}`)
+      if (nameHint) throw new Error(`Subagent name already in use: ${nameHint}`)
       name = `${base}-${suffix}`
     }
     names.add(name)
@@ -283,18 +307,18 @@ export class Subagents {
 
   async authorizeRole(summary: SessionSummary) {
     if (summary.subagent?.role?.source === 'project' && !await this.options.projectEnabled(summary.workspaceId)) {
-      throw new Error('该工作区未启用项目子 Agent 角色。')
+      throw new Error('Project subagent roles are disabled for this workspace.')
     }
   }
 
   private async roleModel(id: string): Promise<ModelSelection> {
     const { models } = await this.options.models()
     const matches = models.filter(model => id === model.id || id === `${model.provider}/${model.id}`)
-    if (matches.length !== 1) throw new Error(`子 Agent 角色模型不可用或不唯一：${id}`)
+    if (matches.length !== 1) throw new Error(`Subagent role model is unavailable or ambiguous: ${id}`)
     return defaultSelection(matches[0]!)
   }
 
-  async execute(caller: AgentSession, args: SubagentArgs, call: Delegation['call'], signal: AbortSignal) {
+  async execute(caller: AgentSession, args: SubagentArgs, call: Delegation['call'], signal: AbortSignal, display: (text: string) => void) {
     signal.throwIfAborted()
     const summary = caller.delegationSession!
     const parent = summary.subagent?.parentSessionId
@@ -306,43 +330,43 @@ export class Subagents {
       return { agents: this.view(root).subagents.filter(child => child.sessionId !== summary.id) }
     }
     if (args.action === 'run') {
-      if (parent) throw new Error('子 Agent 只能使用 team 协作。')
-      return this.run(caller, args, call, signal)
+      if (parent) throw new Error('Subagents can collaborate only through team.')
+      return this.run(caller, args, call, signal, display)
     }
-    if (args.sessionId && args.name) throw new Error('请只提供 sessionId 或 name。')
+    if (args.sessionId && args.name) throw new Error('Provide either sessionId or name.')
     const match = members.find(item => args.sessionId === item.id || args.name === item.name)
     const targetsParent = parent && args.action !== 'answer' && (args.name === 'parent' || args.sessionId === parent)
     const targetId = targetsParent ? parent : match?.id
-    if (!targetId) throw new Error('找不到该会话范围内的目标子 Agent。')
+    if (!targetId) throw new Error('No matching subagent found in this session scope.')
     if (args.action === 'status') return this.view(root).subagents.find(item => item.sessionId === targetId)
     if (args.action === 'stop') return this.stopChild(root, targetId)
     if (args.action === 'answer') {
       const output = this.latestAnswer(targetId)
-      return { sessionId: targetId, output, ...(output === null && { message: '同伴尚无已完成答复。' }) }
+      return { sessionId: targetId, output, ...(output === null && { message: 'The peer has no completed reply.' }) }
     }
     const target = this.options.whenAvailable
       ? await this.options.whenAvailable(targetId, signal)
       : this.options.get(targetId)
-    if (!target) throw new Error('目标会话不可用。')
+    if (!target) throw new Error('Target session unavailable.')
     const message = args.message?.trim()
-    if (!message) throw new Error('请填写要传递的消息。')
-    const text = `[来自 ${summary.subagent ? '子 Agent' : '主 Agent'}「${summary.name}」]\n${message}`
+    if (!message) throw new Error('Provide a message.')
+    const text = `[From ${summary.subagent ? 'subagent' : 'parent'} ${summary.name}]\n${message}`
     if (args.action === 'steer') {
       const targetReceipt = target.receiveAgentInput(`steer:${summary.id}:${call.assistantMessageId}:${call.contentIndex}`,
         { kind: 'steer', sessionId: summary.id, name: summary.name }, text)
-      return { ...targetReceipt, message: targetReceipt.status === 'accepted' ? '当前轮已接收插话。' : stateText[targetReceipt.status] }
+      return { ...targetReceipt, message: targetReceipt.status === 'accepted' ? 'The running turn accepted the message.' : stateText[targetReceipt.status] }
     }
-    if (args.background === undefined) throw new Error('请明确提供 background。')
+    if (args.background === undefined) throw new Error('Provide background explicitly.')
     const status = target.agentAdmissionStatus
     if (status !== 'idle') return { status, message: stateText[status] }
     const selection = target.delegationSelection
-    if (!selection) throw new Error('目标会话没有可用模型。')
+    if (!selection) throw new Error('Target session has no available model.')
     const delegation: Delegation = {
       id: randomUUID(), callerSessionId: summary.id, rootSessionId: root, call, mode: 'continue', background: args.background,
       items: [{ status: 'not-started', sessionId: targetId, name: target.delegationSession?.name }],
     }
     const source: AgentInputSource = { kind: 'continue', sessionId: summary.id, name: summary.name }
-    return this.start(delegation, [async () => ({ target, input: selection, text, source })], signal, !parent)
+    return this.start(delegation, [async () => ({ target, input: selection, text, source })], signal, !parent, display)
   }
 
   private latestAnswer(id: string) {
@@ -359,10 +383,10 @@ export class Subagents {
     return output
   }
 
-  private run(caller: AgentSession, args: RunArgs, call: Delegation['call'], signal: AbortSignal) {
-    if (args.background === undefined) throw new Error('请明确提供 background。')
+  private run(caller: AgentSession, args: RunArgs, call: Delegation['call'], signal: AbortSignal, display: (text: string) => void) {
+    if (args.background === undefined) throw new Error('Provide background explicitly.')
     if (Number(args.task !== undefined) + Number(args.tasks !== undefined) + Number(args.chain !== undefined) !== 1) {
-      throw new Error('请在 task、tasks 和 chain 中选择一种委派方式。')
+      throw new Error('Provide exactly one of task, tasks, or chain.')
     }
     const tasks = args.tasks ?? args.chain ?? [{ task: args.task!, agent: args.agent, name: args.name, cwd: args.cwd }]
     const root = caller.delegationSession!.id
@@ -372,16 +396,16 @@ export class Subagents {
     }
     const prepare = tasks.map(task => (signal: AbortSignal, previous: string) => this.prepareNew(caller,
       args.chain ? { ...task, task: task.task.replaceAll('{previous}', () => previous) } : task, args.agentScope, signal))
-    return this.start(delegation, prepare, signal, true)
+    return this.start(delegation, prepare, signal, true, display)
   }
 
   private async start(delegation: Delegation, prepare: ((signal: AbortSignal, previous: string) => Promise<BatchTask>)[],
-    callerSignal: AbortSignal, cancelTarget: boolean) {
+    callerSignal: AbortSignal, cancelTarget: boolean, display: (text: string) => void) {
     const { id, rootSessionId: root, items, background, mode } = delegation
     const ownsExecution = cancelTarget && !background
     const single = mode === 'continue' || mode === 'single'
     if ((this.slots.get(root) ?? 0) >= 8 && items.some(item => item.sessionId !== root)) {
-      throw new Error('已达到当前会话的 8 个子任务并发上限。')
+      throw new Error('This session is at the limit of 8 concurrent subtasks.')
     }
     this.store.createDelegation(delegation)
     const controller = new AbortController()
@@ -401,7 +425,7 @@ export class Subagents {
           task = await prepare[index]!(admissionSignal, previous)
           const start = await task.target.runDelegatedTask({ ...task.input, text: task.text },
             { id, index, source: task.source }, admissionSignal)
-          if (start.status !== 'accepted') throw new Error(stateText[start.status] ?? '目标未接收任务。')
+          if (start.status !== 'accepted') throw new Error(stateText[start.status] ?? 'Target did not accept the task.')
           runId = start.runId
           const sessionId = task.target.delegationSession!.id
           this.publish(delegation)
@@ -418,7 +442,8 @@ export class Subagents {
           } finally { batchSignal.removeEventListener('abort', stop) }
         } catch (error) {
           if (runId) throw error
-          this.store.updateDelegationItem({ id, index, item: { status: admissionSignal.aborted ? 'aborted' : 'failed', error: errorText(error) } })
+          const aborted = admissionSignal.aborted
+          this.store.updateDelegationItem({ id, index, item: { status: aborted ? 'aborted' : 'failed', ...admissionError(error, aborted) } })
           if (single) admit(null)
           if (mode === 'chain') chainFailed = true
         } finally {
@@ -449,10 +474,9 @@ export class Subagents {
     void done.catch(error => console.error('子 Agent 任务收尾失败', error))
     if (background) {
       const receipt = single ? await admitted : undefined
-      if (receipt === null) return resultFor(await done)
+      if (receipt === null) return toolResultFor(await done, display)
       return { delegationId: id, status: 'accepted', background: true, ...receipt }
     }
-    if (ownsExecution) return resultFor(await done)
-    return resultFor(await withAbort(done, callerSignal))
+    return toolResultFor(await (ownsExecution ? done : withAbort(done, callerSignal)), display)
   }
 }

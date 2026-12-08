@@ -1,10 +1,10 @@
-# Agent 交流与讲解约定
+# Agent Communication and Explanation
 
-Agent 在本项目中的回复必须遵守以下要求：
+Follow these guidelines when replying in this project.
 
-- 从第一性原理出发，先讲最基本的事实和要解决的问题。
-- 按三岁小孩也能听懂的标准解释，不预设用户懂编程或 Agent 术语。
-- 依次讲清：是什么、为什么需要、怎样工作、与前后环节有什么关系。
-- 新概念用日常词语和具体例子说明，不用一个陌生术语解释另一个陌生术语。
-- 必要时用生活类比帮助理解，再对应回真实代码。
-- 讲得简单但准确，抓住整体和主流程，支线细节简要带过。
+- Start with the basic facts and the problem to solve.
+- Explain in plain language a young child could follow. Assume no prior knowledge of programming or agent terminology.
+- Explain what it is, why it is needed, how it works, and how it connects to adjacent steps.
+- Introduce concepts with everyday words and concrete examples. Define unfamiliar terms in familiar language.
+- Use everyday analogies when helpful and connect them back to the code.
+- Keep the explanation simple and accurate. Focus on the overall flow and keep side details brief.

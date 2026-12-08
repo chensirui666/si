@@ -58,7 +58,7 @@ function resultContent(items: CodemodeOutputItem[]): ToolResultMessage['content'
       imageBudget -= item.data.length
     } else omittedImage = true
   }
-  if (omittedImage) output.push({ type: 'text', text: '\n[Code Mode 图片因格式或预算已省略。]' })
+  if (omittedImage) output.push({ type: 'text', text: '\n[Code Mode image omitted due to format or size.]' })
   return output
 }
 
@@ -71,14 +71,14 @@ export function createCodeModeTool(discover?: (tools: readonly ExecutableTool[])
       + 'Text tools return strings. Calls reject on failure. Return a value or use text(value) and image(block) to emit output. '
       + 'For delegation, use tools.subagent({action:"run", background:false, tasks:[...]}). The returned tasks are in request order. Each item has sessionId (when created), status, and reply or error.'
       + (discover ? ' Use await searchTools(query, {limit:8}) to find MCP tools, await describeTool(name) for the input schema, then await callTool(name, args).' : ''),
-    promptSnippet: '用 JavaScript 组合工具并筛选结果。脚本用 await 处理有先后依赖的调用。',
+    promptSnippet: 'Compose tools and filter results in JavaScript. Await dependent calls.',
     nestedExecution: true,
     executionMode: 'sequential',
     validateArguments: args => Check(parameters, args) && Boolean(args.code.trim()),
     async execute(args, execution) {
-      if (!Check(parameters, args) || !args.code.trim()) throw new Error('Code Mode 需要非空代码，timeoutMs 必须为 1 至 600000 的整数。')
+      if (!Check(parameters, args) || !args.code.trim()) throw new Error('Code Mode requires nonempty code and an integer timeoutMs from 1 to 600000.')
       const { signal, executeTool, nestedTools, discoverNestedTools } = execution
-      if (!executeTool || !nestedTools) throw new Error('Code Mode 缺少会话工具入口。')
+      if (!executeTool || !nestedTools) throw new Error('Code Mode has no session tool runner.')
       const timeout = args.timeoutMs ?? DEFAULT_TIMEOUT
       const start = performance.now()
       const waitingFor = Math.min(MAX_WORKER_WAIT, timeout)
@@ -87,13 +87,13 @@ export function createCodeModeTool(discover?: (tools: readonly ExecutableTool[])
       try { release = await reserve(admission) }
       catch {
         signal.throwIfAborted()
-        throw new Error(waitingFor === timeout ? `Code Mode 超时（${timeout} 毫秒）。` : '60 秒内没有空闲的 Code Mode 执行线程。')
+        throw new Error(waitingFor === timeout ? `Code Mode timed out after ${timeout} ms.` : 'No Code Mode worker became available within 60 seconds.')
       }
       let sandbox: CodemodeSandbox | undefined
       try {
         const bindings = nestedTools()
         const remaining = Math.ceil(timeout - (performance.now() - start))
-        if (remaining <= 0) throw new Error(`Code Mode 超时（${timeout} 毫秒）。`)
+        if (remaining <= 0) throw new Error(`Code Mode timed out after ${timeout} ms.`)
         const currentMcp = async (query: string, exact: boolean, signal: AbortSignal) => {
           if (!discover) return []
           return discover(discoverNestedTools ? await discoverNestedTools(query, exact, signal) : bindings)
@@ -102,7 +102,7 @@ export function createCodeModeTool(discover?: (tools: readonly ExecutableTool[])
           const outcome = await executeTool(name, input === undefined ? {} : input, toolSignal)
           const blocks = outcome.result.content
           const text = blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
-          if (outcome.result.isError) throw new Error(text || `${name} 未成功执行。`)
+          if (outcome.result.isError) throw new Error(text || `${name} failed.`)
           const structured = name === 'subagent' && outcome.details.find(isScriptDelegation)
           if (structured && !outcome.rewritten) return { tasks: structured.tasks }
           if (blocks.every(block => block.type === 'text')) return text
@@ -112,7 +112,7 @@ export function createCodeModeTool(discover?: (tools: readonly ExecutableTool[])
           timeoutMs: remaining,
           memoryLimitBytes: MAX_MEMORY,
           acquireWorker() {
-            if (!release) throw new Error('Code Mode 已经结束。')
+            if (!release) throw new Error('Code Mode has ended.')
             const acquired = release
             release = undefined
             return acquired
@@ -125,16 +125,16 @@ export function createCodeModeTool(discover?: (tools: readonly ExecutableTool[])
             name: 'searchTools', spread: true,
             async execute(args, { signal }) {
               const [query, options] = args as [unknown, { limit?: unknown }?]
-              if (typeof query !== 'string') throw new Error('searchTools 需要字符串查询。')
+              if (typeof query !== 'string') throw new Error('searchTools requires a string query.')
               const limit = options?.limit ?? 8
-              if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit <= 0) throw new Error('limit 必须为正整数。')
+              if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit <= 0) throw new Error('limit must be a positive integer.')
               return rankCandidates(query, await currentMcp(query, false, signal), limit).map(({ binding, description }) =>
                 ({ name: binding.name, description: description.split('\n', 1)[0] }))
             },
           }, {
             name: 'describeTool',
             async execute(name, { signal }) {
-              if (typeof name !== 'string') throw new Error('describeTool 需要工具名称。')
+              if (typeof name !== 'string') throw new Error('describeTool requires a tool name.')
               const candidate = (await currentMcp(name, true, signal)).find(item => item.binding.name === name)
               if (!candidate) return undefined
               const { binding } = candidate
@@ -144,7 +144,7 @@ export function createCodeModeTool(discover?: (tools: readonly ExecutableTool[])
             name: 'callTool', spread: true,
             async execute(args, { signal }) {
               const [name, input] = args as [unknown, unknown]
-              if (typeof name !== 'string') throw new Error('callTool 需要工具名称。')
+              if (typeof name !== 'string') throw new Error('callTool requires a tool name.')
               if (!nestedTools().some(tool => tool.name === name)) await currentMcp(name, true, signal)
               return execute(name, input, signal)
             },
@@ -157,7 +157,7 @@ export function createCodeModeTool(discover?: (tools: readonly ExecutableTool[])
         }
         const content = resultContent(selected)
         if (!result.ok) content.push({
-          type: 'text', text: `Code Mode ${result.error.kind === 'timeout' ? '超时' : result.error.kind === 'aborted' ? '已停止' : '失败'}：${result.error.message}`,
+          type: 'text', text: `Code Mode ${result.error.kind === 'timeout' ? 'timed out' : result.error.kind === 'aborted' ? 'stopped' : 'failed'}: ${result.error.message}`,
         })
         return { content, isError: !result.ok, ...(!result.ok && result.error.kind === 'aborted' && { errorCode: 'interrupted' }) }
       } finally {

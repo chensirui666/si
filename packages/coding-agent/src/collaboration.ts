@@ -11,6 +11,7 @@ export type AgentInputSource = {
   kind: 'steer' | 'report' | 'continue' | 'task'
   sessionId: string
   name: string
+  modelText?: string
 }
 
 export type PendingSubmission = {

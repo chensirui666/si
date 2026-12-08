@@ -206,7 +206,7 @@ export function createMcpToolSearch(
   return {
     name: MCP_TOOL_SEARCH_NAME,
     description: 'Search for MCP tools that have not been loaded yet. The matching tools become available to call on the next model request.',
-    promptSnippet: '搜索并加载当前未声明的 MCP 工具。',
+    promptSnippet: 'Find and load undeclared MCP tools.',
     preserveFailure: true,
     parameters: Type.Object({
       query: Type.String({ description: 'Search query for MCP tools.' }),

@@ -62,7 +62,7 @@ export function beforeStart(runtime: ExtensionRuntime, ctx: ExtensionContext, sy
     }, { runId })
 }
 
-const blocked = '扩展已拦截工具调用。'
+const blocked = 'An extension blocked the tool call.'
 
 export function toolHooks(runtime: ExtensionRuntime | undefined, context: (signal?: AbortSignal) => ExtensionContext, runId: string,
   preserveFailure?: (tool: import('@agent-learning/agent').ExecutableTool | undefined) => boolean,
@@ -71,20 +71,20 @@ Pick<AgentRunInput, 'prepareToolCall' | 'rewriteToolResult'> {
   return {
     async prepareToolCall(call, tool, _nested, signal) {
       const valid = (input: JsonObject) => tool.validateArguments?.(input) ?? Check(tool.parameters, input)
-      if (!valid(call.arguments)) return { arguments: call.arguments, denial: '原始工具参数不符合声明。' }
+      if (!valid(call.arguments)) return { arguments: call.arguments, denial: 'Original tool arguments do not match the schema.' }
       const initial: { arguments: JsonObject; denial?: string } = { arguments: call.arguments }
       if (!runtime) return initial
       const decision = await runtime.chain('tool_call', context(signal), initial,
         state => ({ toolCallId: call.id, toolName: call.name, input: state.arguments }), (_state, event, result) => {
           if (result && (result.block !== undefined && typeof result.block !== 'boolean'
-            || result.reason !== undefined && typeof result.reason !== 'string')) throw new Error('无效的工具调用决定')
+            || result.reason !== undefined && typeof result.reason !== 'string')) throw new Error('Invalid tool call decision')
           if (result && result.block) return { arguments: event.input, denial: result.reason?.trim() || blocked }
           if (!object(event.input) || !isJson(event.input) || !valid(event.input)) {
-            throw new Error('改写后的工具参数不符合声明。')
+            throw new Error('Rewritten tool arguments do not match the schema.')
           }
           return { arguments: structuredClone(event.input) }
         }, { runId, stop: state => state.denial !== undefined, onError: state => ({ ...state, denial: blocked }) })
-      if (decision.denial === undefined && !valid(decision.arguments)) return { ...decision, denial: '改写后的工具参数不符合声明。' }
+      if (decision.denial === undefined && !valid(decision.arguments)) return { ...decision, denial: 'Rewritten tool arguments do not match the schema.' }
       return decision
     },
     async rewriteToolResult(call, result, tool, signal, details) {
@@ -96,10 +96,10 @@ Pick<AgentRunInput, 'prepareToolCall' | 'rewriteToolResult'> {
           : result }
       }
       const protectedOutput = Boolean(bash || requireReviewed?.(call, details))
-      const withheld = (notice = 'Bash 输出未完成扩展处理，已省略。') => ({
+      const withheld = (notice = 'Bash output omitted because extension processing did not finish.') => ({
         result: { ...result, content: [{ type: 'text' as const, text: bash
           ? `${bash.status}\n[${notice}]`
-          : '[网页正文未完成扩展处理，已省略。]' }] },
+          : '[Web page text omitted because extension processing did not finish.]' }] },
         sourceHandled: true,
       })
       let initial = result
@@ -107,7 +107,7 @@ Pick<AgentRunInput, 'prepareToolCall' | 'rewriteToolResult'> {
       try {
         if (bash?.overflow) {
           if (!bash.source) return withheld()
-          if (bash.source.size > MAX_BASH_EXTENSION_BYTES) return withheld('Bash 输出超过 4 MiB，未完成扩展处理，已省略。')
+          if (bash.source.size > MAX_BASH_EXTENSION_BYTES) return withheld('Bash output exceeded 4 MiB and was omitted before extension processing.')
           try {
             const file = await open(bash.source.path, 'r')
             try {
@@ -123,7 +123,7 @@ Pick<AgentRunInput, 'prepareToolCall' | 'rewriteToolResult'> {
           (current, _event, update) => {
             if (!update) return current
             if (update.isError !== undefined && typeof update.isError !== 'boolean'
-              || update.content !== undefined && (!toolContent(update.content) || !isJson(update.content))) throw new Error('无效的工具结果改写')
+              || update.content !== undefined && (!toolContent(update.content) || !isJson(update.content))) throw new Error('Invalid tool result rewrite')
             if (result.isError && preserveFailure?.(tool)) {
               const extra = update.content?.filter(block => !current.content.some(existing => isDeepStrictEqual(existing, block))) ?? []
               return { ...current, content: [...current.content, ...structuredClone(extra)] }

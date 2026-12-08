@@ -7,18 +7,15 @@ import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { BashOutputFilter, cleanBashCapture, type BashStream } from './bash-output.js'
 import { describeBashExit, identifyBashCommand } from './bash-status.js'
-import { readToolOutputRange } from './tool-result-retention.js'
+import { bashTailFromFile, countBufferNewlines, formatBashTailRange, readToolOutputRange } from './tool-result-retention.js'
 
 export const MAX_OUTPUT_BYTES = 50 * 1024
 export const MAX_OUTPUT_LINES = 2000
 const MAX_FINISHED_JOBS = 100
 const EXIT_STDIO_GRACE_MS = 100
-// UTF-8 needs at most three bytes per UTF-16 code unit. Beyond this size the text
-// cannot fit the 12,500-token estimate at four code units per token.
-const MAX_INLINE_BASH_BYTES = 150_000
 export const MAX_BASH_EXTENSION_BYTES = 4 * 1024 * 1024
 
-export type ToolOutputFile = { path: string; size: number }
+export type ToolOutputFile = { path: string; size: number; bodySize?: number; newlines?: number }
 export type BashCapture = {
   status: string
   nested?: true
@@ -106,7 +103,7 @@ async function downloadArchive(url: string, signal: AbortSignal): Promise<Buffer
   const response = await fetch(url, { signal })
   if (!response.ok || !response.body) {
     await response.body?.cancel().catch(() => {})
-    throw new Error(`下载返回 HTTP ${response.status}`)
+    throw new Error(`Download returned HTTP ${response.status}`)
   }
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
@@ -116,7 +113,7 @@ async function downloadArchive(url: string, signal: AbortSignal): Promise<Buffer
       const { done, value } = await reader.read()
       if (done) return Buffer.concat(chunks, bytes)
       bytes += value.length
-      if (bytes > 16 * 1024 * 1024) throw new Error('下载文件超过 16 MiB')
+      if (bytes > 16 * 1024 * 1024) throw new Error('Download exceeds 16 MiB')
       chunks.push(value)
     }
   } finally {
@@ -166,7 +163,7 @@ export class ToolRuntime {
   }
 
   private async cleanup() {
-    this.shutdown.abort(new Error('服务关闭'))
+    this.shutdown.abort(new Error('Server shutting down'))
     await Promise.allSettled(this.tasks)
     if (this.directory) {
       const path = await this.directory.catch(() => undefined)
@@ -224,11 +221,11 @@ export class ToolRuntime {
         const release = releases[binary]
         const platform = `${process.platform}-${process.arch}` as keyof typeof release.assets
         const asset = release.assets[platform]
-        if (!asset) throw new Error(`没有适用于 ${platform} 的自动下载包`)
+        if (!asset) throw new Error(`No download available for ${platform}`)
         const [target, digest] = asset
         const name = `${release.prefix}-${target}`
         const archive = await downloadArchive(`${release.base}${name}.tar.gz`, downloadSignal)
-        if (createHash('sha256').update(archive).digest('hex') !== digest) throw new Error('下载校验失败')
+        if (createHash('sha256').update(archive).digest('hex') !== digest) throw new Error('Download checksum mismatch')
 
         installation = await mkdtemp(join(await this.temporaryDirectory(), `${binary}-`))
         const archivePath = join(installation, 'release.tar.gz')
@@ -239,20 +236,20 @@ export class ToolRuntime {
           const result = await this.run('/usr/bin/tar', ['-xOf', archivePath, `${name}/${binary}`], {
             cwd, signal: downloadSignal, outputFd: executable.fd,
           })
-          if (result.code !== 0 || result.stopped) throw new Error(result.stopped ?? (result.stderr || '解压失败'))
+          if (result.code !== 0 || result.stopped) throw new Error(result.stopped ?? (result.stderr || 'Archive extraction failed'))
         } finally {
           await executable.close()
         }
         await chmod(executablePath, 0o700)
         const version = await this.run(executablePath, ['--version'], { cwd, signal: downloadSignal })
-        if (version.code !== 0 || version.stopped) throw new Error(version.stopped ?? '下载的程序无法运行')
+        if (version.code !== 0 || version.stopped) throw new Error(version.stopped ?? 'Downloaded program could not run')
         await rm(archivePath)
         this.binaries.set(binary, executablePath)
         return executablePath
       } catch (error) {
         if (installation) await rm(installation, { recursive: true, force: true })
         activeSignal.throwIfAborted()
-        throw new Error(`${binary} 不可用，下载或准备失败：${error instanceof Error ? error.message : String(error)}`)
+        throw new Error(`Could not download or set up ${binary}: ${error instanceof Error ? error.message : String(error)}`)
       }
     })
   }
@@ -260,7 +257,7 @@ export class ToolRuntime {
   run(command: string, args: string[], options: RunOptions): Promise<ChildResult> {
     return this.active(options.signal, signal => new Promise((resolve, reject) => {
       const { cwd, stdout, outputFd, processGroup = false, timeout, env, onSpawn, output, bash = false,
-        abortMessage = bash ? 'Task canceled' : '任务已取消' } = options
+        abortMessage = 'Task cancelled' } = options
       const child = spawn(command, args, {
         cwd, env, detached: processGroup,
         stdio: ['ignore', outputFd ?? 'pipe', processGroup ? outputFd ?? 'pipe' : 'pipe'],
@@ -300,8 +297,8 @@ export class ToolRuntime {
         // At a stop, keep the chunks already received and stop reading inherited pipes.
         if (output) closePipes()
       }
-      const onAbort = () => stop(this.shutdown.signal.aborted ? (bash ? 'Service shutting down' : '服务关闭') : abortMessage, true)
-      const onTimeout = () => stop(bash ? `Timed out after ${timeout} seconds` : `执行超时（${timeout} 秒）`)
+      const onAbort = () => stop(this.shutdown.signal.aborted ? 'Server shutting down' : abortMessage, true)
+      const onTimeout = () => stop(`Timed out after ${timeout} seconds`)
       if (signal.aborted) onAbort()
       else signal.addEventListener('abort', onAbort, { once: true })
       if (onSpawn) child.once('spawn', () => { if (!signal.aborted) onSpawn() })
@@ -316,7 +313,7 @@ export class ToolRuntime {
       }
 
       const failOutput = (cause: unknown) => {
-        stop(bash ? 'Failed to process tool output' : '处理工具输出失败')
+        stop('Could not process tool output')
         error = cause instanceof Error ? cause : new Error(String(cause))
       }
       for (const stream of ['stdout', 'stderr'] as const) {
@@ -332,7 +329,7 @@ export class ToolRuntime {
             } else if (stream === 'stderr') {
               stderr = (stderr + decoder.write(chunk)).slice(-4096)
             } else if (!stopped && stdout?.(chunk) === false) {
-              stop('达到结果上限')
+              stop('Result limit reached')
             }
           } catch (cause) {
             failOutput(cause)
@@ -391,13 +388,13 @@ export class ToolRuntime {
       },
     })
     if (result.stopped || (result.code !== 0 && result.code !== 1)) {
-      throw Object.assign(new Error(result.stopped ?? '无法读取 Git 配置'), result.aborted ? { code: 'interrupted' } : {})
+      throw Object.assign(new Error(result.stopped ?? 'Could not read Git configuration'), result.aborted ? { code: 'interrupted' } : {})
     }
     const filters = [...new Set(Buffer.concat(chunks).toString('utf8').split('\0').filter(Boolean))]
       .flatMap(key => ['-c', key + (key.endsWith('.required') ? '=false' : '=')])
     const flags = verb === 'diff' ? ['--no-ext-diff', '--no-textconv', '--ignore-submodules=all'] : ['--ignore-submodules=all']
     const remaining = (deadline - performance.now()) / 1000
-    if (remaining <= 0) throw new Error(`执行超时（${timeout} 秒）`)
+    if (remaining <= 0) throw new Error(`Timed out after ${timeout} seconds`)
     return this.runWithSavedOutput('git', [...config, ...filters, verb!, ...flags, ...options], {
       cwd, signal, timeout: remaining, env, sessionId, outputMode,
     })
@@ -421,7 +418,7 @@ export class ToolRuntime {
         })
         const status = result.stopped
           ?? (bash ? describeBashExit(knownCommand, result.code, result.signal) ?? `Exit code ${result.code}`
-            : result.code === null ? `进程因 ${result.signal} 结束` : `退出码 ${result.code}`)
+            : result.code === null ? `Process ended with signal ${result.signal}` : `Exit code ${result.code}`)
         const trailer = [result.stderr, status].filter(Boolean).join('\n')
         const record = (value: Omit<BashCapture, 'status' | 'nested'> = {}) =>
           outputMode?.record({ ...value, status, ...(nested && { nested: true }) })
@@ -430,6 +427,7 @@ export class ToolRuntime {
           if (snapshot && 'error' in snapshot) throw snapshot.error
           const sourceSize = snapshot?.size ?? (await raw.stat()).size
           let size = sourceSize
+          let cleanedNewlines: number | undefined
           if (bash) {
             if (!sourceSize) {
               record()
@@ -445,6 +443,7 @@ export class ToolRuntime {
             }
             const saved = await cleanBashCapture(raw, file, sourceSize)
             size = saved.size
+            cleanedNewlines = saved.newlines
             if (saved.error) {
               const length = Math.min(size, MAX_OUTPUT_BYTES)
               const bytes = await readToolOutputRange(file, size - length, length).catch(() => Buffer.alloc(0))
@@ -452,28 +451,39 @@ export class ToolRuntime {
               return [decodeTail(bytes), saved.error, trailer].filter(Boolean).join('\n')
             }
           }
-          if (outputMode && size <= (nested ? MAX_BASH_EXTENSION_BYTES : MAX_INLINE_BASH_BYTES)) {
+          if (outputMode && size <= (nested ? MAX_BASH_EXTENSION_BYTES : MAX_OUTPUT_BYTES)) {
             const bytes = await readToolOutputRange(file, 0, size)
             record()
             return [bytes.toString('utf8'), trailer].filter(Boolean).join('\n')
           }
           if (outputMode && !nested) {
-            const head = await readToolOutputRange(file, 0, 1_500 * 4)
-            const tail = await readToolOutputRange(file, size - 500 * 4, 500 * 4)
-            const prefix = Array.from(head.toString('utf8')).slice(0, 1_500).join('')
-            const suffix = Array.from(`${decodeTail(tail)}\n${trailer}`).slice(-500).join('')
-            let notice = bash ? '[Middle of tool output omitted]' : '[工具结果中间已省略]'
+            const end = Buffer.from('\n' + trailer)
+            let totalSize: number | undefined
+            let totalNewlines: number | undefined
             try {
-              const end = Buffer.from('\n' + trailer)
               const { bytesWritten } = await file.write(end, 0, end.length, size)
-              if (bytesWritten !== end.length) throw new Error('Incomplete write of exit status')
-              record({ source: { path, size: size + bytesWritten }, overflow: true })
-              keep = true
+              if (bytesWritten !== end.length) throw new Error('Could not write the full exit status')
+              totalSize = size + bytesWritten
+              totalNewlines = cleanedNewlines !== undefined ? cleanedNewlines + countBufferNewlines(end) : undefined
             } catch {
-              record({ overflow: true })
-              notice = bash ? '[Middle of tool output omitted. Full output was not saved.]' : '[工具结果中间已省略，原文未保存。]'
+              totalSize = undefined
             }
-            return [prefix, notice, suffix].join('\n')
+            if (totalSize !== undefined) {
+              const tail = await bashTailFromFile(file, totalSize, { bodySize: size, newlines: totalNewlines })
+              record({ source: { path, size: totalSize, bodySize: size, ...(totalNewlines !== undefined && { newlines: totalNewlines }) }, overflow: true })
+              keep = true
+              return tail.content
+            }
+            record({ overflow: true })
+            const reservedNoticeBytes = 128
+            const fallback = await bashTailFromFile(file, size, {
+              bodySize: size,
+              newlines: cleanedNewlines,
+              suffix: '\n' + trailer,
+              maxBytes: MAX_OUTPUT_BYTES - reservedNoticeBytes,
+              maxLines: MAX_OUTPUT_LINES - 2,
+            })
+            return `${fallback.content}\n\n[${formatBashTailRange(fallback, MAX_OUTPUT_BYTES)}. Full result was not saved.]`
           }
           const length = Math.min(size, MAX_OUTPUT_BYTES)
           const bytes = await readToolOutputRange(file, size - length, length)
@@ -482,7 +492,7 @@ export class ToolRuntime {
           const trailingNewline = lines.at(-1) === '' ? 1 : 0
           if (size > bytes.length || lines.length - trailingNewline > MAX_OUTPUT_LINES) {
             output = lines.slice(-MAX_OUTPUT_LINES - trailingNewline).join('\n')
-            output += bash ? `\n[Output truncated] Full output saved to ${path}` : `\n[输出已截断] 完整输出已保存到 ${path}`
+            output += `\n[Output truncated] Full output saved to ${path}`
             keep = true
           }
           const text = [output, trailer].filter(Boolean).join('\n')
@@ -556,7 +566,7 @@ export class ToolRuntime {
           },
           output: (chunk, stream) => append(decoders[stream].write(filters[stream].write(chunk))),
         }).then(result => {
-          if (!this.runningJobs.has(jobId)) reject(signal.aborted ? signal.reason : new Error(result.stopped ?? 'Background job failed to start'))
+          if (!this.runningJobs.has(jobId)) reject(signal.aborted ? signal.reason : new Error(result.stopped ?? 'Could not start background job'))
           const reason = result.stopped ?? describeBashExit(knownCommand, result.code, result.signal)
           return finish({
             jobId, command, status: result.stopped ? 'stopped' : 'exited',

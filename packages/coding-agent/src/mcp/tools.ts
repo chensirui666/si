@@ -16,7 +16,7 @@ export function mcpToolKey({ serverId, credentialRef, remoteToolName }: McpToolI
 }
 
 function resultContent(result: CallToolResult): ToolResultMessage['content'] {
-  const failure = '远端 MCP 工具报告失败。\n'
+  const failure = 'The remote MCP tool reported an error.\n'
   const content: ToolResultMessage['content'] = result.isError ? [{ type: 'text', text: failure }] : []
   let imageBytesLeft = IMAGE_BUDGET_BYTES
   let omittedImage = false
@@ -34,10 +34,10 @@ function resultContent(result: CallToolResult): ToolResultMessage['content'] {
       content.push({ ...block, mimeType })
       imageBytesLeft -= block.data.length
     } else {
-      content.push({ type: 'text', text: '[MCP 图片格式不受支持，已省略。]' })
+      content.push({ type: 'text', text: '[MCP image omitted because its format is unsupported.]' })
     }
   }
-  if (omittedImage) content.push({ type: 'text', text: '\n[MCP 图片因预算已省略。]' })
+  if (omittedImage) content.push({ type: 'text', text: '\n[MCP image omitted due to the request budget.]' })
   return content
 }
 
@@ -51,7 +51,7 @@ export function createMcpTools(local: CodingTool[], bindings: readonly McpToolBi
     names.add(name)
     const schema = normalizeMcpInputSchema(tool.inputSchema)
     tools.push({
-      name, description: tool.description?.trim() || `远程 MCP 工具 ${tool.name}`,
+      name, description: tool.description?.trim() || `Remote MCP tool ${tool.name}`,
       parameters: schema as unknown as Tool['parameters'],
       preserveFailure: true, mcpBinding: binding,
       validateArguments: args => validateMcpArguments(tool.inputSchema, args),

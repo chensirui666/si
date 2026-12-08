@@ -15,7 +15,7 @@ test('Feature 4 草稿和正式会话处理 ping，正式工具卡使用实际�
     modelAuthPath: join(root, 'auth.json'), browserSecretPath: join(root, 'browser.json'),
     sessionPath: join(root, 'sessions.sqlite'), workspacePath: join(root, 'workspaces.json'), webSettingsPath: join(root, 'settings.json'),
     modelOptions: { fetch: async (url, options) => {
-      if (String(options?.body).includes('你是会话标题生成器。')) return new Response('', { status: 400 })
+      if (String(options?.body).includes('Use only the first user message')) return new Response('', { status: 400 })
       requests.push(String(options?.body))
       const first = requests.length === 1
       const delta = first ? { tool_calls: [

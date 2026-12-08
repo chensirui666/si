@@ -126,8 +126,8 @@ interface Runtime {
   authorizationResults?: (McpOAuthResult & { expiresAt: number })[];
 }
 
-const unavailable = () => Object.assign(new Error('MCP 工具当前不可用，请检查服务连接与权限。'), { code: 'mcp_unavailable' });
-const managedToolFailed = () => new Error('工具调用失败。');
+const unavailable = () => Object.assign(new Error('MCP tool unavailable. Check the server connection and permissions.'), { code: 'mcp_unavailable' });
+const managedToolFailed = () => new Error('Tool call failed.');
 function missingManagedEndpoint(error: unknown): boolean {
   return (error instanceof McpHttpError || error instanceof McpRequestFailedError) && error.status === 404;
 }
@@ -771,7 +771,7 @@ export class McpManager {
               const latest = runtime.tools.get(binding.tool.name)?.tool;
               if (runtime.client !== connection || !latest) throw unavailable();
               if (!validateMcpArguments(latest.inputSchema, parameters)) {
-                throw new Error('MCP 工具参数不符合当前工具定义。');
+                throw new Error('MCP arguments do not match the current tool schema.');
               }
             } catch (error) {
               beforeDispatchFailed = true;
@@ -784,7 +784,7 @@ export class McpManager {
       } catch (error) {
         if (managed) {
           if (error instanceof McpOutcomeUnknownError) {
-            throw new McpOutcomeUnknownError('工具调用结果未知。请先核对上游是否已执行。');
+            throw new McpOutcomeUnknownError('Tool outcome unknown. Verify whether the remote service executed it before proceeding.');
           }
           if (error instanceof McpAbortError && signal.aborted) throw interrupted();
           if (missingManagedEndpoint(error)) this.recover(runtime, connection, true);
@@ -806,7 +806,7 @@ export class McpManager {
         if (error instanceof McpAbortError && signal.aborted) throw interrupted();
         if (!(error instanceof McpSessionExpiredError)) throw error;
         if (this.current(runtime, binding.revision)) this.recover(runtime, connection);
-        if (attempt > 0) throw new Error('MCP 会话已过期，请重新连接后再试。');
+        if (attempt > 0) throw new Error('The MCP session expired. Reconnect before retrying.');
         check();
       } finally {
         connection.calls--;

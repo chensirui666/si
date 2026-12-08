@@ -12,8 +12,8 @@ const cursor = { minimum: 0, maximum: Number.MAX_SAFE_INTEGER }
 const parameters = Type.Object({
   scope: Type.Union([Type.Literal('user'), Type.Literal('project')]),
   entryId: Type.String({ pattern: '^[a-zA-Z0-9_-]{1,100}$' }),
-  sourceIndex: Type.Optional(Type.Integer({ ...cursor, description: '来源序号，从最近的 0 开始。用 nextSourceIndex 查看下一条来源。' })),
-  offset: Type.Optional(Type.Integer({ ...cursor, description: '会话片段偏移，默认 0。用 nextOffset 查看更早的消息。' })),
+  sourceIndex: Type.Optional(Type.Integer({ ...cursor, description: 'Source index, starting at 0 for the newest. Use nextSourceIndex for another source.' })),
+  offset: Type.Optional(Type.Integer({ ...cursor, description: 'Excerpt offset, default 0. Use nextOffset for older messages.' })),
 }, { additionalProperties: false })
 
 function receipt(status: string, message: string, details: Record<string, unknown> = {}) {
@@ -41,28 +41,28 @@ export function createMemorySourceTool({ store, project, readSession }: {
 }): CodingTool {
   return {
     name: MEMORY_SOURCE_TOOL_NAME, parameters, preserveFailure: true,
-    description: '仅在用户要求核对记忆出处或原话时使用。用个人或当前项目的记忆条目编号查询保存时间附近的普通对话片段，可向前翻页。平时应用记忆直接读取笔记。',
-    promptSnippet: '用户要求核对记忆出处时，按条目读取来源会话。',
+    description: 'Verify a memory source or exact wording only on request. Use a personal or current project entry ID to read paginated conversation excerpts from around the save time. Read the note for normal recall.',
+    promptSnippet: 'Read the source conversation for a memory entry when asked.',
     async execute(args, { signal }) {
       signal.throwIfAborted()
-      if (!Check(parameters, args)) return receipt('invalid_request', 'memory_source 工具参数不符合声明。')
+      if (!Check(parameters, args)) return receipt('invalid_request', 'memory_source arguments do not match the schema.')
       const { scope, entryId, sourceIndex = 0, offset = 0 } = args
       try {
         const entry = await store.readEntry(scope, project, entryId)
         signal.throwIfAborted()
-        if (!entry) return receipt('entry_not_found', '找不到当前范围内的有效记忆条目。')
+        if (!entry) return receipt('entry_not_found', 'No active memory entry found in this scope.')
         const sources = [...entry.sources].reverse().sort((a, b) => b.timestamp - a.timestamp)
         const source = sources[sourceIndex]
-        if (!source) return receipt('source_unavailable', '没有可查阅的这条来源记录。')
+        if (!source) return receipt('source_unavailable', 'This source is unavailable.')
         const { timestamp } = source
         const date = new Date(timestamp).toISOString()
         const nextSource = sourceIndex + 1 < sources.length ? { nextSourceIndex: sourceIndex + 1 } : {}
         if ('type' in source && source.type === 'user_edit') {
-          return receipt('user_edit', '这条来源是用户直接编辑记忆。', { timestamp, editedAt: date, ...nextSource })
+          return receipt('user_edit', 'The user edited this memory directly.', { timestamp, editedAt: date, ...nextSource })
         }
         const history = await readSession(source.sessionId).catch(() => undefined)
         signal.throwIfAborted()
-        const unavailable = () => receipt('source_unavailable', '已记录的来源会话无法查阅，或原消息已不可用。', nextSource)
+        const unavailable = () => receipt('source_unavailable', 'The source session or original message is unavailable.', nextSource)
         if (!history) return unavailable()
 
         const legacy = 'messageId' in source
@@ -88,9 +88,9 @@ export function createMemorySourceTool({ store, project, readSession }: {
           messages.push(message)
         }
         if (!messages.length) {
-          return receipt('excerpt_unavailable', '这页没有可供引用的普通对话。', nextSource)
+          return receipt('excerpt_unavailable', 'This page has no conversation text to quote.', nextSource)
         }
-        return receipt('found', '已读取来源会话的普通对话片段。', {
+        return receipt('found', 'Loaded an excerpt from the source conversation.', {
           sessionId: source.sessionId,
           timestamp,
           ...(legacy ? { messageAt: date } : { savedAt: date }),
@@ -100,7 +100,7 @@ export function createMemorySourceTool({ store, project, readSession }: {
         })
       } catch (error) {
         signal.throwIfAborted()
-        if (error instanceof MemoryStoreError) return receipt(error.code, '无法查阅这条记忆的来源。')
+        if (error instanceof MemoryStoreError) return receipt(error.code, 'Could not read the source for this memory entry.')
         throw error
       }
     },

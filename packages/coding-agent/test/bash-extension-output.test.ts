@@ -32,7 +32,7 @@ async function runBash(command: string, extension?: ExtensionEntry, { nested = f
       const archiveRead = requests.length === 2 && readOffset !== undefined
       const bashResult = archiveRead ? context.messages.find(message => message.role === 'toolResult' && message.toolCallId === 'shell') : undefined
       const archivePath = bashResult?.content.flatMap(block => block.type === 'text' ? [block.text] : [])
-        .join('').match(/\[Full result saved to (.+?)\. Use read/)?.[1]
+        .join('').match(/Full result saved to (.+?)\. Use read/)?.[1]
       if (archiveRead) expect(archivePath).toBeDefined()
       const reply: AssistantMessage = {
         role: 'assistant', api: model.api, provider: model.provider, model: model.id, timestamp: 1,
@@ -92,10 +92,11 @@ it.each([false, true])('strips color across file reads and archives clean Bash o
   if (withExtension) expect(observe).toHaveBeenCalledExactlyOnceWith('shell', [{ type: 'text', text: clean }])
   expect(output.archives).toEqual([withExtension ? clean + '\nreviewed' : clean])
   expect(output.result).toMatchObject({ toolCallId: 'shell', isError: true })
-  expect(output.text).toMatch(/^ABC开始\n[\s\S]*末尾\n\nExit code 7/)
-  expect(output.text).toContain('Middle of tool result omitted')
-  expect(output.text).not.toMatch(/\x1b|xx中间/)
-  expect(output.text.length).toBeLessThan(2400)
+  expect(output.text).toContain('末尾\n\nExit code 7')
+  if (withExtension) expect(output.text).toContain('Exit code 7\nreviewed')
+  expect(output.text).toMatch(/\[Showing lines \d+-\d+ of \d+\. Full result saved to .+?\. Use read with offset\/column or search with grep\.\]/)
+  expect(output.text).not.toMatch(/\x1b|ABC开始|xx中间/)
+  expect(Buffer.byteLength(output.text, 'utf8')).toBeLessThanOrEqual(50 * 1024 + 512)
   const reread = output.requests.at(2)?.messages.find(message => message.role === 'toolResult' && message.toolCallId === 'archive-read')
   expect(reread).toMatchObject({ isError: false, content: [{ type: 'text', text: expect.stringContaining(middle) }] })
 })
@@ -195,9 +196,9 @@ it.each(['throw', 'invalid'] as const)('withholds Bash output when a result exte
   })
   expect(output.result.isError).toBe(true)
   expect(output.text).toContain('Exit code 7')
-  expect(output.text).toContain('扩展处理')
+  expect(output.text).toContain('extension processing')
   expect(output.text).not.toContain('secret-head')
-  expect(output.text).not.toContain('Full output saved to')
+  expect(output.text).not.toContain('Full output')
   expect(output.archives).toEqual([])
   expect(output.report).toHaveBeenCalledOnce()
 })
@@ -212,7 +213,7 @@ it('keeps a nested Bash capture above 4 MiB out of the extension, script, and ar
   expect(hook).not.toHaveBeenCalled()
   expect(output.text).toContain('Exit code 0')
   expect(output.text).toContain('4 MiB')
-  expect(output.text).not.toMatch(/secret-(head|tail)|Full output saved to/)
+  expect(output.text).not.toMatch(/secret-(head|tail)|Full output/)
   expect(output.archives).toEqual([])
 })
 
@@ -230,7 +231,7 @@ it('withholds captured Bash output when the run stops during result screening', 
   expect(output.requests).toHaveLength(1)
   expect(output.result.isError).toBe(false)
   expect(output.text).toContain('Exit code 0')
-  expect(output.text).toContain('扩展处理')
+  expect(output.text).toContain('extension processing')
   expect(output.text).not.toContain('secret-head')
   expect(output.archives).toEqual([])
 })

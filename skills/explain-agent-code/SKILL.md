@@ -1,30 +1,30 @@
 ---
 name: explain-agent-code
-description: Use when 用户希望用中文理解 Agent 代码的整体作用、输入输出、处理逻辑和完整案例，尤其是不熟悉 TypeScript 的产品经理。
+description: Explain agent code in Chinese, including its purpose, inputs, outputs, logic, and a complete example, for readers new to TypeScript.
 ---
 
-# Agent 代码解释
+# Explain Agent Code
 
-用简单、准确、直观的中文，帮助不熟悉 TypeScript 的产品经理理解 Agent 如何完成任务。所有用户指定的代码统一按下方三步讲解，抓主干放支线，常规处理简要说明。
+Use simple, accurate Chinese to help product managers new to TypeScript understand how an agent completes a task. Explain the requested code in three steps. Focus on the main flow and keep routine details brief.
 
-## 三步讲解
+## Three Steps
 
-### 1. 整体作用
+### 1. Purpose
 
-先用人话说明它解决什么问题、在当前文件及 Agent 流程中承担什么职责。讲清谁调用它、结果交给谁、后续怎样使用；区分函数定义与实际调用。复杂关系可用简短调用链或 Mermaid 图辅助。
+Explain the problem it solves and its role in the file and agent flow. Identify the caller, who receives the result, and how that result is used. Distinguish definitions from calls. Use a short call chain or Mermaid diagram for complex relationships.
 
-### 2. 输入、处理与输出
+### 2. Inputs, Processing, and Outputs
 
-说明输入从哪里来、关键数据的含义及最终输出，再按执行顺序讲主流程。调用其他函数时写出真实函数名，说明交给它什么、拿回什么。讲清关键分支、循环和结束条件；影响 Agent 行为的失败处理也要交代。
+Identify the input source, important data, and final output. Trace the main flow in execution order. Name the actual functions and describe what each receives and returns. Cover major branches, loops, exit conditions, and failures that affect agent behavior.
 
-区分模型提出请求、本地程序执行、工具结果回传及下一轮决策；区分返回值、过程中发出的事件和状态修改。只在妨碍理解时，就地解释相关 TypeScript 写法，注意类型声明与实际运行行为的区别，不展开完整语法课。
+Distinguish model requests, local execution, tool result feedback, and the next decision. Distinguish return values, emitted events, and state changes. Explain TypeScript syntax only where needed and distinguish type declarations from runtime behavior.
 
-### 3. 一个完整案例
+### 3. One Complete Example
 
-优先使用项目已有测试、示例或运行记录，让同一份具体输入走过各个关键步骤，展示数据变化、命中分支和最终结果，以及调用者如何使用结果。没有现成案例时，用符合源码的场景推演，明确哪些输入或外部返回是假设，不把推演写成实际运行记录。
+Prefer an existing test, example, or run record. Follow one concrete input through the key steps, showing state changes, branches, the result, and how the caller uses it. If no example exists, use a source-grounded walkthrough and label hypothetical inputs and external results.
 
-## 讲解风格与依据
+## Style and Evidence
 
-从第一性原理出发，把用户当作三岁小孩来清晰解释，不预设用户懂编程或 Agent 术语。先从最基本的事实和问题讲清“这是什么、为什么需要它”，再一步步说明“它怎样工作、与前后环节有什么关系”。新概念用简单的日常词语和具体例子解释，不能用一个陌生术语解释另一个陌生术语；必要时用生活类比，再对应回真实代码。讲得简单，但保持准确，抓主干放支线。
+Start with what it is and why it exists. Then show how it works and how it connects to the surrounding flow. Assume no programming or agent knowledge. Use familiar words, concrete examples, and everyday analogies that map back to real code.
 
-以当前源码为依据，按需查看调用者、关键被调用函数和类型，读到足够理解目标即可。只读讲解，关键结论附必要的源码位置；未知关系如实说明，不编造调用关系或设计动机。内容围绕用户指定范围，不延伸成整套架构介绍。
+Use the current source. Inspect callers, key callees, and types as needed. Keep the task read-only and link important claims to source locations. State unknowns plainly. Stay within the requested scope.

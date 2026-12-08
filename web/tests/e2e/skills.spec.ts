@@ -130,7 +130,7 @@ test('Skill 从正式入口发现、显式与自动加载、重试恢复，以�
     await submit('按规则创建项目 Skill 和个人 Skill')
     const create = await request(3)
     const system = String(create.body.messages[0].content)
-    const docs = /Skill 规则见 (\/[^\n]+\/docs\/skills\.md)。/.exec(system)?.[1]
+    const docs = /use read to read (\/[^\n]+\/docs\/skills\.md) in full/.exec(system)?.[1]
     expect(docs).toBeTruthy()
     expect(system).not.toContain('## 文件格式')
     calls(create, { name: 'read', args: { path: docs } }, { name: 'read', args: { path: automatic } })
@@ -146,8 +146,8 @@ test('Skill 从正式入口发现、显式与自动加载、重试恢复，以�
     const wrote = await request(5)
     expect(wrote.body.messages[0].content).not.toContain('<name>follow-up</name>')
     expect(wrote.body.messages.slice(-3)).toEqual([
-      expect.objectContaining({ role: 'tool', content: expect.stringContaining('已写入') }),
-      expect.objectContaining({ role: 'tool', content: expect.stringContaining('已写入') }),
+      expect.objectContaining({ role: 'tool', content: expect.stringContaining('Wrote ') }),
+      expect.objectContaining({ role: 'tool', content: expect.stringContaining('Wrote ') }),
       expect.objectContaining({ role: 'tool', content: expect.stringMatching(/EEXIST|ENOTDIR/) }),
     ])
     await expect(readFile(join(ref, 'impossible.md'))).rejects.toMatchObject({ code: 'ENOTDIR' })
@@ -176,8 +176,8 @@ test('Skill 从正式入口发现、显式与自动加载、重试恢复，以�
     const results = protectedResult.body.messages.slice(-3)
     expect(results).toEqual([
       expect.objectContaining({ role: 'tool', content: expect.stringContaining('REF-VERIFIED') }),
-      expect.objectContaining({ role: 'tool', content: expect.stringContaining('只读模式') }),
-      expect.objectContaining({ role: 'tool', content: expect.stringContaining('只读模式') }),
+      expect.objectContaining({ role: 'tool', content: expect.stringContaining('read-only mode') }),
+      expect.objectContaining({ role: 'tool', content: expect.stringContaining('read-only mode') }),
     ])
     expect(await readFile(ref, 'utf8')).toBe('REF-VERIFIED')
     await expect(readFile(denied)).rejects.toMatchObject({ code: 'ENOENT' })

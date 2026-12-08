@@ -195,7 +195,7 @@ test('重开乱序旧聊天后，目标结论回到原轮次，定时任务和�
       expect.objectContaining({ role: 'assistant', content: [expect.objectContaining({ text: heading })] }),
     ]))
     const transcript = await api<{ messages: { role: string; text: string }[] }>(page, `/api/sessions/${sessionId}/export?format=json`)
-    expect(transcript.messages.filter(({ text }) => text.startsWith(heading) || text === prompt)).toEqual([
+    expect(transcript.messages.filter(({ text }) => text.startsWith('Goal complete.') || text === heading || text === prompt)).toEqual([
       { role: 'assistant', text: expect.stringContaining('项目验证通过，检查已安排。') },
       { role: 'user', text: prompt },
       { role: 'assistant', text: heading },
@@ -504,8 +504,10 @@ test('01 聊天只在创建工具保存后显示新计划、实际时间和闹�
     await send(page, '每周五 17:00 在这里汇总本周的 Git 提交')
     await expect.poll(() => fixture.provider.exchanges.length).toBe(1)
     const declared = fixture.provider.exchanges[0]!.body.tools as { function: { name: string; parameters: unknown } }[]
-    expect(declared.find(tool => tool.function.name === 'cronjob_manage')).toBeDefined()
-    expect(JSON.stringify(declared.find(tool => tool.function.name === 'cronjob_manage')?.function.parameters)).not.toContain('timezone')
+    const declaration = declared.find(tool => tool.function.name === 'cronjob_manage')
+    expect(declaration).toBeDefined()
+    expect(declaration?.function.parameters).not.toHaveProperty('properties.timezone')
+    expect(declaration?.function.parameters).not.toHaveProperty('properties.schedule.properties.timezone')
     await expect(page.getByRole('region', { name: '消息列表' })).toContainText('每周五 17:00')
     expect(await schedules(page)).toEqual([])
     await expect(alarm(page, sessionId)).toHaveCount(0)

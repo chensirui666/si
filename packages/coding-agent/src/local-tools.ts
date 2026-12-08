@@ -32,18 +32,18 @@ export type LocalToolContext = {
 }
 
 function nonEmpty(value: string, name: string): string {
-  if (!value.trim()) throw new Error(`${name} 不能为空`)
+  if (!value.trim()) throw new Error(`${name} must not be empty`)
   return value
 }
 
 function integer(value: number, name: string, minimum = 1): number {
-  if (!Number.isSafeInteger(value) || value < minimum) throw new Error(`${name} 必须是大于等于 ${minimum} 的整数`)
+  if (!Number.isSafeInteger(value) || value < minimum) throw new Error(`${name} must be an integer of at least ${minimum}`)
   return value
 }
 
 export function pathFrom(cwd: string, value: string, preserveParentTraversal = false): string {
   nonEmpty(value, 'path')
-  if (value.includes('\0')) throw new Error('path 不能包含空字符')
+  if (value.includes('\0')) throw new Error('path must not contain a null character')
   if (value === '~') return homedir()
   if (value.startsWith('~/')) {
     cwd = homedir()
@@ -55,18 +55,18 @@ export function pathFrom(cwd: string, value: string, preserveParentTraversal = f
 async function readBytes(path: string, signal: AbortSignal, allowImages = false): Promise<Buffer> {
   signal.throwIfAborted()
   const info = await stat(path)
-  if (!info.isFile()) throw new Error(`不是文件：${path}`)
+  if (!info.isFile()) throw new Error(`Not a file: ${path}`)
   signal.throwIfAborted()
   if (allowImages && info.size >= 3) {
     const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
     try {
       const opened = await file.stat()
-      if (!opened.isFile()) throw new Error(`不是文件：${path}`)
+      if (!opened.isFile()) throw new Error(`Not a file: ${path}`)
       signal.throwIfAborted()
       const prefix = Buffer.alloc(12)
       const { bytesRead } = await file.read(prefix, 0, prefix.length, 0)
       if (imageMimeType(prefix.subarray(0, bytesRead))) {
-        if (opened.size > MAX_IMAGE_SOURCE_BYTES) throw new Error(`原始图片超过 50 MiB：${path}`)
+        if (opened.size > MAX_IMAGE_SOURCE_BYTES) throw new Error(`Source image exceeds 50 MiB: ${path}`)
         const bytes = Buffer.allocUnsafe(opened.size + 1)
         let offset = 0
         while (offset < bytes.length) {
@@ -75,7 +75,7 @@ async function readBytes(path: string, signal: AbortSignal, allowImages = false)
           if (!bytesRead) break
           offset += bytesRead
         }
-        if (offset !== opened.size) throw new Error(`图片大小在读取期间发生变化：${path}`)
+        if (offset !== opened.size) throw new Error(`Image size changed while reading: ${path}`)
         return bytes.subarray(0, offset)
       }
     } finally { await file.close() }
@@ -92,7 +92,7 @@ function decodeText(path: string, bytes: Buffer, keepBom = false): string {
     if (text.includes('\0')) throw new Error('binary')
     return text
   } catch {
-    throw new Error(`文件不是有效的 UTF-8 文本：${path}`)
+    throw new Error(`File is not valid UTF-8 text: ${path}`)
   }
 }
 
@@ -130,7 +130,7 @@ function utf8ContinuationByte(byte: number) {
 }
 
 function readLineSegment(bytes: Buffer, from: number, offset: number) {
-  const continuation = (next: number) => `\n\n[该行尚未读完，可用 offset=${offset} column=${next + 1} 继续读取]`
+  const continuation = (next: number) => `\n\n[Line continues. Use offset=${offset} column=${next + 1}]`
   let end = from + MAX_OUTPUT_BYTES - Buffer.byteLength(continuation(from + MAX_OUTPUT_BYTES))
   while (utf8ContinuationByte(bytes[end])) end--
   return bytes.toString('utf8', from, end) + continuation(end)
@@ -175,15 +175,15 @@ async function read({ offset = 1, column = 1, limit }: ReadParams, { signal, rec
     signal.throwIfAborted()
     versions.set(versionKey, fingerprint(bytes))
     recordFileOperation?.(reportedPath)
-    return [{ type: 'text', text: `已读取图片：${reportedPath}` }, image]
+    return [{ type: 'text', text: `Read image: ${reportedPath}` }, image]
   }
   const text = decodeText(reportedPath, bytes)
   const lines = linesOf(text)
-  if (start >= lines.length && (lines.length || start > 0)) throw new Error(`offset 超出文件范围（共 ${lines.length} 行）`)
+  if (start >= lines.length && (lines.length || start > 0)) throw new Error(`offset exceeds file length (${lines.length} lines)`)
   const first = lines[start] ?? ''
   const firstBytes = from ? Buffer.from(first) : undefined
   if (firstBytes && (from >= firstBytes.length || utf8ContinuationByte(firstBytes[from]))) {
-    throw new Error('column 必须指向起始行中一个完整 UTF-8 字符的首字节')
+    throw new Error('column must point to the first byte of a UTF-8 character on the starting line')
   }
   versions.set(versionKey, fingerprint(bytes))
   recordFileOperation?.(reportedPath)
@@ -199,9 +199,9 @@ async function read({ offset = 1, column = 1, limit }: ReadParams, { signal, rec
   const next = start + output.lines.length
   if (output.lines.length < requested) {
     if (!output.lines.length) return readLineSegment(Buffer.from(first), from, offset)
-    return `${content}\n\n[输出已截断，可用 offset=${next + 1} 继续读取]`
+    return `${content}\n\n[Output truncated. Continue with offset=${next + 1}]`
   }
-  if (next < lines.length) return `${content}\n\n[剩余 ${lines.length - next} 行，可用 offset=${next + 1} 继续读取]`
+  if (next < lines.length) return `${content}\n\n[${lines.length - next} lines remain. Continue with offset=${next + 1}]`
   if (/[\r\n]$/.test(text) && Buffer.byteLength(content) < MAX_OUTPUT_BYTES) return content + '\n'
   return content
 }
@@ -257,13 +257,13 @@ async function write({ content }: WriteParams, context: LocalToolContext, file: 
   if (create) await mkdir(dirname(file.actual), { recursive: true })
   await persistFile(file, context, content, create)
   const { target } = file
-  return `已写入 ${target}`
+  return `Wrote ${target}`
 }
 
 async function edit({ edits }: EditParams, context: LocalToolContext, file: FileTarget) {
   const { signal, canReadEditPreview } = context
   const { target, actual } = file
-  if (!edits.length || edits.some(({ oldText }) => !oldText.length)) throw new Error('edits 至少需要一项，且 oldText 不能为空')
+  if (!edits.length || edits.some(({ oldText }) => !oldText.length)) throw new Error('Provide at least one edit with nonempty oldText')
   const bytes = await checkedFileBytes(file, signal)
   if (!bytes) throw new Error(`File does not exist: ${target}`)
   const original = decodeText(target, bytes, true)
@@ -274,13 +274,13 @@ async function edit({ edits }: EditParams, context: LocalToolContext, file: File
     throw new Error(readable ? `${result.message}\n${result.previews}` : result.message)
   }
   await persistFile(file, context, result.content, false)
-  return `已在 ${target} ${result.receipt}`
+  return `Edited ${target}. ${result.receipt}`
 }
 
 async function bash(runtime: ToolRuntime, sessionId: string | undefined, { command, timeout, background }: BashParams,
   { cwd, signal, recordOutputFile }: LocalToolContext) {
   nonEmpty(command, 'command')
-  if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0)) throw new Error('timeout 必须是正数')
+  if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0)) throw new Error('timeout must be positive')
   if (background) {
     const job = await runtime.startBashJob(nonEmpty(sessionId ?? '', 'sessionId'), command, cwd, signal, timeout)
     return JSON.stringify({ ...job, message: 'Background job started. Use process to check status or logs.' })
@@ -294,7 +294,7 @@ async function manageProcess(runtime: ToolRuntime, owner: string | undefined, { 
   const id = nonEmpty(jobId ?? '', 'jobId')
   const result = action === 'log' ? runtime.jobLog(sessionId, id)
     : action === 'stop' ? await runtime.stopJob(sessionId, id) : runtime.jobStatus(sessionId, id)
-  if (result === undefined) throw new Error('后台任务记录不可用')
+  if (result === undefined) throw new Error('Background job record unavailable')
   return typeof result === 'string' ? result : JSON.stringify(result)
 }
 
@@ -321,7 +321,7 @@ async function find(runtime: ToolRuntime, { pattern, path = '.', limit = 1000 }:
   nonEmpty(pattern, 'pattern')
   integer(limit, 'limit')
   const directory = pathFrom(cwd, path)
-  if (!(await stat(directory)).isDirectory()) throw new Error(`不是目录：${directory}`)
+  if (!(await stat(directory)).isDirectory()) throw new Error(`Not a directory: ${directory}`)
   const command = await runtime.prepare('fd', directory, signal)
   const args = ['--glob', '--color=never', '--hidden', '--show-errors', '--print0']
   if (!(await insideGit(directory))) args.push('--no-require-git')
@@ -344,12 +344,12 @@ async function find(runtime: ToolRuntime, { pattern, path = '.', limit = 1000 }:
     }),
   })
   const text = paths.join('\n')
-  const reachedLimit = result.stopped === '达到结果上限'
+  const reachedLimit = result.stopped === 'Result limit reached'
   if (result.stderr || (!reachedLimit && result.stopped) || (result.code !== 0 && (!reachedLimit || result.code !== null))) {
-    const failure = result.stderr || (!reachedLimit && result.stopped) || `退出码 ${result.code ?? result.signal}`
-    throw Object.assign(new Error([text && `部分结果（不完整）\n${text}`, `fd 执行失败：${failure}`].filter(Boolean).join('\n')), result.aborted ? { code: 'interrupted' } : {})
+    const failure = result.stderr || (!reachedLimit && result.stopped) || `Exit code ${result.code ?? result.signal}`
+    throw Object.assign(new Error([text && `Partial results\n${text}`, `fd failed: ${failure}`].filter(Boolean).join('\n')), result.aborted ? { code: 'interrupted' } : {})
   }
-  return [text || '未找到匹配路径', exceededLimit && `[超过 ${limit} 条结果上限，已省略其余路径]`].filter(Boolean).join('\n')
+  return [text || 'No matching paths', exceededLimit && `[Result limit of ${limit} reached. Remaining paths omitted.]`].filter(Boolean).join('\n')
 }
 
 type RgValue = { text?: string; bytes?: string }
@@ -397,7 +397,7 @@ async function grep(runtime: ToolRuntime, params: GrepParams, { cwd, signal }: L
   if (glob !== undefined) nonEmpty(glob, 'glob')
   const search = pathFrom(cwd, path)
   const stats = await stat(search)
-  if (!stats.isDirectory() && !stats.isFile()) throw new Error(`不是文件或目录：${search}`)
+  if (!stats.isDirectory() && !stats.isFile()) throw new Error(`Not a file or directory: ${search}`)
 
   const command = await runtime.prepare('rg', cwd, signal)
   const args = ['--no-config', '--json', '--line-number', '--color=never', '--hidden']
@@ -447,13 +447,13 @@ async function grep(runtime: ToolRuntime, params: GrepParams, { cwd, signal }: L
       if (limitReached || bytesReached) return false
     }),
   })
-  const reachedLimit = result.stopped === '达到结果上限'
+  const reachedLimit = result.stopped === 'Result limit reached'
   if ((!reachedLimit && result.stopped) ||
       (result.code !== 0 && result.code !== 1 && (!reachedLimit || result.code !== null))) {
     const partial = matches.map(match => `${stats.isDirectory() ? relative(search, match.path) : basename(match.path)}:${match.line}: ${match.text}`).join('\n')
-    throw Object.assign(new Error([partial && `部分结果（不完整）\n${partial}`, `rg 执行失败：${result.stopped ?? (result.stderr || `退出码 ${result.code}`)}`].filter(Boolean).join('\n')), result.aborted ? { code: 'interrupted' } : {})
+    throw Object.assign(new Error([partial && `Partial results\n${partial}`, `rg failed: ${result.stopped ?? (result.stderr || `Exit code ${result.code}`)}`].filter(Boolean).join('\n')), result.aborted ? { code: 'interrupted' } : {})
   }
-  if (!matches.length) return '未找到匹配项'
+  if (!matches.length) return 'No matches'
 
   const longMatches = new Map<string, Match[]>()
   for (const match of matches) {
@@ -511,9 +511,9 @@ async function grep(runtime: ToolRuntime, params: GrepParams, { cwd, signal }: L
 
   return [
     output.text(),
-    limitReached && `[已达到 ${limit} 条命中上限]`,
-    bytesReached && '[已达到 50 KiB 输出上限]',
-    longLine && '[部分行已截断至 500 字符，可用 read 按显示的位置读取]',
+    limitReached && `[Match limit of ${limit} reached]`,
+    bytesReached && '[Output limit of 50 KiB reached]',
+    longLine && '[Some lines were truncated to 500 characters. Use read at the displayed positions.]',
   ].filter(Boolean).join('\n')
 }
 
@@ -522,12 +522,12 @@ async function ls({ path, limit = 500 }: LsParams, { cwd, signal }: LocalToolCon
   const maxEntries = Math.max(1, Math.floor(limit))
   return withAbort(signal, async () => {
     const info = await stat(directory).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') throw new Error(`路径不存在：${directory}`, { cause: error })
-      throw new Error(`无法读取目录：${directory}`, { cause: error })
+      if (error.code === 'ENOENT') throw new Error(`Path does not exist: ${directory}`, { cause: error })
+      throw new Error(`Cannot read directory: ${directory}`, { cause: error })
     })
-    if (!info.isDirectory()) throw new Error(`不是目录：${directory}`)
+    if (!info.isDirectory()) throw new Error(`Not a directory: ${directory}`)
     signal.throwIfAborted()
-    const entries = await readdir(directory).catch(error => { throw new Error(`无法读取目录：${directory}`, { cause: error }) })
+    const entries = await readdir(directory).catch(error => { throw new Error(`Cannot read directory: ${directory}`, { cause: error }) })
     entries.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))
     const output = new OutputLines(retainOutput ? Infinity : MAX_OUTPUT_BYTES)
     let count = 0
@@ -536,7 +536,7 @@ async function ls({ path, limit = 500 }: LsParams, { cwd, signal }: LocalToolCon
     for (const entry of entries) {
       signal.throwIfAborted()
       if (count >= maxEntries) {
-        notices.push(`已达到 ${maxEntries} 项上限，可用 limit=${maxEntries * 2} 查看更多`)
+        notices.push(`Entry limit of ${maxEntries} reached. Try limit=${maxEntries * 2}.`)
         break
       }
       const child = await stat(resolve(directory, entry)).catch(() => undefined)
@@ -544,8 +544,8 @@ async function ls({ path, limit = 500 }: LsParams, { cwd, signal }: LocalToolCon
       count++
       if (!bytesReached) bytesReached = !output.append(entry + (child.isDirectory() ? '/' : ''))
     }
-    if (bytesReached) notices.push('已达到 50 KiB 输出上限')
-    return (output.text() || '（空目录）') + (notices.length ? `\n\n[${notices.join('。')}]` : '')
+    if (bytesReached) notices.push('Output limit of 50 KiB reached')
+    return (output.text() || '(Empty directory)') + (notices.length ? `\n\n[${notices.join('. ')}]` : '')
   })
 }
 

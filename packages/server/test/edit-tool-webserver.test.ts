@@ -36,9 +36,9 @@ it('从正式会话入口修正 edit 数组字符串并按原调用编号回填�
 
   const followup = await requestNumber(2)
   const content = resultText(followup, 'call-edit')
-  expect(content).toMatch(/替换[^\n]*1|1[^\n]*替换/)
+  expect(content).toMatch(/Replacements: 1/)
   expect(content).toMatch(/2\s*[-–—至]\s*3/)
-  expect(content).not.toContain('实际工具参数')
+  expect(content).not.toContain('Actual tool arguments')
   expect(await readFile(target)).toEqual(Buffer.from('\uFEFF上一行\r\n新版第一行\n新版第二行\n下一行\r\n'))
   finish(followup)
 
@@ -74,7 +74,7 @@ it('Code Mode 子调用的全替换与另一编辑重叠时，按父子编号记
 
   const followup = await requestNumber(2)
   const content = resultText(followup, 'call-codemode')
-  expect(content).toContain('重叠')
+  expect(content).toContain('overlap')
   expect(followup.body.messages.some(message => message.tool_call_id === 'call-codemode/1')).toBe(false)
   expect(await readFile(target)).toEqual(before)
   finish(followup)
@@ -83,7 +83,7 @@ it('Code Mode 子调用的全替换与另一编辑重叠时，按父子编号记
     const snapshot = await app.snapshot(sessionId)
     expect(snapshot.running).toBeNull()
     expect(snapshot.nestedToolCalls).toMatchObject([
-      { id: 'call-codemode/1', name: 'edit', status: 'failed', argumentsPreview: { path: 'notes.txt' }, resultPreview: expect.stringContaining('重叠') },
+      { id: 'call-codemode/1', name: 'edit', status: 'failed', argumentsPreview: { path: 'notes.txt' }, resultPreview: expect.stringContaining('overlap') },
     ])
     expect(snapshot.nestedToolCalls?.[0]).not.toHaveProperty('fileOperation')
   })
@@ -113,7 +113,7 @@ it.each([false, true])('匹配失败提供回读范围并遵守扩展的读取�
 
   const followup = await requestNumber(2)
   const content = resultText(followup, 'call-edit')
-  expect(content).toMatch(/第\s*1\s*项/)
+  expect(content).toMatch(/Edit 1:/)
   expect(content).toContain('read')
   expect(content).toMatch(/offset[\s":=]*1/)
   if (restricted) expect(content).not.toContain('PREVIEW-CHECK')
@@ -150,7 +150,7 @@ it.each(['edit', 'codemode'] as const)('关闭长期记忆后，历史 edit 失�
   else readThenCall(first, alias, 'codemode', { code: `try { await tools.edit(${JSON.stringify(input)}) } catch (error) { return error.message }` })
   const followup = await requestNumber(2)
   const editResult = resultText(followup, 'call-' + tool)
-  expect(editResult).toContain('候选行号')
+  expect(editResult).toContain('Candidate lines')
   expect(editResult).toContain('read')
   expect(editResult).not.toContain(privateText)
   finish(followup)
@@ -162,7 +162,7 @@ it.each(['edit', 'codemode'] as const)('关闭长期记忆后，历史 edit 失�
   expect(resultText(afterDisable, 'call-' + tool)).not.toContain(privateText)
   toolCall(afterDisable, 'read', { path: 'note-alias.md' })
   const afterRead = await requestNumber(4)
-  expect(resultText(afterRead, 'call-read')).toContain('已关闭长期记忆')
+  expect(resultText(afterRead, 'call-read')).toContain('Long-term memory is off')
   expect(JSON.stringify(afterRead.body.messages)).not.toContain(privateText)
   finish(afterRead)
   await vi.waitFor(async () => expect((await app.snapshot(sessionId)).running).toBeNull())
@@ -195,7 +195,7 @@ async function legacyEditPreviewPolicy(directory: string) {
       }
       if (url === ${JSON.stringify(editFileUrl)}) {
         const source = String(init.source)
-        const header = ${JSON.stringify('可读' + oldPreviewHeader)}
+        const header = ${JSON.stringify('Readable source excerpts (→ = tab, · = space)')}
         if (!source.includes(header)) throw new Error('未找到需还原的 edit 预览标题')
         return { ...init, source: source.replace(header, ${JSON.stringify(oldPreviewHeader)}) }
       }
@@ -264,11 +264,11 @@ it('重启并关闭记忆后，不回填旧版已保存的 edit 与改写过的 
   await reopened.accept(sessionId, 'legacy-memory-off', '继续处理')
   const afterDisable = await requestNumber(4)
   const safeEdit = resultText(afterDisable, 'call-edit')
-  expect(safeEdit).toContain('候选行号')
+  expect(safeEdit).toContain('Candidate lines')
   expect(safeEdit).toContain('read')
   expect(safeEdit).not.toContain(privateText)
   const safeCode = resultText(afterDisable, 'call-codemode')
-  expect(safeCode).toContain('已省略')
+  expect(safeCode).toContain('was omitted')
   expect(safeCode).not.toContain(transformedText)
   expect(JSON.stringify(afterDisable.body.messages)).not.toContain(privateText)
   expect(afterDisable.body.messages.some(message => message.tool_call_id === 'call-codemode/1')).toBe(false)

@@ -27,9 +27,10 @@ export type SaveMcpServerRequest = { name: string } & ({
 export type WorkspaceSkills = { skills: Omit<SkillSummary, 'path' | 'packageRoot'>[]; complete: boolean }
 export type SkillInvocationView = Pick<SkillInvocation, 'name' | 'source'> &
   ({ status: 'loaded' } | { status: 'failed'; reason: string })
-export type ConversationMessage = Omit<StoredMessage, 'skillInvocation' | 'references'> & {
+export type ConversationMessage = Omit<StoredMessage, 'skillInvocation' | 'references' | 'toolDisplay' | 'agentSource'> & {
   skillInvocation?: SkillInvocationView
   references?: Pick<NonNullable<StoredMessage['references']>[number], 'sourceSessionId' | 'label'>[]
+  agentSource?: Omit<NonNullable<StoredMessage['agentSource']>, 'modelText'>
 }
 export type ConversationSnapshot = Omit<StoredSnapshot, 'messages'> & { messages: ConversationMessage[] }
 type Change = StoredUpdate['change']

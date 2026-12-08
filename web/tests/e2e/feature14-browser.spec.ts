@@ -70,7 +70,7 @@ function controlledModel(url: () => string) {
   ] as const
   return async (input: string | URL | Request, options?: RequestInit) => {
     const body = fixtureRequest(input, String(options?.body)) as McpModelRequest
-    if (body.messages.some(message => message.role === 'system' && message.content?.includes('你是会话标题生成器。'))) {
+    if (body.messages.some(message => message.role === 'system' && message.content?.includes('Use only the first user message'))) {
       return new Response('', { status: 400 })
     }
     const next = steps[stage++]

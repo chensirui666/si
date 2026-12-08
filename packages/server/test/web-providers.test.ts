@@ -48,9 +48,9 @@ it('maps Tavily search and mixed extraction results to the original URLs, using 
   const urls = [first, second, third, missing]
   expect(await tavily.fetch!(urls, signal)).toEqual([
     { url: first, content: 'First page' },
-    { url: second, error: 'Tavily 未能获取该网址的正文。' },
+    { url: second, error: 'Tavily could not fetch text from this URL.' },
     { url: third, content: 'Third page' },
-    { url: missing, error: 'Tavily 未返回该网址的正文。' },
+    { url: missing, error: 'Tavily returned no text for this URL.' },
   ])
   expect(fakeFetch.mock.calls.map(([url, init]) => [url, new Headers(init?.headers).get('authorization'), JSON.parse(String(init?.body))])).toEqual([
     ['https://api.tavily.com/search', 'Bearer first-test-key', { query: 'test search', max_results: 20, search_depth: 'basic' }],
@@ -96,10 +96,10 @@ it('returns mixed URL statuses in input order and caches oversize content within
     expect(result).toContain('开头')
     expect(result).toContain('结尾')
     expect(result.length).toBeLessThan(2_600)
-    const path = result.match(/正文保存于 (.+?)（/)?.[1]
+    const path = result.match(/Saved to (.+?) \(up to/)?.[1]
     expect(path).toBeDefined()
     expect((await readFile(path!, 'utf8')).length).toBe(2_000_000)
-    await expect(tools.web_fetch({ urls: ['http://127.0.0.1/', 'file:///private'] }, context)).rejects.toThrow('失败')
+    await expect(tools.web_fetch({ urls: ['http://127.0.0.1/', 'file:///private'] }, context)).rejects.toThrow('Failed:')
     expect(fetch).toHaveBeenCalledTimes(1)
     await runtime.close()
     await expect(readFile(path!, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
@@ -116,7 +116,7 @@ it('offers the full fetched page to session processing and supplies a separate p
     provider: async () => ({ id: 'test', name: 'Test', fetch: async () => [{ url, content }] }),
   }, { saveTemporary })
   const result = await tools.web_fetch({ urls: [url], char_limit: 2_000 }, { ...context, recordDetails: detail => details.push(detail) })
-  expect(result).toBe(url + '\n\n成功\n' + content)
+  expect(result).toBe(url + '\n\nSucceeded\n' + content)
   const preview = getFetchPresentation(details)?.previewText
   expect(preview).toContain('首')
   expect(preview).toContain('尾')
@@ -129,5 +129,5 @@ it('传输普通失败与取消同时到达时，Tavily 仍报告网络失败', 
   await credentials.saveApiKey('tavily', 'test-only')
   const controller = new AbortController()
   const provider = createTavilyProvider(credentials, async () => { controller.abort(); throw new Error('transport failed') })
-  await expect(provider.search!('test', 1, controller.signal)).rejects.toThrow('Tavily 请求失败，请检查网络')
+  await expect(provider.search!('test', 1, controller.signal)).rejects.toThrow('Tavily request failed. Check the network.')
 })

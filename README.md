@@ -44,7 +44,7 @@ Switch between English and Simplified Chinese in **Settings → General → Lang
 
 ## What you can do
 
-- **Work on a project.** SI reads instructions such as `AGENTS.md`. Open **Activity** to see its tool calls and results. Choose normal or read-only permissions, or use `/plan` to investigate and review a plan before approving it.
+- **Work on a project.** SI reads instructions such as `AGENTS.md`. Open **Activity** to see its tool calls and results. SI can read archived long results in sections when it needs more detail. Choose normal or read-only permissions, or use `/plan` to investigate and review a plan before approving it.
 - **Pick up where you left off.** Switch between project chats while tasks run, or reopen saved chats after a restart. SI can compact older messages automatically or when you send `/compact`. The original messages remain available. Manage long-term memory in **Settings → Personalization**.
 - **Export a conversation.** Open a saved chat and use the download button in its header to export the saved text as Markdown, HTML, or JSON.
 - **Extend what SI can do.** Choose a Skill from the slash menu to apply a reusable workflow. Open **Plugins** in the sidebar to connect MCP tools, or install **Browser control** to verify web pages in an isolated Chromium session. Add a Tavily API key under **Settings → Configuration → Providers** for web search and page reading.

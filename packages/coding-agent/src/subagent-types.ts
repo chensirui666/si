@@ -19,6 +19,7 @@ export type DelegationItem = {
   name?: string
   output?: string
   error?: string
+  modelError?: string
 }
 
 export type Delegation = {

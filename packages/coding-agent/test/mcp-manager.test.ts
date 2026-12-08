@@ -255,9 +255,9 @@ it('redacts managed provider errors and keeps a lost write result distinct witho
   manager.registerManagedServer(gmail, connect);
   await connect();
   const [tool] = manager.listToolsForAgent();
-  await expect(manager.callTool(tool, { query: 'denied' }, active, () => {})).rejects.toThrow(/^工具调用失败。$/);
+  await expect(manager.callTool(tool, { query: 'denied' }, active, () => {})).rejects.toThrow(/^Tool call failed\.$/);
   await expect(manager.callTool(tool, { query: 'write' }, active, () => {})).rejects.toMatchObject({
-    name: 'McpOutcomeUnknownError', message: expect.stringContaining('结果未知'),
+    name: 'McpOutcomeUnknownError', message: expect.stringContaining('outcome unknown'),
   });
   await expect(manager.callTool(tool, { query: 'read' }, active, () => {})).resolves.toMatchObject({
     content: [{ text: 'read succeeded' }],
@@ -281,7 +281,7 @@ it('withdraws a missing stateless managed endpoint and recovers on a fresh call 
   await manager.connectManagedServer(gmail.id, gmail.credentialRef, managedEndpoint('old'));
   const [tool] = manager.listToolsForAgent();
 
-  await expect(manager.callTool(tool, { query: 'first write' }, active, () => {})).rejects.toThrow('工具调用失败');
+  await expect(manager.callTool(tool, { query: 'first write' }, active, () => {})).rejects.toThrow('Tool call failed');
   expect(manager.listToolsForAgent()).toEqual([]);
   expect(manager.isCurrentTool(tool)).toBe(false);
   expect(old.requests.filter(request => request.method === 'tools/call')).toHaveLength(1);
@@ -324,7 +324,7 @@ it('withholds a stale managed catalog when tools/list returns 404', async () => 
     wait: (signal, targets) => manager.waitForToolDiscovery(signal, targets),
   });
   expect(tools.map(entry => entry.binding.tool.name)).toEqual(['replacement_action']);
-  await expect(manager.callTool(tool, { query: 'stale' }, active, () => {})).rejects.toThrow('不可用');
+  await expect(manager.callTool(tool, { query: 'stale' }, active, () => {})).rejects.toThrow('unavailable');
   expect(replacement.requests.some(request => request.method === 'tools/call')).toBe(false);
 });
 
@@ -337,7 +337,7 @@ it('refreshes the managed credential on discovery and fails an existing call saf
   const [tool] = manager.listToolsForAgent();
   key = 'bad-key';
   manager.invalidateManagedServer(gmail.id);
-  await expect(manager.callTool(tool, { query: 'read' }, active, () => {})).rejects.toThrow('工具调用失败');
+  await expect(manager.callTool(tool, { query: 'read' }, active, () => {})).rejects.toThrow('Tool call failed');
   expect(remote.requests.filter(request => request.method === 'tools/call')).toEqual([]);
   expect(remote.requests.filter(request => request.method === 'initialize').map(request => request.projectKey)).toEqual(['first-key', 'bad-key']);
   key = 'replacement-key';
@@ -373,7 +373,7 @@ it('detaches the old account immediately while its sent request completes agains
   manager.registerManagedServer({ ...gmail, credentialRef: 'account-b' }, async () => {});
   await manager.connectManagedServer(gmail.id, 'account-b', managedEndpoint('account-b'));
   const [second] = manager.listToolsForAgent();
-  await expect(manager.callTool(first, { query: 'stale' }, active, () => {})).rejects.toThrow('不可用');
+  await expect(manager.callTool(first, { query: 'stale' }, active, () => {})).rejects.toThrow('unavailable');
   await manager.callTool(second, { query: 'new' }, active, () => {});
   reply.release();
   expect(await pending).toMatchObject({ content: [{ text: 'account A' }] });
@@ -423,7 +423,7 @@ it('keeps a staged replacement private until it is published', async () => {
     { serverId: gmail.id, credentialRef: 'account-a', remoteToolNames: [] },
     { serverId: gmail.id, credentialRef: 'account-b', remoteToolNames: ['lookup'] },
   ]);
-  await expect(call(toolA)).rejects.toThrow('不可用');
+  await expect(call(toolA)).rejects.toThrow('unavailable');
   const [toolB] = manager.listToolsForAgent();
   expect(toolB).toMatchObject({ name: toolA.name, credentialRef: 'account-b' });
   await expect(call(toolB)).resolves.toMatchObject({ content: [{ text: 'result B' }] });
@@ -462,10 +462,10 @@ it('does not dispatch stale bindings after disable, preserves an uncertain call,
   await manager.setEnabled(saved.id, false);
   await error;
   expect(manager.listToolsForAgent()).toEqual([]);
-  await expect(manager.callTool(binding, { query: 'x' }, active, () => {})).rejects.toThrow(/不可用/);
+  await expect(manager.callTool(binding, { query: 'x' }, active, () => {})).rejects.toThrow(/unavailable/);
   await manager.setEnabled(saved.id, true);
   await status(saved.id, 'connected');
-  await expect(manager.callTool(binding, { query: 'x' }, active, () => {})).rejects.toThrow(/不可用/);
+  await expect(manager.callTool(binding, { query: 'x' }, active, () => {})).rejects.toThrow(/unavailable/);
   expect(remote.requests.filter(request => request.method === 'initialize')).toHaveLength(2);
   expect(remote.requests.filter(request => request.method === 'tools/call')).toHaveLength(1);
 });
@@ -516,7 +516,7 @@ it('automatically recovers a dropped connection, shares recovery and revalidates
   const stop = new AbortController();
   const waiting = manager.callTool(binding, { query: 2 }, stop.signal, () => {});
   const cancelled = expect(waiting).rejects.toMatchObject({ code: 'interrupted' });
-  const invalid = expect(manager.callTool(binding, { query: 'x' }, active, () => {})).rejects.toThrow(/参数/);
+  const invalid = expect(manager.callTool(binding, { query: 'x' }, active, () => {})).rejects.toThrow(/arguments/);
   let permitted = true;
   const revoked = expect(manager.callTool(binding, { query: 2 }, active, () => {
     if (!permitted) throw new Error('permission revoked');
@@ -651,8 +651,8 @@ it('refreshes a live catalog sequentially and rejects obsolete bindings and argu
   expect(lists).toBe(2);
   firstRefresh.release();
   await vi.waitFor(() => expect(manager.listToolsForAgent().map(binding => binding.tool.name)).toEqual(['lookup', 'new_tool']));
-  await expect(manager.callTool(other, { query: 'old' }, active, () => {})).rejects.toThrow(/不可用/);
-  await expect(manager.callTool(lookup, { query: 'old' }, active, () => {})).rejects.toThrow(/参数/);
+  await expect(manager.callTool(other, { query: 'old' }, active, () => {})).rejects.toThrow(/unavailable/);
+  await expect(manager.callTool(lookup, { query: 'old' }, active, () => {})).rejects.toThrow(/arguments/);
   expect(remote.requests.filter(request => request.method === 'tools/call')).toHaveLength(0);
   expect(remote.requests.filter(request => request.method === 'initialize')).toHaveLength(1);
   expect(lists).toBe(3);
@@ -660,7 +660,7 @@ it('refreshes a live catalog sequentially and rejects obsolete bindings and argu
   notify();
   await vi.waitFor(() => expect(manager.listToolsForAgent()).toHaveLength(3));
   const renewed = manager.listToolsForAgent().find(binding => binding.tool.name === other.tool.name)!;
-  await expect(manager.callTool(other, { query: 'old' }, active, () => {})).rejects.toThrow(/不可用/);
+  await expect(manager.callTool(other, { query: 'old' }, active, () => {})).rejects.toThrow(/unavailable/);
   await expect(manager.callTool(renewed, { query: 'new' }, active, () => {})).resolves.toMatchObject({
     content: [{ text: 'found' }],
   });
@@ -854,7 +854,7 @@ it.each([false, true])('retries a confirmed expired tool request once (replaceme
   await status(saved.id, 'connected');
   const [binding] = manager.listToolsForAgent();
   const pending = manager.callTool(binding, { query: 'x' }, active, () => {});
-  if (expiresAgain) await expect(pending).rejects.toThrow(/过期/);
+  if (expiresAgain) await expect(pending).rejects.toThrow(/expired/);
   else expect(await pending).toMatchObject({ content: [{ text: 'renewed' }] });
   expect(remote.requests.filter(request => request.method === 'tools/call').map(request => request.session)).toEqual(['1', '2']);
 });

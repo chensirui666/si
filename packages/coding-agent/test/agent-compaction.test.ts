@@ -373,11 +373,16 @@ describe('AgentSession compaction', () => {
   })
 
   it('automatic compression runs before the next request and failure may continue if it still fits', async () => {
+    const baseline = setup(undefined, 100_000)
+    await seed(baseline.agent)
+    const before = await state(baseline.agent)
+    await baseline.agent.close()
+    const triggerTokens = before.contextUsage!.tokens + 1
     for (const fail of [false, true]) {
-      const { agent, contexts } = setup(fail ? reply('', { stopReason: 'error' }) : undefined, 1700)
+      const { agent, contexts } = setup(fail ? reply('', { stopReason: 'error' }) : undefined, triggerTokens)
       await seed(agent)
       const count = contexts.length
-      await agent.submit({ ...input, text: '继续' }); await idle(agent)
+      await agent.submit({ ...input, text: '继续' + 'u'.repeat(700) }); await idle(agent)
       expect(contexts.slice(count).map(context => Boolean(context.tools))).toEqual([false, true])
       expect((await state(agent)).compactions.at(-1)).toMatchObject({ trigger: 'auto', status: fail ? 'failed' : 'success' })
     }
@@ -389,7 +394,7 @@ describe('AgentSession compaction', () => {
     const contexts: ModelContext[] = []
     const agent = createSession({
       tools: [tool, { ...tool, name: 'edit' }],
-      compaction: { triggerTokens: 1900, keepRecentTokens: 100 },
+      compaction: { triggerTokens: 2200, keepRecentTokens: 100 },
       stream: (_model, context) => {
         contexts.push(structuredClone(context))
         if (context.tools) return output(reply())
@@ -402,15 +407,15 @@ describe('AgentSession compaction', () => {
     })
     await seed(agent)
     const count = contexts.length
-    await agent.submit({ ...input, text: '继续' })
+    await agent.submit({ ...input, text: '继续' + 'u'.repeat(2400) })
     try {
       await started.promise
       agent.selectPermissionMode('read-only')
     } finally { release.resolve() }
     await idle(agent)
     expect(contexts.slice(count).map(context => context.tools?.map(tool => tool.name))).toEqual([undefined, ['read', 'codemode']])
-    expect(contexts.at(-1)?.systemPrompt).toContain('- read：')
-    expect(contexts.at(-1)?.systemPrompt).not.toContain('- edit：')
+    expect(contexts.at(-1)?.systemPrompt).toContain('- read: ')
+    expect(contexts.at(-1)?.systemPrompt).not.toContain('- edit: ')
   })
 
   it('abort waits for A’s summary cleanup and preserves A’s context while B keeps running', async () => {
@@ -844,8 +849,8 @@ describe('里程碑 2 Feature 1 模型切换与容量', () => {
   const modelRequest = (clientMessageId: string, text: string) => ({ ...next, clientMessageId, text })
 
   it.each([
-    { contextWindow: 1800, summary: '简短摘要', reason: '摘要请求预计超出模型容量。', calls: 0 },
-    { contextWindow: 2100, summary: 's'.repeat(5900), reason: '压缩后仍预计超出模型容量，保留原上下文。', calls: 1 },
+    { contextWindow: 2000, summary: '简短摘要', reason: '摘要请求预计超出模型容量。', calls: 0 },
+    { contextWindow: 2300, summary: 's'.repeat(5900), reason: '压缩后仍预计超出模型容量，保留原上下文。', calls: 1 },
   ])('小容量模型失败后原历史仍可压缩和接续（$reason）', async ({ contextWindow, summary, reason, calls }) => {
     const models = await import('@agent-learning/model')
     const original = models.findModel

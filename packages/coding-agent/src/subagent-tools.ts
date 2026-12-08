@@ -1,5 +1,6 @@
 import { Type, type Static } from 'typebox'
 import { Check } from 'typebox/value'
+import type { ToolResultMessage } from '@agent-learning/model'
 import type { DelegationItem } from './subagent-types.js'
 import type { CodingTool } from './tools.js'
 
@@ -33,29 +34,42 @@ const tools = {
   }, { additionalProperties: false }),
 }
 const descriptions = {
-  subagent: '把任务交给独立子 Agent。run 提交单个 task、并行 tasks 或串行 chain 三者之一。每项可指定 agent 角色、唯一 name、本机 cwd。串行步骤中的 {previous} 替换为上一步答复。run 和 continue 必须明确 background：false 等结果，true 先接单，结束后会回报。continue 用 sessionId 或 name 从原历史开启空闲子会话。steer 给运行中的子 Agent 插话，当前步骤收尾后送达。stop 停止指定子 Agent。status 查询指定子 Agent，省略目标时列出自己派出的子 Agent。',
-  team: '联系直属主 Agent 或同级子 Agent。以 sessionId 或唯一 name 指定收件人，name 为 parent 时联系直属主 Agent。continue 从目标已有历史启动新轮，必须提供 message 和 background；false 等答复，true 先接单、完成后回报。steer 用 message 给正在运行的目标插话，当前步骤收尾后送达。answer 读取同级子 Agent 最近完成的答复。list 列出其他同级子 Agent 及状态。只在帮助推进任务时发消息。',
+  subagent: 'Delegate to independent subagents. For run, use one task, parallel tasks, or a sequential chain. Each item can specify an agent role, unique name, and local cwd. In a chain, {previous} inserts the preceding reply. For run and continue, set background to false to wait or true to receive a report later. Use sessionId or name to continue an idle subagent with its history, steer a running one after its current step, or stop it. Use status with no target to list your subagents.',
+  team: 'Contact your parent or a peer by sessionId or unique name. Use name: parent for your parent. continue starts a turn from the existing history and requires message and background. Use false to wait or true for a later report. steer delivers a message after the current step. answer reads the latest completed reply from a peer. list shows peers and their status. Send messages when they help the task.',
 }
 
 export type SubagentTask = Static<typeof task>
 export type SubagentArgs = Static<typeof tools.subagent> | Static<typeof tools.team>
-export type RunSubagentTool = (args: SubagentArgs, context: Parameters<CodingTool['execute']>[1]) => Promise<unknown>
+export type RunSubagentTool = (args: SubagentArgs, context: Parameters<CodingTool['execute']>[1], display: (text: string) => void) => Promise<unknown>
+
+export function getDelegationDisplay(result: ToolResultMessage, details: readonly unknown[]) {
+  const [content] = result.content
+  if (result.isError || content?.type !== 'text') return
+  // Keep the first block if an extension or retention changed it.
+  for (const detail of details) {
+    if (detail && typeof detail === 'object' && 'kind' in detail && detail.kind === 'delegation-display'
+      && 'text' in detail && detail.text === content.text && 'display' in detail && typeof detail.display === 'string') return detail.display
+  }
+}
 
 export function createSubagentTool(name: typeof SUBAGENT_TOOL | typeof TEAM_TOOL, run: RunSubagentTool): CodingTool {
   const parameters = tools[name]
   return {
-    name, parameters, description: descriptions[name], promptSnippet: name === 'subagent' ? '委派、续用和管理独立子 Agent。' : '与主 Agent 和同级子 Agent 协作。',
+    name, parameters, description: descriptions[name], promptSnippet: name === 'subagent' ? 'Delegate to and manage independent subagents.' : 'Collaborate with your parent and peers.',
     validateArguments: args => Check(parameters, args),
     async execute(args, context) {
-      if (!Check(parameters, args)) throw new Error('子 Agent 参数无效。')
-      const result = await run(args, context)
+      if (!Check(parameters, args)) throw new Error('Invalid subagent arguments.')
+      let display: string | undefined
+      const result = await run(args, context, text => { display = text })
       if (context.nestedToolCallId && result && typeof result === 'object' && 'items' in result && Array.isArray(result.items)) {
         const tasks = (result.items as DelegationItem[]).map(({ sessionId, status, output, error }) => ({
           sessionId, status, ...(output !== undefined && { reply: output }), ...(error !== undefined && { error }),
         }))
         context.recordDetails({ kind: 'codemode-delegation', tasks })
       }
-      return JSON.stringify(result)
+      const text = JSON.stringify(result)
+      if (display && !context.nestedToolCallId) context.recordDetails({ kind: 'delegation-display', text, display })
+      return text
     },
   }
 }

@@ -38,7 +38,7 @@ describe('memory model tool', () => {
 
   it('records the session and save time and keeps an unchanged write unchanged', async () => {
     const first = await execute(newEntry)
-    expect(first).toMatchObject({ isError: false, receipt: { status: 'saved', revision: 1, message: '已保存，这次修改已完成。继续当前任务。' } })
+    expect(first).toMatchObject({ isError: false, receipt: { status: 'saved', revision: 1, message: 'Saved. Continue the current task.' } })
     expect((await store.readUser()).entries[0].sources).toEqual([{
       type: 'session_write', sessionId, timestamp: savedAt,
     }])
@@ -108,7 +108,7 @@ describe('memory model tool', () => {
     })
     const update = { operation: 'update', entryId, expectedRevision: 1, changes: { content: '先用例子。' } }
     const overflowAgain = await execute({ scope: 'user', operations: [update, { ...write, content: '长'.repeat(1375) }] })
-    expect(overflowAgain).toMatchObject({ isError: true, receipt: { status: 'capacity_exceeded', message: expect.stringContaining('整批未保存') } })
+    expect(overflowAgain).toMatchObject({ isError: true, receipt: { status: 'capacity_exceeded', message: expect.stringContaining('The batch was not saved') } })
     expect(overflowAgain.receipt).not.toHaveProperty('entries')
     expect(await store.readUser()).toEqual(old)
     const result = await execute({ scope: 'user', operations: [
@@ -143,8 +143,8 @@ describe('memory model tool', () => {
     expect(oversized).toMatchObject({ isError: true, receipt: {
       status: 'capacity_exceeded', overByDirectoryBytes: expect.any(Number), overByNoteBytes: expect.any(Number),
     } })
-    expect(oversized.receipt.message).toContain(`目录大小超限 ${oversized.receipt.overByDirectoryBytes} 字节`)
-    expect(oversized.receipt.message).toContain(`单篇笔记超限 ${oversized.receipt.overByNoteBytes} 字节`)
+    expect(oversized.receipt.message).toContain(`index exceeds the limit by ${oversized.receipt.overByDirectoryBytes} bytes`)
+    expect(oversized.receipt.message).toContain(`note exceeds the limit by ${oversized.receipt.overByNoteBytes} bytes`)
     expect(await store.prepareProject(project)).toEqual(before)
   })
 
@@ -164,13 +164,13 @@ describe('memory model tool', () => {
 
 describe('memory prompt', () => {
   it('exposes recall instructions independently of writing permission', () => {
-    expect(formatMemoryInstructions(false, false)).toContain('任务相关、用户提到旧工作')
+    expect(formatMemoryInstructions(false, false)).toContain('Check personal memory')
     expect(formatMemoryInstructions(false, false)).not.toContain('memory_source')
     expect(formatMemoryInstructions(false, true)).toContain('memory_source')
-    expect(formatMemoryInstructions(false, true)).not.toContain('记录长期记忆')
-    expect(formatMemoryInstructions(true, true)).toContain('记录长期记忆')
-    expect(formatMemoryInstructions(true, true)).toContain('当前可见的对话')
-    expect(formatMemoryInstructions(true, true)).not.toContain('本轮可引用的消息')
+    expect(formatMemoryInstructions(false, true)).not.toContain('Record Long-Term Memory')
+    expect(formatMemoryInstructions(true, true)).toContain('Record Long-Term Memory')
+    expect(formatMemoryInstructions(true, true)).toContain('explicit user statements')
+    expect(formatMemoryInstructions(true, true)).not.toContain('messages to cite this turn')
   })
 
   it('reports full directory usage while rendering only the selected entries', () => {
@@ -180,7 +180,7 @@ describe('memory prompt', () => {
       markdown: `${line}\n- [别的做法](other.md) — 另一主题\n`, count: 2, bytes: 90, entries: [],
     }
     const prompt = formatProjectMemory(data, [line])
-    expect(prompt).toContain('目录总用量 2 / 200 条，90 / 24000 字节')
+    expect(prompt).toContain('Usage: 2 / 200 entries, 90 / 24000 bytes')
     expect(prompt).toContain('/app/memory/project/MEMORY.md')
     expect(prompt).toContain(line)
     expect(prompt).not.toContain('other.md')
@@ -192,7 +192,7 @@ describe('memory prompt', () => {
       markdown: '## 约定\n\n举例。\n', characters: 11, revision: 4,
       entries: [{ entryId: 'entry-1', revision: 5, title: '约定', summary: '举例', content: '举例。', updatedAt: '2026-11-23T00:00:00Z', sources: [] }],
     }
-    expect(formatUserMemory(data)).toContain('正文用量 11 / 1375 字符')
+    expect(formatUserMemory(data)).toContain('Content: 11 / 1375 characters')
     expect(formatUserMemory(data)).not.toContain('entry-1')
     expect(formatUserMemoryTargets(data)).toContain('"entryId":"entry-1","revision":5,"title":"约定"')
     expect(formatUserMemory({ ...data, markdown: '', characters: 0, entries: [] })).toBe('')

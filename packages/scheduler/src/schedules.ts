@@ -10,18 +10,18 @@ export class ScheduleError extends Error {
 type Owner = { sessionId: string; workspaceId: string; runId: string }
 
 function checkedPrompt(value: unknown): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > 32_000) throw new ScheduleError(400, '请填写有效的定时任务说明')
+  if (typeof value !== 'string' || !value.trim() || value.length > 32_000) throw new ScheduleError(400, 'Provide a valid schedule prompt')
   return value.trim()
 }
 
 function checkedSchedule(value: unknown) {
   const rule = parseSchedule(value)
-  if (!rule) throw new ScheduleError(400, '请指定有效的执行时间和重复规则。支持每天、工作日或每周指定星期。')
+  if (!rule) throw new ScheduleError(400, 'Provide a valid time and recurrence. Use daily, weekdays, or selected weekdays.')
   return rule
 }
 
 function onlyFields(value: Record<string, unknown>, fields: string[]) {
-  if (Object.keys(value).some(key => !fields.includes(key))) throw new ScheduleError(400, '定时任务包含不可修改或未知的字段')
+  if (Object.keys(value).some(key => !fields.includes(key))) throw new ScheduleError(400, 'The schedule has unknown or read-only fields')
 }
 
 export class Schedules {
@@ -40,7 +40,7 @@ export class Schedules {
 
   private livePlan(id: string): ScheduledPlan {
     const plan = this.store.get(id)
-    if (!plan || plan.deleted) throw new ScheduleError(404, '定时任务已不可用')
+    if (!plan || plan.deleted) throw new ScheduleError(404, 'The schedule is unavailable')
     return plan
   }
 
@@ -59,12 +59,12 @@ export class Schedules {
   }
 
   manageFromChat(owner: Owner, input: unknown) {
-    if (!isScheduleInput(input)) throw new ScheduleError(400, '请提交有效的定时任务操作')
+    if (!isScheduleInput(input)) throw new ScheduleError(400, 'Provide a valid schedule action')
     if (input.action === 'create') return this.create(owner, input)
 
     const current = this.store.findForSession(owner.sessionId)
     if (!current || current.workspaceId !== owner.workspaceId || ('id' in input && current.id !== input.id)) {
-      throw new ScheduleError(404, '当前会话没有这条定时任务')
+      throw new ScheduleError(404, 'This session does not own the requested schedule')
     }
     const { id: _id, ...patch } = input
     if (patch.action === 'delete') {
@@ -75,7 +75,7 @@ export class Schedules {
   }
 
   edit(id: string, input: unknown): ScheduledPlan {
-    if (!isScheduleInput(input)) throw new ScheduleError(400, '请提交有效的定时任务操作')
+    if (!isScheduleInput(input)) throw new ScheduleError(400, 'Provide a valid schedule action')
     const plan = this.livePlan(id)
     let invalidateReason: string | undefined
     switch (input.action) {
@@ -96,7 +96,7 @@ export class Schedules {
         onlyFields(input, ['action', 'prompt', 'schedule', 'sessionMode'])
         if ('prompt' in input) plan.prompt = checkedPrompt(input.prompt)
         if ('sessionMode' in input) {
-          if (input.sessionMode !== 'reuse' && input.sessionMode !== 'new') throw new ScheduleError(400, '执行会话方式无效')
+          if (input.sessionMode !== 'reuse' && input.sessionMode !== 'new') throw new ScheduleError(400, 'Invalid schedule session mode')
           plan.sessionMode = input.sessionMode
         }
         if ('schedule' in input) {
@@ -109,7 +109,7 @@ export class Schedules {
         }
         break
       }
-      default: throw new ScheduleError(400, '定时任务操作无效')
+      default: throw new ScheduleError(400, 'Invalid schedule action')
     }
     const saved = this.store.update(plan, invalidateReason)
     this.changed()

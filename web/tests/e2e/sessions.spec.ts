@@ -536,7 +536,7 @@ test('Feature10 18/19/24/26：强制结束进程后只恢复已保存工具结�
     const resumed = provider.exchanges[2]!
     expect(resumed.body.messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'A', content: '已记录的结果 A' }))
     expect(resumed.body.messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'B',
-      content: expect.stringMatching(/结果未知.*外部状态可能已经改变.*先检查当前状态/) }))
+      content: expect.stringMatching(/outcome is unknown.*external state may have changed.*Verify current state/) }))
     resumed.delta({ content: '先核对文件当前内容' })
     resumed.finish()
     await expect(page.getByRole('region', { name: '消息列表' })).toContainText('先核对文件当前内容')

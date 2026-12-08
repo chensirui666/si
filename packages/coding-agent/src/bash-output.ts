@@ -108,13 +108,20 @@ async function findLongColorEnd(source: FileHandle, buffer: Buffer, prefix: stri
 }
 
 export async function cleanBashCapture(source: FileHandle, destination: FileHandle, sourceSize: number):
-  Promise<{ size: number; error?: string }> {
+  Promise<{ size: number; newlines: number; lastByte?: number; error?: string }> {
   const filter = new BashOutputFilter()
   const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, sourceSize))
   let size = 0
+  let newlines = 0
+  let lastByte: number | undefined
   let operation: 'read' | 'save' = 'read'
   const append = async (chunk: Buffer) => {
+    if (!chunk.length) return
     operation = 'save'
+    for (let index = 0; index < chunk.length; index++) {
+      if (chunk[index] === 0x0a) newlines++
+    }
+    lastByte = chunk[chunk.length - 1]
     for (let offset = 0; offset < chunk.length;) {
       const { bytesWritten } = await destination.write(chunk, offset, chunk.length - offset, size)
       if (!bytesWritten) throw new Error('Incomplete write of filtered Bash output')
@@ -145,9 +152,9 @@ export async function cleanBashCapture(source: FileHandle, destination: FileHand
       }
     }
     await append(filter.end())
-    return { size }
+    return { size, newlines, lastByte }
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause)
-    return { size, error: `Failed to ${operation} Bash output: ${message}` }
+    return { size, newlines, lastByte, error: `Failed to ${operation} Bash output: ${message}` }
   }
 }

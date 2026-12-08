@@ -131,7 +131,7 @@ it('03 checks plan Git arguments for every internal Bash call', async () => {
   await fixture.start()
   expect((await fixture.idle()).nestedToolCalls).toMatchObject([
     { name: 'bash', status: 'succeeded', resultPreview: expect.stringContaining('?? sample.txt') },
-    { name: 'bash', status: 'not-executed', resultPreview: expect.stringContaining('计划模式') },
+    { name: 'bash', status: 'not-executed', resultPreview: expect.stringContaining('Plan mode') },
   ])
   expect(execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: fixture.cwd, encoding: 'utf8' })).toBe('')
 })
@@ -148,7 +148,7 @@ it('04 applies permission changes before starting a later write', async () => {
   try { session.selectPermissionMode('read-only') } finally { release.resolve() }
   expect((await idle()).nestedToolCalls).toMatchObject([
     { name: 'wait_for_read', status: 'succeeded' },
-    { name: 'write', status: 'not-executed', resultPreview: expect.stringContaining('只读') },
+    { name: 'write', status: 'not-executed', resultPreview: expect.stringContaining('read-only') },
   ])
   expect(await readFile(join(cwd, 'notes.txt'), 'utf8')).toBe('original')
 })
@@ -224,7 +224,7 @@ it.each([false, true])('10/11 preserves completed actions and waits for cancella
   expect((await fixture.idle()).nestedToolCalls).toMatchObject([{ status: 'succeeded' }, { status: 'stopped' }])
   expect(fixture.requests).toHaveLength(manual ? 1 : 2)
   const result = (await fixture.idle()).messages.find(entry => entry.message.role === 'toolResult')?.message
-  expect(result).toMatchObject({ isError: true, content: [{ type: 'text', text: 'before stop' }, { type: 'text', text: expect.stringContaining(manual ? '已停止' : '超时') }] })
+  expect(result).toMatchObject({ isError: true, content: [{ type: 'text', text: 'before stop' }, { type: 'text', text: expect.stringContaining(manual ? 'stopped' : 'timed out') }] })
 })
 
 it('12 keeps an accepted background Bash job under the session after timeout', async () => {
@@ -271,7 +271,7 @@ it.each([false, true])('13/14 restores honest state when SQLite rejects a checkp
     await vi.waitFor(() => expect(restarted.activeRunId).toBeUndefined())
     expect(requests[0]?.messages).toContainEqual(expect.objectContaining({
       role: 'toolResult', toolCallId: 'program', isError: true,
-      content: [{ type: 'text', text: expect.stringMatching(/已保存的脚本子调用.*unknown.*notes\.txt/s) }],
+      content: [{ type: 'text', text: expect.stringMatching(/Saved script calls.*unknown.*notes\.txt/s) }],
     }))
   }
 })
@@ -295,7 +295,7 @@ it.each([false, true])('16/17 keeps MCP discovery local and rechecks availabilit
   const history = await fixture.idle()
   expect(history.nestedToolCalls?.at(-1)).toMatchObject({
     name: remote.binding.name, status: disable ? 'not-executed' : 'succeeded',
-    resultPreview: expect.stringContaining(disable ? '当前不可用' : 'Ticket T-42'),
+    resultPreview: expect.stringContaining(disable ? 'unavailable' : 'Ticket T-42'),
   })
   expect(remote.sent.mock.calls).toEqual(disable ? [] : [[{ id: 'T-42' }]])
   expect(fixture.requests.every(request => !request.tools?.some(tool => tool.name === remote.binding.name))).toBe(true)
@@ -340,7 +340,7 @@ it('limits active sandbox workers, counts queue time, and reuses slots after sto
     const queued = await setup('return "must not start";', { timeoutMs: 120 })
     await queued.start()
     await queued.idle()
-    expect(queued.requests[1]?.messages.at(-1)).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('超时') }] })
+    expect(queued.requests[1]?.messages.at(-1)).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('timed out') }] })
   } finally {
     await Promise.all(active.map(item => item.session.abort(item.session.activeRunId!)))
   }

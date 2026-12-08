@@ -166,7 +166,7 @@ test('记忆 23：真实 DeepSeek 区分同一句确认，跨会话使用约定�
   const requests: LiveRequest[] = []
   const fixture = await projectFixture({ fetch: async (url, init) => {
     const request = JSON.parse(String(init?.body)) as LiveRequest
-    if (request.messages[0]?.content?.includes('## 长期记忆')) requests.push(request)
+    if (request.messages[0]?.content?.includes('## Long-Term Memory')) requests.push(request)
     return globalThis.fetch(url, init)
   } })
   const db = 'si_test_' + randomUUID().slice(0, 8)

@@ -46,7 +46,8 @@ import type { CompactionRecord, ExtensionNotice, SubmissionAccepted, SubmissionH
 import type { Subagents } from './subagents.js'
 import type { DelegatedItemWrite, DelegationItem } from './subagent-types.js'
 import type { SubagentRoleSummary } from './subagent-roles.js'
-import { createSubagentTool, SUBAGENT_TOOL, TEAM_TOOL } from './subagent-tools.js'
+import { createSubagentTool, getDelegationDisplay, SUBAGENT_TOOL, TEAM_TOOL } from './subagent-tools.js'
+import { subagentFailureText } from './subagent-errors.js'
 import type { NestedToolCallRecord, SubagentView } from './types.js'
 
 type DelegatedInput = Pick<DelegatedItemWrite, 'id' | 'index'> & {
@@ -58,6 +59,13 @@ function assistantOutcome(entry: ConversationMessage | undefined) {
   if (message?.role !== 'assistant') return {}
   const output = message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
   return { ...(output && { output }), ...(message.errorMessage && { error: message.errorMessage }) }
+}
+
+function delegatedOutcome(entry: ConversationMessage | undefined) {
+  const outcome = assistantOutcome(entry)
+  const message = entry?.message
+  return message?.role === 'assistant' && outcome.error
+    ? { ...outcome, modelError: subagentFailureText(message) } : outcome
 }
 
 type SubmissionResult = SubmissionAccepted | SubmissionHandled
@@ -390,13 +398,13 @@ export class AgentSession {
 
   private toolDenial(name: string, args: JsonObject, planning: boolean, planBash: boolean) {
     const effective = this.effectiveToolPolicy(planning)
-    if (effective.unconfirmed) return { code: 'permission_denied', message: '权限保存状态未确认，工具未执行。请重启服务后核对。' }
+    if (effective.unconfirmed) return { code: 'permission_denied', message: 'Permissions could not be confirmed. The tool did not run. Restart the server and verify permissions.' }
     if (name === CODEMODE_TOOL || name === SUBAGENT_TOOL || name === TEAM_TOOL || name === ASK_USER_QUESTION_TOOL_NAME || this.isMemorySourceTool(name)) return
     if (effective.readOnly && !readOnlyTools.has(name)) {
-      return { code: 'permission_denied', message: '只读模式下未执行此工具。' }
+      return { code: 'permission_denied', message: 'This tool is unavailable in read-only mode.' }
     }
     if (effective.planning && !planReadTools.has(name) && (name !== 'bash' || !planBash || !planGitArgs(args.command))) {
-      return { code: 'permission_denied', message: '计划模式仅允许只读调查工具及获准的 Git 命令。' }
+      return { code: 'permission_denied', message: 'Plan mode permits only read-only investigation tools and allowed Git commands.' }
     }
   }
 
@@ -404,12 +412,12 @@ export class AgentSession {
     const summary = this.options.persistence?.summary
     const child = summary?.subagent
     if (child) return [
-      `你是子 Agent「${escapePromptAttribute(summary!.name)}」，为主 Agent 工作。完成交给你的任务，简洁作答。最终答复会报告给发起者。工作中可用 team 联系主 Agent 或同级子 Agent。`,
+      `You are subagent ${escapePromptAttribute(summary!.name)}. Complete the assigned task and report concisely to the requester. Use team to contact your parent or peers.`,
       child.role?.systemPrompt,
     ].filter(Boolean).join('\n\n')
     if (!tools.some(tool => tool.name === SUBAGENT_TOOL) || !this.roleCatalog.length) return ''
     return ['<subagent_roles>', ...this.roleCatalog.map(({ name, description }) =>
-      `- ${escapePromptAttribute(name)}：${escapePromptAttribute(description.slice(0, 500))}`), '</subagent_roles>'].join('\n')
+      `- ${escapePromptAttribute(name)}: ${escapePromptAttribute(description.slice(0, 500))}`), '</subagent_roles>'].join('\n')
   }
 
   private configure(cwd: string, { local, remote, servers }: AvailableTools, files: ProjectContextFile[], skills: readonly SkillSummary[]) {
@@ -449,7 +457,7 @@ export class AgentSession {
     }
     const selection = this.state.modelSelection
     if (!selection) throw new SessionSubmitError('invalid', '请先选择执行方案使用的模型。')
-    const text = ['请执行已确认的方案。', '', 'Plan:', ...plan.steps.map((step, index) => `${index + 1}. ${step}`)].join('\n')
+    const text = ['Execute the approved plan.', '', 'Plan:', ...plan.steps.map((step, index) => `${index + 1}. ${step}`)].join('\n')
     const result = await this.submitMessage({ ...selection, clientMessageId: `plan:${planId}`, text }, planId)
     if (result.kind !== 'message') throw new Error('未接收计划执行轮')
     return result
@@ -686,7 +694,7 @@ export class AgentSession {
     if (!work || work.kind === 'running' || work.kind === 'judge' || !this.matchesGoalWork(work)) return
     const selection = this.state.modelSelection
     if (!selection) return
-    const recovery = '服务之前中断。先核对磁盘、运行记录和此前工具的实际结果。已有调用但结果未知时先核对状态，避免重复写入或产生重复外部操作。关键结果无法确认时请使用提问工具等待用户。'
+    const recovery = 'The server was interrupted. Check disk state, run records, and actual tool results. Verify unknown outcomes before repeating writes or external actions. If a critical outcome cannot be verified, ask the user and wait.'
     this.startingPendingId = work.id
     try {
       const memory = this.options.memory
@@ -695,8 +703,8 @@ export class AgentSession {
       const reason = work.kind !== 'recover' && (!memory || work.memoryExcluded === true || settings?.enabled)
         ? work.reason : undefined
       const text = work.kind === 'recover' ? recovery : reason
-        ? '根据已保存的本轮判断继续目标：' + reason
-        : '根据现有会话和工作区状态继续目标，先核对已有进展。'
+        ? 'Continue the goal using the saved verdict: ' + reason
+        : 'Resume the goal from the current session and workspace. Verify existing progress first.'
       const submissionWork: GoalWork = memory && !reason ? { ...work, memoryExcluded: true } : work
       if (!this.closed && !this.queueFrozen && !this.groupStopping && !this.runAdmissionBusy
         && this.state.plan?.state !== 'review' && !this.queuePaused && this.matchesGoalWork(work) && !this.queued().length) {
@@ -852,13 +860,13 @@ export class AgentSession {
         clearTimeout(timer)
         signal.removeEventListener('abort', abort)
         waiter.outcome = { ...batch, status, ...(answers && { answers }), ...(replyId && { replyId, replyKind: 'answered' }) }
-        if (status === 'aborted') reject(Object.assign(new Error('任务已中止，问答已关闭。'), { code: 'interrupted' }))
+        if (status === 'aborted') reject(Object.assign(new Error('Task cancelled. The question is closed.'), { code: 'interrupted' }))
         else if (status === 'timed-out') resolve(JSON.stringify({
-          pending: true, callId: toolCallId, message: '等待已超时，用户仍可补答。请继续不依赖答案的工作。',
+          pending: true, callId: toolCallId, message: 'The wait timed out. The user may still reply. Continue work that does not depend on the answer.',
         }))
         else resolve(JSON.stringify({
           answers, ...(answers?.every(answer => !answer.selected.length && !answer.custom)
-            && { message: '用户跳过了问题。请继续不依赖答案的工作。' }),
+            && { message: 'The user skipped the question. Continue work that does not depend on the answer.' }),
         }))
       } }
       this.questionWaiters.set(batch.id, waiter)
@@ -1057,13 +1065,13 @@ export class AgentSession {
     const subagents = storage && this.options.subagents?.()
     if (!manual && subagents && storage) {
       const name = storage.summary.subagent ? TEAM_TOOL : SUBAGENT_TOOL
-      tools.push(createSubagentTool(name, (args, context) => {
+      tools.push(createSubagentTool(name, (args, context, display) => {
         const running = this.state.running
-        if (running?.kind !== 'task' || running.runId !== userId) throw new Error('原工具调用已结束。')
+        if (running?.kind !== 'task' || running.runId !== userId) throw new Error('The original tool call has ended.')
         return subagents.execute(this, args, {
           assistantMessageId: running.assistantMessageId, runId: running.runId,
           contentIndex: context.contentIndex, toolCallId: context.toolCallId,
-        }, context.signal)
+        }, context.signal, display)
       }))
       if (!storage.summary.subagent) this.roleCatalog = await subagents.roleCatalog(storage.summary.workspaceId)
     }
@@ -1716,7 +1724,7 @@ export class AgentSession {
         goal: countedGoal, goalWork: settledWork,
         ...(delegated && { delegatedItem: { id: delegated.id, index: delegated.index, item: {
           status: run.status, sessionId: this.sessionId, runId: run.id,
-          ...assistantOutcome(entry ?? savedReply),
+          ...delegatedOutcome(entry ?? savedReply),
         } } }) }
 
       const plainAnswer = entry?.message.role === 'assistant' && ['stop', 'length'].includes(entry.message.stopReason)
@@ -1740,7 +1748,7 @@ export class AgentSession {
           try {
             this.save({ run, ...(roundGoal && { goalWork: null }), ...(delegated && {
               delegatedItem: { id: delegated.id, index: delegated.index, item: {
-                sessionId: this.sessionId, runId: stored.id, status: 'failed', error: '子任务结果未能保存。',
+                sessionId: this.sessionId, runId: stored.id, status: 'failed', error: 'Could not save the subtask result.',
               } },
             }) })
             if (roundGoal) this.goalWork = undefined
@@ -1886,9 +1894,9 @@ export class AgentSession {
       roundTools = this.configure(cwd, this.availableTools([...available, ...memoryTools], roundPlanning, scheduled), files, skills)
       if (systemPrompt !== undefined) this.configuration.systemPrompt = systemPrompt
       if (roundPlanning) this.configuration.systemPrompt += '\n\n' + planInstruction
-      else if (leftPlan) this.configuration.systemPrompt += '\n\n用户已退出计划模式，当前采用普通模式。退出模式本身不表示用户已批准方案。'
-      if (goal) this.configuration.systemPrompt += '\n\n会话持续目标（用户提供）：' + JSON.stringify(goal.objective)
-        + '\n完成当前这一轮能验证的工作，汇报实际结果、剩余工作与阻塞。遵守用户在本轮指定的工作边界。'
+      else if (leftPlan) this.configuration.systemPrompt += '\n\nThe user switched from plan mode to normal mode. This does not approve the plan.'
+      if (goal) this.configuration.systemPrompt += '\n\nOngoing goal from the user: ' + JSON.stringify(goal.objective)
+        + '\nComplete work you can verify this turn. Report actual results, remaining work, and blockers. Follow the scope set by the user for this turn.'
     }
     const modelPhase = () => {
       this.steeringBoundaryClosed = false
@@ -2023,15 +2031,15 @@ export class AgentSession {
 
     const beforeToolCall: AgentRunInput['beforeToolCall'] = (call, tool, nested) => {
       if (nested && call.name === SUBAGENT_TOOL && (call.arguments.action !== 'run' || call.arguments.background !== false)) {
-        return { code: 'permission_denied', message: '脚本仅可通过 subagent 的 run 动作发起前台委派（background: false）。' }
+        return { code: 'permission_denied', message: 'Scripts can delegate only with subagent run and background: false.' }
       }
       const binding = (tool as CodingTool | undefined)?.mcpBinding
       if (nested && binding && !mcp?.isCurrentTool(binding)) {
-        return { code: 'mcp_unavailable', message: 'MCP 工具当前不可用，请检查服务连接与权限。' }
+        return { code: 'mcp_unavailable', message: 'MCP tool unavailable. Check the server connection and permissions.' }
       }
-      if (scheduled && call.name === CRONJOB_TOOL_NAME) return { code: 'permission_denied', message: '定时执行不能管理定时任务。' }
+      if (scheduled && call.name === CRONJOB_TOOL_NAME) return { code: 'permission_denied', message: 'A scheduled run cannot manage schedules.' }
       if (memoryStore && (call.name === MEMORY_TOOL_NAME || call.name === MEMORY_SOURCE_TOOL_NAME) && !this.memoryEnabled) {
-        return { code: 'permission_denied', message: '已关闭长期记忆，工具未执行。' }
+        return { code: 'permission_denied', message: 'Long-term memory is off. The tool did not run.' }
       }
       return this.toolDenial(call.name, call.arguments, nested ? Boolean(this.state.plan) : roundPlanning,
         roundPlanning && call.name === 'bash' && roundTools.some(tool => tool.name === 'bash'))
@@ -2272,7 +2280,7 @@ export class AgentSession {
         prepareToolCall: runtime ? hooks.prepareToolCall : (async (call, tool, nested) => ({
           arguments: call.arguments,
           ...((nested || tool.prepareArguments) && !(tool.validateArguments?.(call.arguments) ?? Check(tool.parameters, call.arguments))
-            && { denial: '工具参数不符合声明。' }),
+            && { denial: 'Tool arguments do not match the schema.' }),
         })),
         rewriteToolResult: hooks.rewriteToolResult,
         finalizeToolResult: async (result, details, sourceHandled, contentRewritten) => {
@@ -2410,12 +2418,14 @@ export class AgentSession {
   private toolResult(messageId: string, event: Extract<AgentEvent, { type: 'tool_result' }>): ConversationMessage {
     const fileOperation = event.details.find(isFileOperation)
     const todoList = !event.result.isError && event.result.toolName === TODO_WRITE_TOOL_NAME ? todoDetails(event.details) : undefined
+    const toolDisplay = getDelegationDisplay(event.result, event.details)
     return {
       id: randomUUID(), toolCall: { assistantMessageId: messageId, contentIndex: event.contentIndex,
         ...(event.actualArguments && { actualArguments: event.actualArguments }) }, message: event.result,
       ...(event.result.isError && (event.errorCode === 'interrupted' || event.errorCode === 'permission_denied' || event.errorCode === 'hook_blocked') && { toolErrorCode: event.errorCode }),
       ...(fileOperation && { fileOperation }),
       ...(todoList && { todoList }),
+      ...(toolDisplay !== undefined && { toolDisplay }),
     }
   }
 
@@ -2607,7 +2617,7 @@ export class AgentSession {
     signal.throwIfAborted()
     const receipt = await this.submitMessage({ ...input, clientMessageId: `agent:${delegated.id}:${delegated.index}` },
       undefined, false, signal, undefined, delegated)
-    if (receipt.kind !== 'message' || !this.task) throw new Error('目标未接收子 Agent 任务。')
+    if (receipt.kind !== 'message' || !this.task) throw new Error('The target did not accept the subagent task.')
     const runId = receipt.userMessageId
     const done: Promise<DelegationItem> = this.task.then(() => {
       const run = this.state.runs?.find(run => run.id === runId)

@@ -134,13 +134,13 @@ export class Agent {
           try {
             if (observe) await observe('tool_execution_start', { ...identity, args: call.arguments })
             recordingStart = false
-            if (toolSignal.aborted) throw Object.assign(new Error('任务已取消，工具未执行。'), { code: 'interrupted' })
-            if (truncated) throw new Error('本批工具未执行：本轮回复截断，请重新提供完整的工具调用。')
+            if (toolSignal.aborted) throw Object.assign(new Error('Task cancelled before the tool ran.'), { code: 'interrupted' })
+            if (truncated) throw new Error('The response was truncated. No tools in this batch ran. Send complete tool calls.')
             if (call.argumentsError) throw new Error(call.argumentsError)
             if (!tool) {
               const denied = beforeToolCall?.(call, tool, nested)
               if (denied) throw Object.assign(new Error(denied.message), { code: denied.code })
-              throw new Error(`未知工具：${call.name}`)
+              throw new Error(`Unknown tool: ${call.name}`)
             }
             if (tool.prepareArguments) {
               normalizedArguments = tool.prepareArguments(call.arguments)
@@ -148,7 +148,7 @@ export class Agent {
             }
             if (prepareToolCall) {
               const decision = await prepareToolCall(prepared, tool, nested, toolSignal)
-              if (toolSignal.aborted) throw Object.assign(new Error('任务已取消，工具未执行。'), { code: 'interrupted' })
+              if (toolSignal.aborted) throw Object.assign(new Error('Task cancelled before the tool ran.'), { code: 'interrupted' })
               if (nested || decision.denial === undefined) prepared = { ...call, arguments: decision.arguments }
               if (decision.denial !== undefined) throw Object.assign(new Error(decision.denial), { code: 'hook_blocked' })
             }
@@ -183,7 +183,7 @@ export class Agent {
           } catch (error) {
             if (recordingStart) throw error
             isError = true
-            output = error instanceof Error ? error.message : '工具执行失败。'
+            output = error instanceof Error ? error.message : 'Tool execution failed.'
             if (toolSignal.aborted && error === toolSignal.reason) errorCode = 'interrupted'
             if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') errorCode = error.code
           } finally { registration?.release() }
@@ -206,7 +206,7 @@ export class Agent {
             ? actualArguments : undefined
           if (executed && (argumentsToEcho || result.isError !== isError)) {
             result = { ...result, content: [...result.content, { type: 'text', text:
-              (argumentsToEcho ? `实际工具参数：${JSON.stringify(argumentsToEcho)}。` : '') + `最终状态：${result.isError ? '失败' : '成功'}。` }] }
+              (argumentsToEcho ? `Actual tool arguments: ${JSON.stringify(argumentsToEcho)}. ` : '') + `Final status: ${result.isError ? 'failed' : 'succeeded'}.` }] }
           }
           if (!nested && finalizeToolResult) {
             const contentRewritten = !isDeepStrictEqual(rawResult.content, contentAfterRewrite)

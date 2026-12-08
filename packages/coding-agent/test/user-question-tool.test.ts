@@ -38,7 +38,7 @@ it.each([
   ...[0, -2, 1.5, 2_147_484, '30'].map(timeout => ({ questions: [question], timeout })),
 ])('拒绝无效提问 %j', async args => {
   const tool = createUserQuestionTool(async () => { throw new Error('invalid question reached the session') })
-  await expect(tool.execute(args, context)).rejects.toThrow(/提问|题号|选项/)
+  await expect(tool.execute(args, context)).rejects.toThrow(/question|Question IDs|Option labels/)
 })
 
 it.each([{}, { timeout: -1 }, { timeout: 1 }])('保留省略、无限或有限等待参数 %j', async timing => {

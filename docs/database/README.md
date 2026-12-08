@@ -9,7 +9,7 @@
 | 打开数据库 | Server 启动时调用 Coding Agent 的 `SessionStore.open`。定时任务的 `ScheduleStore` 使用同一个数据库连接。 |
 | 建表与版本 | 初始化时创建缺失的表。21 张表均为 `STRICT` 表，数据库会检查列类型。打开版本 0 的数据库时会处理旧版默认会话标题。打开版本 0 或 1 的数据库时会补齐容量指示器字段，并将 `PRAGMA user_version` 更新到 `2`。 |
 | 写入边界 | 一批需要同时保存的记录放在同一个事务里。例如，服务接收定时提交时，会一并保存运行、首条用户消息和触发记录的关联。 |
-| 库外数据 | 工作区登记保存在 `~/.agent-learning/workspaces.json`。附件原文件保存在 `<数据库路径>.files/attachments/`。凭据、MCP 配置和长期记忆也由各自的文件存储管理。第三方应用的项目密钥、账号绑定和 Session 状态默认保存在 `~/.agent-learning/app-connections.json`。 [应用连接存储](../../packages/coding-agent/src/connectors/store.ts#L54) |
+| 库外数据 | 工作区登记保存在 `~/.agent-learning/workspaces.json`。附件原文件保存在 `<数据库路径>.files/attachments/`。归档工具结果存放在 `<数据库路径>.files/tool-results/`，会话里保存其预览与路径。 [长工具结果归档](messages.md#长工具结果归档)凭据、MCP 配置和长期记忆也由各自的文件存储管理。第三方应用的项目密钥、账号绑定和 Session 状态默认保存在 `~/.agent-learning/app-connections.json`。 [应用连接存储](../../packages/coding-agent/src/connectors/store.ts#L54) |
 
 [Server 启动入口](../../packages/server/src/webserver/index.ts) · [会话建表和写入代码](../../packages/coding-agent/src/session-store.ts#L109) · [定时任务建表代码](../../packages/scheduler/src/schedule-store.ts#L49)
 

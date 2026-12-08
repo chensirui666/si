@@ -32,7 +32,7 @@ async function setup(options: Partial<ConstructorParameters<typeof WebServer>[0]
   const fixtureFetch = config.modelOptions?.fetch
   if (fixtureFetch) config.modelOptions = { ...config.modelOptions, fetch: (url, init) => {
     const input = fixtureRequest(url, String(init?.body))
-    if (String(input.messages?.[0]?.content).startsWith('你是会话标题生成器。')) {
+    if (String(input.messages?.[0]?.content).startsWith('Use only the first user message')) {
       return Promise.resolve(new Response(JSON.stringify({ error: { message: 'No fixture title' } }), { status: 400 }))
     }
     return fixtureFetch(url, init)
@@ -1600,7 +1600,7 @@ function summaryProvider() {
   const options = { id: 'controlled-compaction', model: 'deepseek-flash', usage: { prompt_tokens: 200, completion_tokens: 20, total_tokens: 220 } }
   const controlledFetch: typeof fetch = async (url, init) => {
     const body = fixtureRequest(url, String(init?.body))
-    if (String(body.messages[0]?.content).startsWith('你是一名上下文摘要助手。')) {
+    if (String(body.messages[0]?.content).startsWith('You summarize conversation history for a coding agent.')) {
       summaryCalls++
       return new Response(new ReadableStream<Uint8Array>({ start(controller) {
         summary = controller
@@ -1813,7 +1813,7 @@ it('后台任务跨轮管理，线程隔离，正常关闭时收尾且重启后�
   expect(await list(b)).toEqual([])
   const manage = (sessionId: string, action: string) => runTool(sessionId, 'process', { action, jobId })
   for (const action of ['status', 'log', 'stop']) {
-    expect(await manage(b, action)).toMatchObject({ isError: true, content: [{ type: 'text', text: '后台任务记录不可用' }] })
+    expect(await manage(b, action)).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Background job record unavailable' }] })
   }
   const stopPath = (sessionId: string) => jobsUrl(sessionId) + '/' + jobId + '/stop'
   expect((await http(stopPath(b), headers, 'POST')).status).toBe(404)
@@ -1904,12 +1904,15 @@ it('取消不写入登记，旧登记兼容，符号链接复用目录，目录�
     .replace('{{workspacePath}}', () => app.workspace)
   const systemPrompt = requests[0].messages[0].content
   expect(systemPrompt).toContain('<name>agents-md</name>')
-  expect(systemPrompt.split('\n\n## 长期记忆\n')[0].replace(/\n- memory：[^\n]+/, '').replace(/\n\n如果任务符合[^\n]+\n<available_skills>[\s\S]*?<\/available_skills>/, ''))
+  expect(systemPrompt).not.toMatch(/\p{Script=Han}/u)
+  expect(systemPrompt.split('\n\n## Long-Term Memory\n')[0].replace(/\n- memory: [^\n]+/, '').replace(/\n\nFor a matching skill[^\n]+\n<available_skills>[\s\S]*?<\/available_skills>/, ''))
     .toBe(expectedPrompt)
   for (const request of requests) {
-    expect(request.messages[0].content).toContain('## 记录长期记忆')
-    expect(request.messages[0].content.split('\n\n## 长期记忆\n')[0]).toBe(systemPrompt.split('\n\n## 长期记忆\n')[0])
+    expect(request.messages[0].content).toContain('## Record Long-Term Memory')
+    expect(request.messages[0].content.split('\n\n## Long-Term Memory\n')[0]).toBe(systemPrompt.split('\n\n## Long-Term Memory\n')[0])
     expect(request.tools).toHaveLength(16)
+    expect(JSON.stringify(request.tools)).not.toMatch(/\p{Script=Han}/u)
+    expect(request.messages).toContainEqual(expect.objectContaining({ role: 'user', content: '写入' }))
     expect(request.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'ask_user_question' }) }))
     expect(request.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'todo_write' }) }))
     expect(request.tools.at(-1)).toMatchObject({ function: { name: 'memory' } })
@@ -2495,7 +2498,7 @@ it('首发按绑定工作区选说明，真实 edit 后续轮刷新，同目录�
   await idle(b.id, 5)
   expect((await submit(c.id, '继续 C')).status).toBe(202)
   await idle(c.id, 6)
-  expect(requests[4][0].content.split('\n\n## 长期记忆\n')[0]).toBe(requests[5][0].content.split('\n\n## 长期记忆\n')[0])
+  expect(requests[4][0].content.split('\n\n## Long-Term Memory\n')[0]).toBe(requests[5][0].content.split('\n\n## Long-Term Memory\n')[0])
   expect(requests[4][0].content).toContain('项目说明 B 新版')
   expect(requests[4].filter(message => message.role === 'user').map(message => message.content)).toEqual(['首发 B', '继续 B'])
   expect(requests[5].filter(message => message.role === 'user').map(message => message.content)).toEqual(['会话 C 私有消息', '继续 C'])
@@ -2749,7 +2752,7 @@ describe('Feature 10 会话库', () => {
   it('15 新摘要的写入失败不替换原摘要，也不影响下一轮使用原上下文', async () => {
     let failCompaction = false
     const storage = writes(data => failCompaction && data.compaction?.status === 'success')
-    const provider = controlledStream(context => context.tools?.length || !context.systemPrompt?.startsWith('你是一名上下文摘要助手。')
+    const provider = controlledStream(context => context.tools?.length || !context.systemPrompt?.startsWith('You summarize conversation history for a coding agent.')
       ? [{ type: 'text', text: '已记录。'.repeat(30) }] : [{ type: 'text', text: '旧事实是青禾。' }])
     const app = await setup({
       sessionPath: ':memory:',
@@ -2911,8 +2914,8 @@ describe('权限管理', () => {
     expect((await app.first(input)).status).toBe(202)
     const first = await app.idle(input.clientMessageId)
     expect(app.provider.calls[0]?.tools?.map(tool => tool.name).sort()).toEqual(readOnly)
-    expect(app.provider.calls[0]?.systemPrompt).toContain('- ls：')
-    expect(app.provider.calls[0]?.systemPrompt).not.toContain('- edit：')
+    expect(app.provider.calls[0]?.systemPrompt).toContain('- ls: ')
+    expect(app.provider.calls[0]?.systemPrompt).not.toContain('- edit: ')
     const results = first.messages.filter(entry => entry.message.role === 'toolResult')
     for (const [index, [id, text]] of [
       ['ls-1', '.gitignore\nREADME.md\nsrc/'], ['find-1', 'src/index.ts'], ['grep-1', 'index.ts:1:'], ['read-1', '青禾'],
@@ -2921,7 +2924,7 @@ describe('权限管理', () => {
         content: [expect.objectContaining({ text: expect.stringContaining(text) })] })
     }
     expect(results[4]).toMatchObject({ toolErrorCode: 'permission_denied',
-      message: { toolCallId: 'edit-1', isError: true, content: [{ type: 'text', text: expect.stringContaining('只读') }] } })
+      message: { toolCallId: 'edit-1', isError: true, content: [{ type: 'text', text: expect.stringContaining('read-only') }] } })
     expect(app.provider.calls[1]?.messages.slice(-2)).toMatchObject([
       { role: 'toolResult', toolCallId: 'read-1' }, { role: 'toolResult', toolCallId: 'edit-1', isError: true },
     ])
@@ -2988,7 +2991,7 @@ describe('权限管理', () => {
     const result = completed.messages.find(entry => entry.message.role === 'toolResult' && entry.message.toolCallId === 'edit-1')
     if (reason === 'unconfirmed') {
       expect(result).toMatchObject({ toolErrorCode: 'permission_denied',
-        message: { isError: true, content: [{ text: expect.stringContaining('请重启') }] } })
+        message: { isError: true, content: [{ text: expect.stringContaining('Restart the server') }] } })
       expect(await readFile(app.path, 'utf8')).toBe('青禾原文')
     } else {
       expect(result?.message).toMatchObject({ isError: false })

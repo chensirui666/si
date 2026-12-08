@@ -42,12 +42,12 @@ const globalIPv6 = new BlockList()
 globalIPv6.addSubnet('2000::', 3, 'ipv6')
 
 async function publicUrl(value: string, signal: AbortSignal) {
-  if (value.length > 2048) throw new Error('网址超过 2048 字符。')
+  if (value.length > 2048) throw new Error('URL exceeds 2048 characters.')
   const url = URL.parse(value)
-  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('请输入不含登录信息的 HTTP(S) 公网网址。')
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Use a public HTTP(S) URL without credentials.')
   const host = url.hostname.replace(/^\[|\]$|\.$/g, '')
   if (!isIP(host) && (!host.includes('.') || /(?:^|\.)(localhost|local|internal|test|invalid|home\.arpa)$/i.test(host))) {
-    throw new Error('仅允许访问公网网址。')
+    throw new Error('Only public URLs are allowed.')
   }
   let subscription: ReturnType<typeof addAbortListener> | undefined
   try {
@@ -57,12 +57,12 @@ async function publicUrl(value: string, signal: AbortSignal) {
       new Promise<never>((_, reject) => { subscription = addAbortListener(signal, () => reject(signal.reason)) }),
     ])
     if (!isIP(host) && addresses.some(({ address, family }) => family === 4 && benchmarkNetwork.check(address))) {
-      throw new Error('本机 DNS 返回代理占位地址，无法验证该网址为公网地址。')
+      throw new Error('Local DNS returned a proxy placeholder. The URL could not be verified as public.')
     }
     if (!addresses.length || addresses.some(({ address, family }) => family === 4
       ? nonPublic.check(address)
       : !globalIPv6.check(address, 'ipv6') || nonPublic.check(address, 'ipv6'))) {
-      throw new Error('仅允许访问公网网址。')
+      throw new Error('Only public URLs are allowed.')
     }
   } finally { subscription?.[Symbol.dispose]() }
 }
@@ -87,30 +87,30 @@ export function createWebTools(
     async web_search(args, { signal }) {
       const { query, limit = 5 } = args
       if (Object.keys(args).some(key => key !== 'query' && key !== 'limit') || typeof query !== 'string' || !query.trim()) {
-        throw new Error('搜索词必须为非空字符串。')
+        throw new Error('Search query must be a nonempty string.')
       }
-      if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1) throw new Error('limit 必须为正整数。')
+      if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1) throw new Error('limit must be a positive integer.')
       const provider = await settings.provider('search')
       const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)])
       const hits = await provider.search!(query, limit, requestSignal)
       const output = hits.slice(0, limit).map((hit, i) => `${i + 1}. ${hit.title}\n${hit.url}\n${hit.description}`).join('\n\n')
-      return output || '未找到相关网页。'
+      return output || 'No relevant web pages found.'
     },
     async web_fetch(args, { signal, recordDetails }) {
       const { urls, char_limit: limit = 15_000 } = args
       if (Object.keys(args).some(key => key !== 'urls' && key !== 'char_limit') || !Array.isArray(urls) || urls.length < 1 || urls.length > 5) {
-        throw new Error('每次须提供 1～5 个网址。')
+        throw new Error('Provide one to five URLs.')
       }
       if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 2_000 || limit > 500_000) {
-        throw new Error('char_limit 必须为 2000～500000 的整数。')
+        throw new Error('char_limit must be an integer from 2000 to 500000.')
       }
       const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(120_000)])
       const entries = await Promise.all(urls.map(async value => {
-        if (typeof value !== 'string') return { url: '无效网址', error: '网址须为字符串。' }
+        if (typeof value !== 'string') return { url: 'Invalid URL', error: 'URL must be a string.' }
         try { await publicUrl(value, requestSignal); return { url: value, error: '' } }
         catch (error) {
           if (requestSignal.aborted && error === requestSignal.reason) throw error
-          return { url: safeHead(value, 240), error: error instanceof Error ? error.message : '网址无法验证。' }
+          return { url: safeHead(value, 240), error: error instanceof Error ? error.message : 'Could not verify the URL.' }
         }
       }))
       const eligible = [...new Set(entries.filter(entry => !entry.error).map(entry => entry.url))]
@@ -122,7 +122,7 @@ export function createWebTools(
           for (const page of await provider.fetch!(eligible, requestSignal)) pages.set(page.url, page)
         } catch (error) {
           if (requestSignal.aborted && error === requestSignal.reason) throw error
-          requestError = error instanceof Error ? error.message : '正文请求失败。'
+          requestError = error instanceof Error ? error.message : 'Could not fetch page text.'
         }
       }
       const output: { header: string; content?: string; notice?: string }[] = []
@@ -132,22 +132,22 @@ export function createWebTools(
         const page = entry.error ? undefined : pages.get(entry.url)
         const url = safeHead(entry.url, 2048)
         if (!page?.content) {
-          output.push({ header: `${url}\n失败：${safeHead(entry.error || requestError || page?.error || '未返回正文。', 400)}` })
+          output.push({ header: `${url}\nFailed: ${safeHead(entry.error || requestError || page?.error || 'No page text returned.', 400)}` })
           continue
         }
         successes++
-        const header = `${url}\n${safeHead(page.title ?? '', 160)}\n成功\n`
+        const header = `${url}\n${safeHead(page.title ?? '', 160)}\nSucceeded\n`
         output.push({ header, content: page.content })
       }
       if (recordDetails) {
         // The session can only choose a preview or save a file after its extensions see this full result.
         const missing = entries.length - successes
         const presentation: FetchPresentation = {}
-        if (missing) presentation.notice = `[${missing} 个网页未取得正文。归档仅涵盖本次取得的正文及获取状态。]`
+        if (missing) presentation.notice = `[No text was retrieved for ${missing} pages. The archive contains only retrieved text and fetch statuses.]`
         if (output.some(({ content }) => content !== undefined && content.length > limit)) {
           const half = Math.floor(limit / 2)
           presentation.previewText = output.map(({ header, content }) => header + (content === undefined ? ''
-            : content.length <= limit ? content : safeHead(content, half) + '\n[… 当前网页仅展示部分正文 …]\n' + safeTail(content, half))).join('\n\n')
+            : content.length <= limit ? content : safeHead(content, half) + '\n[Page text shortened]\n' + safeTail(content, half))).join('\n\n')
         }
         recordDetails({ [fetchPresentation]: presentation })
         const text = output.map(({ header, content }) => header + (content ?? '')).join('\n\n')
@@ -161,8 +161,8 @@ export function createWebTools(
         let notice: string
         try {
           const cache = await runtime.saveTemporary(safeHead(page.content, 2_000_000), sessionId)
-          notice = `已截断，正文保存于 ${cache}${page.content.length > 2_000_000 ? '（最多保存 200 万字符）' : ''}`
-        } catch { notice = '已截断，未能保存正文缓存。' }
+          notice = `Text truncated. Saved to ${cache}${page.content.length > 2_000_000 ? ' (up to 2 million characters)' : ''}`
+        } catch { notice = 'Text truncated. Could not save full text.' }
         page.notice = `\n[… ${notice} …]\n`
       }
       const reserved = output.reduce((size, item) => size + item.header.length + (item.content === undefined ? 0 : (item.notice?.length ?? 32)) + 2, 0)
@@ -171,7 +171,7 @@ export function createWebTools(
         if (content === undefined) return header
         if (content.length <= available) return header + content
         const half = Math.floor(available / 2)
-        return header + safeHead(content, half) + (notice ?? '\n[… 已达到整批正文上限 …]\n') + safeTail(content, half)
+        return header + safeHead(content, half) + (notice ?? '\n[Batch text limit reached]\n') + safeTail(content, half)
       }).join('\n\n')
       if (!successes) throw new Error(text)
       return text

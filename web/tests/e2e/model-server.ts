@@ -25,7 +25,7 @@ export async function startModelServer({ deferTitles = false } = {}) {
     let body = ''
     for await (const chunk of request) body += String(chunk)
     const parsed = fixtureRequest(request.url, body)
-    const title = parsed.messages.some(message => message.role === 'system' && typeof message.content === 'string' && message.content.startsWith('你是会话标题生成器。'))
+    const title = parsed.messages.some(message => message.role === 'system' && typeof message.content === 'string' && message.content.startsWith('Use only the first user message'))
     if (!title && nextFailure) {
       rejectedBodies.push(parsed)
       const { status, retryAfter, code } = nextFailure

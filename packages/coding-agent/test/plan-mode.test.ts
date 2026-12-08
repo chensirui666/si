@@ -255,10 +255,10 @@ it.each(['normal', 'read-only'] as const)('运行中退出不放宽当前请求�
   expect(view.messages.filter(entry => entry.message.role === 'user').map(entry => entry.message.content)).toEqual(['请安排工作'])
   expect(contexts).toHaveLength(4)
   expect(contexts[0]).toEqual(contexts[1])
-  expect(contexts[1]!.systemPrompt).toContain('当前处于计划模式')
+  expect(contexts[1]!.systemPrompt).toContain('Plan mode is active')
   expect(contexts[1]!.tools?.some(tool => tool.name === 'write')).toBe(false)
-  expect(contexts[2]!.systemPrompt).toContain('用户已退出计划模式')
-  expect(contexts[2]!.systemPrompt).not.toContain('当前处于计划模式')
+  expect(contexts[2]!.systemPrompt).toContain('The user switched from plan mode')
+  expect(contexts[2]!.systemPrompt).not.toContain('Plan mode is active')
   expect(contexts[2]!.tools?.some(tool => tool.name === 'write')).toBe(permissionMode === 'normal')
   const outcomes = view.messages.flatMap(entry => entry.message.role === 'toolResult' ? [[entry.message.toolCallId, entry.toolErrorCode ?? 'ok']] : [])
   expect(outcomes).toEqual([['old-write', 'permission_denied'], ['old-bash', 'permission_denied'],
@@ -368,7 +368,7 @@ it('异步 context 钩子期间退出会应用到尚未发出的模型请求，�
   } finally { resume.resolve() }
   await settle(session)
   expect(contexts[0]?.messages.at(-1)?.content).toBe('扩展补充的需求')
-  expect(contexts[0]?.systemPrompt).not.toContain('当前处于计划模式')
+  expect(contexts[0]?.systemPrompt).not.toContain('Plan mode is active')
   expect(contexts[0]?.tools?.map(tool => tool.name)).toContain('write')
   expect(await readFile(join(cwd, 'pending.txt'), 'utf8')).toBe('switched')
 })

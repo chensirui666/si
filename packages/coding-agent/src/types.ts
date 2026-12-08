@@ -36,6 +36,7 @@ export type ConversationMessage = {
   toolCall?: ToolLocation
   toolErrorCode?: string
   todoList?: TodoItem[]
+  toolDisplay?: string
   imageOmitted?: true
   skillInvocation?: SkillInvocation
   attachments?: MessageAttachment[]

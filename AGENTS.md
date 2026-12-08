@@ -1,39 +1,41 @@
-# 项目背景
+# Project Background
 
-- 本项目是一个自主构建的 Agent 项目，兼顾学习与实际开发。
-- 项目整体架构和后端设计主要参考 Pi（`pi/`）。
-- 客户端的界面与交互设计参考 DeepSeek Harness（DSH，`deepseek-harness/`）。
-- 补充参考包括 OpenCode（`opencode/`）、Hermes（`hermes/`）、Codex（`codex/`）和 Claude Code（`claude-code/`）。
+- This is an independently built coding agent for learning and practical development.
+- Use Pi (`pi/`) as the main reference for architecture and the backend.
+- Use DeepSeek Harness (`deepseek-harness/`) as the reference for client design and interaction.
+- Additional references are OpenCode (`opencode/`), Hermes (`hermes/`), Codex (`codex/`), and Claude Code (`claude-code/`).
 
-## 技术栈与代码分工
+## Stack and Responsibilities
 
-项目使用 TypeScript、Node.js 和 npm workspaces，网页使用 React 和 Vite。
+The project uses TypeScript, Node.js, and npm workspaces. The web client uses React and Vite.
 
-- `packages/model/` 适配模型接口，负责单次请求与流式输出。
-- `packages/agent/` 组织多轮模型调用、工具执行和结果回填。
-- `packages/mcp/` 负责 MCP 协议连接、授权和参数校验。
-- `packages/coding-agent/` 管理会话、工作区上下文、上下文压缩、工具、插件安装及第三方应用连接。
-- `packages/credentials/` 管理本机凭据。
-- `packages/server/` 通过 HTTP 和 WebSocket 接收网页请求、同步会话状态。
-- `packages/scheduler/` 保存定时计划和触发记录，计算下一次运行时间，并向服务端交接到期任务。
-- `web/` 负责用户输入、草稿和聊天展示。
+- `packages/model/` handles model requests and streaming.
+- `packages/agent/` runs the model and tool loop and returns tool results to the model.
+- `packages/mcp/` handles MCP connections, authorization, and argument validation.
+- `packages/coding-agent/` manages sessions, workspace context, compaction, tools, plugin installation, and app connections.
+- `packages/credentials/` manages local credentials.
+- `packages/server/` serves HTTP and WebSocket requests and syncs session state.
+- `packages/scheduler/` stores schedules and run records, computes the next run, and hands due jobs to the server.
+- `web/` handles user input, drafts, and chat display.
 
-## 实现约定
+## Implementation
 
-- 编码前，必须按改动涉及的层对照相应的参考源码，评估实现方案。
-- 若存在设计差异或发现风险，必须主动、客观地指出，并说明原因与影响，不得隐瞒或略过。
-- 必须先与使用者讨论清楚方案、关键取舍和风险，再进行实现，确保使用者对项目保持高度掌控。
-- 用能完整解决当前问题的最简实现，优先复用已有代码。有明确需求时再引入新的抽象、配置或依赖。
-- 按职责组织模块，每个文件只承担一项主要职责。把同一职责的代码放在一起。
-- 改动放在负责该行为的层。调整分工时，指出参考实现，并说明本项目的取舍。
-- 改工具执行流程时，核对每个调用与结果的配对，并保留失败和中止处理。
-- 网页以服务端状态为准判断任务是否已接收、正在运行或已结束。
+- Before coding, inspect the reference implementation for each affected layer and evaluate the proposed approach.
+- Disclose design differences and risks, including their causes and effects.
+- Discuss the approach, trade-offs, and risks with the user before implementing.
+- Use the simplest complete solution and reuse existing code. Add abstractions, configuration, or dependencies only for a concrete need.
+- Keep each file focused on one responsibility and group related code.
+- Change behavior in the layer that owns it. When changing layer boundaries, cite the reference and explain the trade-off.
+- When changing tool execution, verify each call and result pair and preserve failure and cancellation handling.
+- Use server state to determine whether the web client should show a task as accepted, running, or finished.
+- Write all project-authored model input in concise English, including system prompts, tool and parameter descriptions, built-in instructions, and tool-result guidance. Preserve original user messages, paths, file content, and external data verbatim.
+- Write compaction summaries in concise English. Carry forward active goals, completion criteria, constraints, confirmed results, blockers, and next steps. Apply explicit corrections and keep exact literals needed to resume work.
 
-## 验证约定
+## Verification
 
-- 先运行受影响的包或网页测试。跨网页和后端的行为改动，从实际入口验证完整流程。
-- 汇报结果时，区分受控测试和真实模型调用。校验命令见 [开发指南](docs/development.md#校验)。
+- Run tests for affected packages or the web client first. For changes spanning the web and backend, verify the full flow through its normal entry point.
+- Distinguish controlled tests from real model calls when reporting results. See the [development guide](docs/development.md) for commands.
 
-## 交流约定
+## Communication
 
-- 回复前必须阅读并遵守 [交流与讲解约定](docs/communication.md)。
+- Read and follow the [communication guidelines](docs/communication.md) before replying.

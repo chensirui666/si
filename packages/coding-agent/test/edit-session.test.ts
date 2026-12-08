@@ -97,13 +97,13 @@ it('prepares edit arguments before extensions and pairs the results with their o
     entry.message.content.some(block => block.type === 'toolCall' && block.id === 'json'))?.message).toMatchObject({ content: calls })
   expect(results.map(result => result.toolCallId)).toEqual(names.slice(0, -1))
   expect(results.map(result => result.isError)).toEqual([false, false, false, true, true, true, true, false, true])
-  expect(resultText(results[3])).toContain('冲突')
-  expect(resultText(results[4])).toContain('不符合声明')
-  expect(resultText(results[5])).toContain('不符合声明')
+  expect(resultText(results[3])).toContain('Conflicting')
+  expect(resultText(results[4])).toContain('do not match the schema')
+  expect(resultText(results[5])).toContain('do not match the schema')
   expect(resultText(results[6])).toBe('path protected by extension')
-  expect(resultText(results[7])).toContain('实际工具参数')
+  expect(resultText(results[7])).toContain('Actual tool arguments')
   expect(resultText(results[7])).toContain('actual.txt')
-  expect(resultText(results[8])).toContain('扩展已拦截')
+  expect(resultText(results[8])).toContain('An extension blocked')
   for (const [index, result] of results.entries()) {
     const record = history.messages.find(entry => entry.message.role === 'toolResult' && entry.message.toolCallId === result.toolCallId)
     expect(record?.toolCall?.contentIndex).toBe(index)
@@ -114,7 +114,7 @@ it('prepares edit arguments before extensions and pairs the results with their o
       const file = result.toolCallId === 'redirect' ? 'actual.txt' : result.toolCallId + '.txt'
       expect(record?.toolCall?.actualArguments).toEqual({ path: file, edits: [edit] })
       expect(record?.fileOperation).toEqual({ kind: 'modified', path: join(cwd, file) })
-      if (result.toolCallId !== 'redirect') expect(resultText(result)).not.toContain('实际工具参数')
+      if (result.toolCallId !== 'redirect') expect(resultText(result)).not.toContain('Actual tool arguments')
     }
   }
   for (const name of names) {
@@ -131,7 +131,7 @@ it('uses the edit declaration after argument preparation in a session without ex
   const { results } = await run(['array-json.txt', 'object-json.txt'])
 
   expect(results).toMatchObject([{ toolCallId: 'array-json', isError: false }, { toolCallId: 'object-json', isError: true }])
-  expect(resultText(results[1])).toContain('不符合声明')
+  expect(resultText(results[1])).toContain('do not match the schema')
   expect(await readFile(join(cwd, 'array-json.txt'))).toEqual(Buffer.from('after'))
   expect(await readFile(join(cwd, 'object-json.txt'))).toEqual(Buffer.from('before'))
 })
@@ -158,7 +158,7 @@ it('rejects top-level replaceAll in model arguments and extension rewrites befor
   ])
   expect(resultText(results[0])).toContain('edits[].replaceAll')
   expect(resultText(results[1])).toContain('edits[].replaceAll')
-  expect(resultText(results[2])).toContain('扩展已拦截')
+  expect(resultText(results[2])).toContain('An extension blocked')
 })
 
 it('rejects top-level replaceAll when the edit binding is executed directly', async () => {
@@ -170,7 +170,7 @@ it('rejects top-level replaceAll when the edit binding is executed directly', as
   await writeFile(path, original)
   await expect(editTool.execute({ path, edits: [edit], replaceAll: true }, {
     signal: new AbortController().signal, toolCallId: 'direct', contentIndex: 0, recordDetails,
-  })).rejects.toThrow('不符合声明')
+  })).rejects.toThrow('do not match the schema')
   expect(await readFile(path)).toEqual(original)
   expect(recordDetails).not.toHaveBeenCalled()
 })
@@ -205,8 +205,8 @@ it('prepares Code Mode edit arguments and uses the child ID for execution and de
   ])
   expect(results).toMatchObject([{ toolCallId: 'program', isError: false }])
   const returned = JSON.parse(resultText(results[0]))
-  expect(returned).toMatchObject({ updated: expect.stringContaining('1 处替换'), denied: 'protected edit' })
-  expect(returned.updated).not.toContain('实际工具参数')
+  expect(returned).toMatchObject({ updated: expect.stringContaining('Replacements: 1'), denied: 'protected edit' })
+  expect(returned.updated).not.toContain('Actual tool arguments')
   expect(await readFile(join(cwd, 'updated.txt'))).toEqual(Buffer.from('after'))
   expect(await readFile(join(cwd, 'protected.txt'))).toEqual(Buffer.from('before'))
 })

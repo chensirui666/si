@@ -91,7 +91,7 @@ it('keeps tool calls and a newly compacted summary usable with long-term memory 
   const compacted = '关闭记忆后生成的新任务摘要。'
   const { agent, contexts } = session((context, index) => {
     if (index === 0) return read
-    if (context.systemPrompt?.includes('上下文摘要助手')) return compacted
+    if (context.systemPrompt?.includes('You summarize conversation history for a coding agent.')) return compacted
     return '正常工作进度。'.repeat(120)
   }, { compaction: { keepRecentTokens: 30, triggerTokens: 100_000 } })
 
@@ -115,7 +115,7 @@ it.each(['continue', 'compact'] as const)('uses the retained boundary to %s when
   const oldUser = 'VERY-LARGE-OLD-PREFIX'
   const unsafeSummary = 'OLD-MEMORY-SUMMARY'
   const recent = 'RECENT-SAFE-USER-TASK'
-  const { agent, contexts } = session(context => context.systemPrompt?.includes('上下文摘要助手')
+  const { agent, contexts } = session(context => context.systemPrompt?.includes('You summarize conversation history for a coding agent.')
     ? settings.enabled ? unsafeSummary : '只根据近期材料生成的新摘要。'
     : '正常完成本轮。', { tools: () => [], compaction: { keepRecentTokens: 160, triggerTokens: 100_000 } })
 
@@ -256,8 +256,8 @@ it('09/12/14/30 目录随新消息刷新，个人记忆保持会话版本，关�
   expect(contexts[0]?.systemPrompt).not.toContain('测试库约定')
   expect(contexts[1]?.systemPrompt).toContain(userNote)
   expect(contexts[1]?.systemPrompt).toContain('测试库约定')
-  expect(contexts[1]?.systemPrompt).toContain(`${initial.characters} / 1375 字符`)
-  expect(contexts[1]?.systemPrompt).toMatch(/1 \/ 200 条，\d+ \/ 24000 字节/)
+  expect(contexts[1]?.systemPrompt).toContain(`${initial.characters} / 1375 characters`)
+  expect(contexts[1]?.systemPrompt).toMatch(/1 \/ 200 entries, \d+ \/ 24000 bytes/)
   expect(JSON.stringify(contexts[1])).not.toContain(privateNote)
   expect(JSON.stringify(contexts[2]?.messages)).toContain(privateNote)
   expect(JSON.stringify(contexts[3]?.messages)).toContain('capacity_exceeded')
@@ -267,7 +267,7 @@ it('09/12/14/30 目录随新消息刷新，个人记忆保持会话版本，关�
   settings = { enabled: false, generation: 1 }
   const disabled = await turn(agent, 'off')
   const disabledContext = contexts.at(-1)!
-  expect(disabledContext.systemPrompt).not.toContain('长期记忆')
+  expect(disabledContext.systemPrompt).not.toContain('Long-Term Memory')
   expect(latestTools(disabledContext)).not.toContain('memory')
   expect(JSON.stringify(disabledContext.messages)).not.toMatch(/relay-1977|memory-args-private|先给最短的操作顺序/)
   expect(disabledContext.messages.filter(message => message.role === 'toolResult').map(message => message.toolCallId)).toEqual(['read-call', 'memory-call'])

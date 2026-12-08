@@ -20,6 +20,6 @@ export function summarizeNestedTool(checkpoint: NestedToolCheckpoint): Omit<Nest
   const operation = details.find((detail): detail is NonNullable<NestedToolCallRecord['fileOperation']> =>
     !!detail && typeof detail === 'object' && 'kind' in detail && (detail.kind === 'read' || detail.kind === 'modified')
     && 'path' in detail && typeof detail.path === 'string')
-  const resultPreview = preview(result.content.map(block => block.type === 'text' ? block.text : '[图片]').join('\n'), 2000)
+  const resultPreview = preview(result.content.map(block => block.type === 'text' ? block.text : '[Image]').join('\n'), 2000)
   return { id, name, status, argumentsPreview, resultPreview, ...(operation && { fileOperation: operation }) }
 }

@@ -95,7 +95,7 @@ test('重开会话后发送短消息，在模型回复前沿用上次的上下�
   const finishReply: ((content: string) => void)[] = []
   const controlledFetch: typeof fetch = async (url, init) => {
     const body = fixtureRequest(url, String(init?.body))
-    const title = String(body.messages[0]?.content).startsWith('你是会话标题生成器。')
+    const title = String(body.messages[0]?.content).startsWith('Use only the first user message')
     return new Response(new ReadableStream<Uint8Array>({ start(controller) {
       const upstream = fixtureStream(url, frame => controller.enqueue(new TextEncoder().encode(frame)), {
         id: 'meter-calibration', model: 'deepseek-flash', usage: { prompt_tokens: promptTokens, completion_tokens: 9, total_tokens: promptTokens + 9 },

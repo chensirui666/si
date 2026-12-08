@@ -134,7 +134,7 @@ it.each(['subagent', 'team'] as const)('15 两个续用竞争接单，%s 先取�
     await barrier.started()
     send(opponent)
     const rejected = await find(exchanges, before, item => lastUser(item) === senderText(opponent))
-    expect(result(rejected, opponent)).toMatchObject({ status: 'running', message: expect.stringContaining('正在运行') })
+    expect(result(rejected, opponent)).toMatchObject({ status: 'running', message: expect.stringContaining('is running') })
     expect(exchanges.slice(before)).toEqual([rejected])
     expect(await member(app, root, 'reviewer', 'completed')).toEqual(reviewer)
   } finally { await barrier.release() }
@@ -167,7 +167,7 @@ it('16 主会话已有待发用户消息时拒绝续用，恢复发送后仍从�
 
   toolCall(children.get('scout')!, 'team', { action: 'continue', name: 'parent', message: '不可抢占原队首', background: false })
   const rejected = await harness.requestNumber(4)
-  expect(result(rejected, 'team')).toMatchObject({ status: 'queued', message: expect.stringContaining('已有待发任务') })
+  expect(result(rejected, 'team')).toMatchObject({ status: 'queued', message: expect.stringContaining('queued work') })
   expect((await app.snapshot(root)).interaction?.queue).toEqual(paused.interaction?.queue)
   expect((await app.accept(root, 'later', '再处理下一项')).kind).toBe('queued')
   const readme = await harness.requestNumber(5)
@@ -287,7 +287,7 @@ it('Feature 14 case 25 子 Agent 使用自己的本机连接，权限收紧后�
   const denied = await next(6)
   expect(tools(denied)).not.toContain(remote)
   expect(toolResults(denied).at(-1)).toMatchObject({
-    tool_call_id: 'stale-local-mcp', content: expect.stringContaining('只读'),
+    tool_call_id: 'stale-local-mcp', content: expect.stringContaining('read-only'),
   })
   expect(await readFile(log, 'utf8')).toBe(`${mainPid}\n${childPid}\n`)
   finish(denied)
@@ -312,8 +312,8 @@ it('21–23 空闲和停止时拒绝两种插话，已接收但未交付的插�
   steer(main, 'subagent', 'IDLE-ROOT-STEER')
   steer(scout, 'team', 'IDLE-TEAM-STEER')
   const [idleMain, idleScout] = await responses(before, main, scout)
-  expect(result(idleMain, 'subagent')).toMatchObject({ status: 'idle', message: expect.stringContaining('空闲') })
-  expect(result(idleScout, 'team')).toMatchObject({ status: 'idle', message: expect.stringContaining('空闲') })
+  expect(result(idleMain, 'subagent')).toMatchObject({ status: 'idle', message: expect.stringContaining('idle') })
+  expect(result(idleScout, 'team')).toMatchObject({ status: 'idle', message: expect.stringContaining('idle') })
   expect(exchanges.length).toBe(before + 2)
   expect(await member(app, root, 'reviewer', 'completed')).toEqual(original)
 
@@ -337,8 +337,8 @@ it('21–23 空闲和停止时拒绝两种插话，已接收但未交付的插�
     steer(accepted, 'subagent', 'STOPPING-ROOT-STEER')
     steer(idleScout, 'team', 'STOPPING-TEAM-STEER')
     const [rejectedMain, rejectedScout] = await responses(stoppedBefore, main, scout)
-    expect(result(rejectedMain, 'subagent')).toMatchObject({ status: 'stopping', message: expect.stringContaining('正在停止') })
-    expect(result(rejectedScout, 'team')).toMatchObject({ status: 'stopping', message: expect.stringContaining('正在停止') })
+    expect(result(rejectedMain, 'subagent')).toMatchObject({ status: 'stopping', message: expect.stringContaining('is stopping') })
+    expect(result(rejectedScout, 'team')).toMatchObject({ status: 'stopping', message: expect.stringContaining('is stopping') })
     stoppingMain = rejectedMain
   } finally { await barrier.release() }
   expect(await (await stopping).json()).toMatchObject({ runId: oldRun, status: 'aborted' })
@@ -412,7 +412,7 @@ it('24 后台子 Agent 从原历史续用空闲直属主会话，并在原工具
   const scout = children.get('scout')!
   toolCall(scout, 'team', { action: 'continue', name: 'parent', message: '请根据已有历史给出决定', background: false })
   const continued = await harness.requestNumber(4)
-  expect(userTexts(continued)).toEqual(['原主会话用户问题', expect.stringContaining('子 Agent「scout」')])
+  expect(userTexts(continued)).toEqual(['原主会话用户问题', expect.stringContaining('From subagent scout')])
   expect(lastUser(continued)).toContain('请根据已有历史给出决定')
   expect(continued.body.messages).toContainEqual(expect.objectContaining({ role: 'assistant', content: '原主会话历史标记 PARENT-HISTORY' }))
   const state = await app.snapshot(root)
@@ -441,7 +441,7 @@ it('38 计划待审核时拒绝子 Agent 续用直属主会话，计划和消息
   expect(review.plan).toMatchObject({ state: 'review' })
   toolCall(children.get('scout')!, 'team', { action: 'continue', name: 'parent', message: '不应越过审核', background: false })
   const refused = await harness.requestNumber(5)
-  expect(result(refused, 'team')).toMatchObject({ status: 'review', message: expect.stringContaining('待审核') })
+  expect(result(refused, 'team')).toMatchObject({ status: 'review', message: expect.stringContaining('awaiting review') })
   const after = await app.snapshot(root)
   expect(after.plan).toEqual(review.plan)
   expect(after.runs).toEqual(review.runs)

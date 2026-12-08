@@ -27,7 +27,7 @@ type DiscoveryOptions = {
 }
 
 const maxRoleBytes = 256 * 1024
-const projectDisabled = '当前工作区未启用项目子 Agent 角色。'
+const projectDisabled = 'Project subagent roles are disabled for this workspace.'
 
 class InvalidRole extends Error {}
 
@@ -42,7 +42,7 @@ async function projectRoleDirectory(options: DiscoveryOptions, directory: string
   if (workspace === await realpath(home).catch(() => resolve(home))) return undefined
   const canonical = await realpath(directory)
   if (canonical !== join(workspace, '.si', 'agents')) {
-    throw new InvalidRole('项目角色目录必须位于登记的工作区内。')
+    throw new InvalidRole('The project role directory must be inside the registered workspace.')
   }
   return canonical
 }
@@ -50,24 +50,24 @@ async function projectRoleDirectory(options: DiscoveryOptions, directory: string
 async function readRole(path: string, source: RoleSource, projectDirectory?: string): Promise<SubagentRole> {
   const target = projectDirectory === undefined ? path : await realpath(path)
   if (projectDirectory !== undefined && dirname(target) !== projectDirectory) {
-    throw new InvalidRole('角色文件必须位于项目角色目录内。')
+    throw new InvalidRole('Role files must be inside the project role directory.')
   }
   const buffer = await readRegularFile(target, maxRoleBytes)
-  if (buffer === tooLarge) throw new InvalidRole('角色文件超过 256 KiB。')
-  if (!buffer) throw new InvalidRole('角色文件必须是普通文件。')
+  if (buffer === tooLarge) throw new InvalidRole('Role file exceeds 256 KiB.')
+  if (!buffer) throw new InvalidRole('The role file must be a regular file.')
   let text: string
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer) }
-  catch { throw new InvalidRole('角色文件必须使用 UTF-8 编码。') }
+  catch { throw new InvalidRole('Role files must use UTF-8.') }
   const header = /^---[ \t]*\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m.exec(text)
-  if (header?.index !== 0) throw new InvalidRole('角色文件缺少 YAML 文件头。')
+  if (header?.index !== 0) throw new InvalidRole('The role file has no YAML header.')
   const doc = parseDocument(header[1])
-  if (doc.errors.length || !isMap(doc.contents)) throw new InvalidRole('角色文件的 YAML 文件头无效。')
+  if (doc.errors.length || !isMap(doc.contents)) throw new InvalidRole('The role file has an invalid YAML header.')
 
   const name = doc.get('name'), description = doc.get('description'), model = doc.get('model')
-  if (typeof name !== 'string' || !name.trim()) throw new InvalidRole('角色文件缺少有效的 name。')
-  if (typeof description !== 'string' || !description.trim()) throw new InvalidRole('角色文件缺少有效的 description。')
+  if (typeof name !== 'string' || !name.trim()) throw new InvalidRole('The role file needs a valid name.')
+  if (typeof description !== 'string' || !description.trim()) throw new InvalidRole('The role file needs a valid description.')
   if (model !== undefined && (typeof model !== 'string' || !model.trim())) {
-    throw new InvalidRole('角色文件的 model 必须是非空字符串。')
+    throw new InvalidRole('The role model must be a nonempty string.')
   }
 
   const toolNode = doc.get('tools', true)
@@ -76,7 +76,7 @@ async function readRole(path: string, source: RoleSource, projectDirectory?: str
     const entries = isSeq(toolNode) ? toolNode.items.map(item => isScalar(item) ? item.value : undefined)
       : isScalar(toolNode) && typeof toolNode.value === 'string' ? toolNode.value.split(',') : undefined
     if (!entries || !entries.every((item): item is string => typeof item === 'string' && Boolean(item.trim()))) {
-      throw new InvalidRole('角色文件的 tools 必须是工具名称列表。')
+      throw new InvalidRole('Role tools must be a list of tool names.')
     }
     tools = entries.map(item => item.trim())
   }
@@ -90,9 +90,9 @@ async function readRole(path: string, source: RoleSource, projectDirectory?: str
 function failureReason(error: unknown) {
   if (error instanceof InvalidRole) return error.message
   const code = errorCode(error)
-  if (code === 'ENOENT') return '角色文件已移走或删除。'
-  if (code === 'EACCES' || code === 'EPERM') return '没有权限读取角色文件。'
-  return '无法读取角色文件。'
+  if (code === 'ENOENT') return 'The role file was moved or deleted.'
+  if (code === 'EACCES' || code === 'EPERM') return 'Permission denied reading the role file.'
+  return 'Could not read the role file.'
 }
 
 async function scanRoles(options: DiscoveryOptions, source: RoleSource) {
@@ -107,7 +107,7 @@ async function scanRoles(options: DiscoveryOptions, source: RoleSource) {
       const path = join(directory, entry.name)
       try {
         const { name, description } = await readRole(path, source, projectDirectory)
-        if (roles.has(name)) throw new InvalidRole(`存在同名角色「${name}」。`)
+        if (roles.has(name)) throw new InvalidRole(`Duplicate role name: ${name}.`)
         roles.set(name, { name, description, path, source })
       } catch (error) {
         options.onWarning?.({ path, reason: failureReason(error) })
@@ -115,7 +115,7 @@ async function scanRoles(options: DiscoveryOptions, source: RoleSource) {
     }
   } catch (error) {
     if (errorCode(error) !== 'ENOENT') {
-      options.onWarning?.({ path: directory, reason: error instanceof InvalidRole ? error.message : '无法读取子 Agent 角色目录。' })
+      options.onWarning?.({ path: directory, reason: error instanceof InvalidRole ? error.message : 'Could not read the subagent role directory.' })
     }
   }
   return roles
@@ -136,19 +136,19 @@ export async function resolveSubagentRole(name: string, options: DiscoveryOption
     ? selected : (await discoverSubagentRoles(options)).find(role => role.name === name)
   if (!summary) {
     const authorization = scope !== 'user' && !options.projectEnabled ? projectDisabled : ''
-    throw new Error(`找不到子 Agent 角色「${name}」。${authorization}`)
+    throw new Error(`Subagent role ${name} was not found. ${authorization}`)
   }
   const { source, path } = summary
   if (source === 'project' && !options.projectEnabled) throw new Error(projectDisabled)
   const directory = roleDirectory(options, source)
-  if (dirname(path) !== directory) throw new Error('所选子 Agent 角色已离开原角色目录。')
+  if (dirname(path) !== directory) throw new Error('The subagent role moved outside its role directory.')
   try {
     const projectDirectory = source === 'project' ? await projectRoleDirectory(options, directory) : undefined
-    if (source === 'project' && !projectDirectory) throw new InvalidRole('项目角色目录已不可用。')
+    if (source === 'project' && !projectDirectory) throw new InvalidRole('The project role directory is unavailable.')
     const role = await readRole(path, source, projectDirectory)
-    if (role.name !== name) throw new InvalidRole('角色文件中的 name 已变更。')
+    if (role.name !== name) throw new InvalidRole('The name in the role file changed.')
     return role
   } catch (error) {
-    throw new Error(`无法启动子 Agent 角色「${name}」。${failureReason(error)}`)
+    throw new Error(`Could not start subagent role ${name}. ${failureReason(error)}`)
   }
 }

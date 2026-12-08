@@ -9,17 +9,17 @@ const nonblank = { pattern: '\\S' }
 const strictObject = { additionalProperties: false } as const
 const parameters = Type.Object({
   questions: Type.Array(Type.Object({
-    id: Type.String({ ...nonblank, description: '题号，在这次调用中唯一。' }),
-    question: Type.String({ ...nonblank, description: '简洁、具体，用户可以直接理解的问题。' }),
-    header: Type.Optional(Type.String({ ...nonblank, description: '可选短标题。' })),
+    id: Type.String({ ...nonblank, description: 'Question ID, unique within this call.' }),
+    question: Type.String({ ...nonblank, description: 'A concise, concrete question the user can answer.' }),
+    header: Type.Optional(Type.String({ ...nonblank, description: 'Optional short heading.' })),
     options: Type.Optional(Type.Array(Type.Object({
-      label: Type.String({ ...nonblank, description: '显示给用户的选项，同题内唯一。' }),
-      description: Type.Optional(Type.String({ ...nonblank, description: '简述选择的影响。' })),
+      label: Type.String({ ...nonblank, description: 'User-visible option, unique within the question.' }),
+      description: Type.Optional(Type.String({ ...nonblank, description: 'Briefly explain the effect of this choice.' })),
     }, strictObject))),
-    multi_select: Type.Optional(Type.Boolean({ description: '默认单选。设为 true 时可以多选，并可同时填写自由文字。' })),
+    multi_select: Type.Optional(Type.Boolean({ description: 'Single choice by default. Set true to allow multiple choices and free text together.' })),
   }, strictObject), { minItems: 1 }),
   timeout: Type.Optional(Type.Union([Type.Literal(-1), Type.Integer({ minimum: 1, maximum: 2_147_483 })], {
-    description: '整组等待秒数。仅在用户明确指定本次等待方式时填写，-1 表示一直等待。',
+    description: 'Seconds to wait for the group. Set only if the user specified how long to wait. Use -1 to wait indefinitely.',
   })),
 }, strictObject)
 
@@ -35,16 +35,16 @@ export function createUserQuestionTool(ask: (
 ) => Promise<string>): CodingTool {
   return {
     name: ASK_USER_QUESTION_TOOL_NAME,
-    description: '缺少会影响结果的关键信息、偏好或选择时，向用户提出一组简洁的问题。'
-      + '依赖答案的操作必须在读取结果之后安排，不能与提问放在同一批调用。'
-      + '答案按题号返回，空 selected 且省略 custom 表示用户跳过该题。'
-      + 'pending 表示等待超时，用户仍可补答。跳过或超时后继续不依赖缺失答案的工作，只有明确答复才能确认用户的选择。',
+    description: 'Ask concise questions when missing information, preferences, or decisions affect the result. '
+      + 'Wait for answers before making dependent calls. '
+      + 'Answers are keyed by question ID. Empty selected with no custom text means skipped. '
+      + 'pending means the wait expired and the user can still reply. After a skip or timeout, continue independent work and require an explicit answer to confirm a choice.',
     parameters,
     executionMode: 'sequential',
     preserveFailure: true,
     async execute(args, { signal, toolCallId }) {
       signal.throwIfAborted()
-      if (!Check(parameters, args)) throw new Error('提问参数不符合要求。')
+      if (!Check(parameters, args)) throw new Error('Invalid question arguments.')
       const questions = args.questions.map(question => ({
         id: question.id.trim(),
         question: question.question.trim(),
@@ -56,11 +56,11 @@ export function createUserQuestionTool(ask: (
         ...(question.multi_select !== undefined && { multi_select: question.multi_select }),
       }))
       if (new Set(questions.map(question => question.id)).size !== questions.length) {
-        throw new Error('同组题号必须唯一。')
+        throw new Error('Question IDs must be unique within the group.')
       }
       for (const { options } of questions) {
         if (options && new Set(options.map(option => option.label)).size !== options.length) {
-          throw new Error('同一道题的选项名称必须唯一。')
+          throw new Error('Option labels must be unique within each question.')
         }
       }
       return ask({ questions, ...(args.timeout !== undefined && { timeout: args.timeout }) }, { signal, toolCallId })

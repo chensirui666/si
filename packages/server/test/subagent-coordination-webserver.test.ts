@@ -45,8 +45,13 @@ it('11 并行任务重叠，按输入顺序保留失败和实际成功结果', a
   toolCall(a, 'ls', {})
   const main = await requestNumber(4)
   expect(toolResults(main).at(-1)).toMatchObject({ items: [
-    { name: 'first', status: 'failed' }, { name: 'second', status: 'completed', output: 'second verified' },
+    { name: 'first', status: 'failed', error: 'Model authentication failed. Check the API key.' },
+    { name: 'second', status: 'completed', output: 'second verified' },
   ] })
+  expect(main.body.messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'call-subagent' })
+  const displayed = (await app.snapshot(sessionId)).messages.find(({ message }) =>
+    message.role === 'toolResult' && message.toolCallId === 'call-subagent')?.message
+  expect(displayed).toMatchObject({ content: [{ type: 'text', text: expect.stringContaining('模型认证失败（HTTP 401），请检查 API Key。') }] })
   finish(main)
 })
 
@@ -61,7 +66,7 @@ it.each([false, true])('13/14 串行只传递上一步，失败保留未启动�
   if (fails) {
     const parent = await requestNumber(3)
     expect(toolResults(parent).at(-1)).toMatchObject({ items: [
-      { status: 'completed', output: 'A $&' }, { status: 'failed', error: expect.stringContaining('目录不可用') }, { status: 'not-started' },
+      { status: 'completed', output: 'A $&' }, { status: 'failed', error: expect.stringContaining('directory unavailable') }, { status: 'not-started' },
     ] })
     finish(parent)
     expect(provider.exchanges).toHaveLength(3)
@@ -120,7 +125,7 @@ it('18 两批共占八个名额，超额的新任务拒绝，其他主会话可�
   expect(children.every(child => !child.closed)).toBe(true)
   toolCall(parent, 'subagent', { action: 'run', task: '不得启动', background: false })
   const next = await requestNumber(11)
-  expect(next.body.messages.filter(message => message.role === 'tool').at(-1)?.content).toContain('8 个子任务并发上限')
+  expect(next.body.messages.filter(message => message.role === 'tool').at(-1)?.content).toContain('limit of 8 concurrent subtasks')
   const current = (await app.snapshot(sessionId)).subagents
   expect(current).toHaveLength(8)
   const worker = current?.find(child => child.name === 'worker-0')
@@ -134,7 +139,7 @@ it('18 两批共占八个名额，超额的新任务拒绝，其他主会话可�
   const race = provider.exchanges.slice(11).find(exchange => userTexts(exchange)[0] === '占满子任务')!
   const receipts = race.body.messages.filter(message => message.role === 'tool').slice(-2).map(message => String(message.content))
   expect(receipts.filter(text => text.includes('"status":"accepted"'))).toHaveLength(1)
-  expect(receipts.filter(text => text.includes('8 个子任务并发上限'))).toHaveLength(1)
+  expect(receipts.filter(text => text.includes('limit of 8 concurrent subtasks'))).toHaveLength(1)
   expect((await app.snapshot(sessionId)).subagents?.filter(child => child.status === 'running')).toHaveLength(8)
   finish(race)
   const otherId = await app.create(await app.pick())
@@ -198,7 +203,7 @@ it('28 跨聊天工具和 HTTP 都不能访问已知子会话 ID', async () => {
   toolCall(await requestNumber(4), 'subagent', { action: 'status', sessionId: child?.sessionId })
   const refused = await requestNumber(5)
   const result = refused.body.messages.filter(message => message.role === 'tool').at(-1)?.content
-  expect(result).toContain('找不到')
+  expect(result).toContain('No matching subagent')
   expect(result).not.toContain('仅原会话能看到')
   finish(refused)
 })
@@ -366,7 +371,7 @@ it('主会话改为只读后，运行中及续用的既有子 Agent 都不能写
   expect(permission.status).toBe(200)
   toolCall(before, 'write', { path: 'must-remain-missing.txt', content: '意外写入' })
   const denied = await requestNumber(3)
-  expect(denied.body.messages.filter(message => message.role === 'tool').at(-1)?.content).toContain('只读模式')
+  expect(denied.body.messages.filter(message => message.role === 'tool').at(-1)?.content).toContain('read-only mode')
   expect(JSON.stringify(denied.body.tools)).not.toContain('"name":"write"')
   await expect(stat(join(directory, 'must-remain-missing.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
   finish(denied, '遵守只读')
@@ -385,7 +390,7 @@ it('19 主会话和子会话各自仅能调用自己的协作工具', async () =
   expect(JSON.stringify(first.body.tools)).not.toContain('"name":"team"')
   toolCall(first, 'team', { action: 'list' })
   const main = await requestNumber(2)
-  expect(main.body.messages.filter(message => message.role === 'tool').at(-1)?.content).toContain('未知工具：team')
+  expect(main.body.messages.filter(message => message.role === 'tool').at(-1)?.content).toContain('Unknown tool: team')
   expect((await app.snapshot(sessionId)).subagents).toHaveLength(0)
   toolCall(main, 'subagent', { action: 'run', task: '核对子会话', background: false })
   const child = await requestNumber(3)
@@ -393,7 +398,7 @@ it('19 主会话和子会话各自仅能调用自己的协作工具', async () =
   expect(JSON.stringify(child.body.tools)).not.toContain('"name":"subagent"')
   toolCall(child, 'subagent', { action: 'run', task: '禁止创建后代', background: true })
   const refused = await requestNumber(4)
-  expect(refused.body.messages.filter(message => message.role === 'tool').at(-1)?.content).toContain('未知工具：subagent')
+  expect(refused.body.messages.filter(message => message.role === 'tool').at(-1)?.content).toContain('Unknown tool: subagent')
   expect((await app.snapshot(sessionId)).subagents).toHaveLength(1)
   finish(refused)
   finish(await requestNumber(5))

@@ -23,7 +23,7 @@ export class WebSettings {
         fetchProvider: fetchProvider === 'exa' ? 'tavily' : fetchProvider,
       }
     }
-    if (!this.validSelection(web)) throw new Error('网页服务商设置文件无效，请修复后重试。')
+    if (!this.validSelection(web)) throw new Error('Invalid web provider settings. Fix them and try again.')
     return web
   }
 
@@ -32,7 +32,7 @@ export class WebSettings {
     if (selection) return selection
     const defaultFor = (capability: Capability) => {
       const available = this.providers.filter(provider => provider[capability])
-      if (available.length !== 1) throw new Error('请配置网页工具的默认服务商。')
+      if (available.length !== 1) throw new Error('Configure a default provider for web tools.')
       return available[0]!.id
     }
     return { searchProvider: defaultFor('search'), fetchProvider: defaultFor('fetch') }
@@ -67,7 +67,7 @@ export class WebSettings {
   async provider(capability: Capability): Promise<WebProvider> {
     const id = (await this.selection())[capability === 'search' ? 'searchProvider' : 'fetchProvider']
     const provider = this.providers.find(provider => provider.id === id && provider[capability])
-    if (!provider) throw new Error('未配置支持该能力的网页服务商。')
+    if (!provider) throw new Error('No web provider is configured for this capability.')
     return provider
   }
 }

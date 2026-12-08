@@ -246,7 +246,7 @@ it('recreates a missing Gmail Session for new discovery without replaying the fa
   const expired = await app.next()
   finish(expired)
   expect(expired.body.messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'expired-call',
-    content: expect.stringContaining('工具调用失败') }))
+    content: expect.stringContaining('Tool call failed') }))
   expect(tools(expired)).not.toContain(gmailRead)
   await app.idle(chat)
   expect(calls()).toEqual([[original.id, { subject: 'expired-call' }]])
@@ -374,7 +374,7 @@ it('07, 09: launches managed and ordinary tools through the same chat, code, del
   expect(judge.body.messages[0]?.content).toContain('GOAL_VERDICT')
   finish(judge, JSON.stringify({ verdict: 'continue', reason: '继续读取数据', evidence: [] }))
   const continuation = await app.next()
-  expect(continuation.body.messages.at(-1)?.content).toContain('继续目标')
+  expect(continuation.body.messages.at(-1)?.content).toContain('Continue the goal')
   invoke(continuation, ...discovery)
   invoke(await app.next(), ...remoteReads)
   finish(await app.next(), '已读取两份结果。')

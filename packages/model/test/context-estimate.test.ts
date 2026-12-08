@@ -100,7 +100,7 @@ describe('model-visible context estimates', () => {
     const outcomes = messages.filter(message => message.role === 'tool')
     for (const [index, outcome] of outcomes.entries()) {
       expect(outcome.content).toContain(`${index}.png`)
-      expect(outcome.content.includes('已省略')).toBe(index < omitted)
+      expect(outcome.content.includes('Image omitted')).toBe(index < omitted)
     }
     const attachment = messages.at(-1)
     expect(attachment?.role === 'user' && Array.isArray(attachment.content)
@@ -119,7 +119,7 @@ describe('model-visible context estimates', () => {
     expect(omittedToolImageResults).toEqual(new Set(['previous']))
     const sent = convertMessages(context)
     expect(sent.filter(message => message.role === 'tool').map(message => message.content)).toEqual([
-      expect.stringMatching(/previous\.png.*\n.*已省略/), 'current.png',
+      expect.stringMatching(/previous\.png.*\n.*Image omitted/), 'current.png',
     ])
     expect(sent.filter(message => message.role === 'user')).toHaveLength(1)
   })

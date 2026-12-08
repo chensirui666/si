@@ -20,7 +20,7 @@ const keyPath = '/api/settings/composio'
 
 function mockModel() {
   return observeMcpModelRequests(async (url, init) => {
-    if (String(init?.body).includes('你是会话标题生成器。')) return new Response('', { status: 400 })
+    if (String(init?.body).includes('Use only the first user message')) return new Response('', { status: 400 })
     const request = fixtureRequest(url, String(init?.body)) as McpModelRequest
     const messages = request.messages
     const last = messages.at(-1)
@@ -180,7 +180,7 @@ test('01–04, 07–08, 10, 16: real browser settings, authorization, discovery 
     explicitFailure.release({ isError: true, content: [{ type: 'text', text: 'private upstream failure' }] })
     fixture.replies.set('GMAIL_SEND_EMAIL', explicitFailure)
     const failed = await runMcpTask(page, observed, 'fixture-send-3 受控拒绝', gmailSend, 'error')
-    expect(failed.resultText).toContain('工具调用失败')
+    expect(failed.resultText).toContain('Tool call failed')
     expect(failed.resultText).not.toContain('private upstream')
     expect(await status(page, 'gmail')).toMatchObject({ status: 'enabled', hasAccount: true })
     await runMcpTask(page, observed, 'fixture-read-4 读取仍可用', gmailRead)
@@ -188,7 +188,7 @@ test('01–04, 07–08, 10, 16: real browser settings, authorization, discovery 
     await post(page, keyPath, { apiKey: 'invalid-fixture-key' }, 'PUT')
     const requestCount = fixture.requests.length
     const rejected = await runMcpTask(page, observed, 'fixture-read-5 密钥已换代', gmailRead, 'error')
-    expect(rejected.resultText).toContain('工具调用失败')
+    expect(rejected.resultText).toContain('Tool call failed')
     expect(fixture.requests).toHaveLength(requestCount)
     expect(await status(page, 'gmail')).toMatchObject({ status: 'enabled', hasAccount: true })
     await post(page, keyPath, { apiKey: 'rotated-fixture-key' }, 'PUT')
@@ -202,7 +202,7 @@ test('01–04, 07–08, 10, 16: real browser settings, authorization, discovery 
     fixture.replies.set('GMAIL_SEND_EMAIL', lost)
     const unknown = await runMcpTask(page, observed, 'fixture-send-7 发送主题未知回执', gmailSend, 'error')
     expect(unknown.call.id).toBe('call-send-7')
-    expect(unknown.resultText).toContain('工具调用结果未知')
+    expect(unknown.resultText).toContain('Tool outcome unknown')
     expect(await status(page, 'gmail')).toMatchObject({ status: 'enabled', hasAccount: true })
     await runMcpTask(page, observed, 'fixture-read-8 恢复读信', gmailRead)
     expect(fixture.requests.filter(request => request.tool === 'GMAIL_SEND_EMAIL'
