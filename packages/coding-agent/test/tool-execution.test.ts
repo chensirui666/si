@@ -1,23 +1,25 @@
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { watch } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
 import { createTools } from '../src/tools.js'
-import { createLocalTools } from '../src/local-tools.js'
+import { createLocalTools, type FileVersions } from '../src/local-tools.js'
 import { ToolRuntime } from '../src/tool-runtime.js'
 import { ToolResultRetention } from '../src/tool-result-retention.js'
 
 let cwd: string
 let runtime: ToolRuntime
+let versions: Map<string, FileVersions>
 
 beforeEach(async () => {
   cwd = await mkdtemp(join(tmpdir(), 'agent-tool-test-'))
   runtime = new ToolRuntime()
+  versions = new Map()
 })
 
 afterEach(async () => {
@@ -28,7 +30,9 @@ afterEach(async () => {
 })
 
 function tool(name: string, sessionId = 'thread-a', toolResultsRoot?: string) {
-  const tools = createTools(runtime, { web_search: async () => 'search', web_fetch: async () => 'fetch' }, cwd, sessionId, toolResultsRoot)
+  let sessionVersions = versions.get(sessionId)
+  if (!sessionVersions) versions.set(sessionId, sessionVersions = new Map())
+  const tools = createTools(runtime, { web_search: async () => 'search', web_fetch: async () => 'fetch' }, cwd, sessionId, toolResultsRoot, sessionVersions)
   return tools.find(tool => tool.name === name)!.execute
 }
 
@@ -97,12 +101,13 @@ it('bounds the source file read for an oversized image', async () => {
 it('records the resolved path of an empty read and omits a failed read', async () => {
   const path = join(cwd, 'empty.txt')
   await writeFile(path, '')
+  await mkdir(join(cwd, 'nested'))
   const details: unknown[] = []
   const execution = { ...context(), recordDetails: (value: unknown) => details.push(value) }
   const read = tool('read')
   expect(await read({ path: 'nested/../empty.txt' }, execution)).toBe('')
   await expect(read({ path: 'empty.txt', offset: 2 }, execution)).rejects.toThrow('offset')
-  expect(details).toEqual([{ kind: 'read', path }])
+  expect(details).toEqual([{ kind: 'read', path: await realpath(path) }])
 })
 
 it('shows the next offset for a caller-limited read and preserves a final newline at EOF', async () => {
@@ -158,6 +163,7 @@ it('creates missing parent directories and accepts an empty overwrite', async ()
 it('matches edits against the original file and preserves untouched CRLF and BOM', async () => {
   const path = join(cwd, 'note.txt')
   await writeFile(path, '\uFEFF状态：开发中  \r\n负责人：青禾\r\n保留  \r\n')
+  await tool('read')({ path }, context())
   const result = await tool('edit')({
     path: 'note.txt',
     edits: [
@@ -172,6 +178,7 @@ it('matches edits against the original file and preserves untouched CRLF and BOM
 it('uses an exact edit candidate before considering space-only fallback candidates', async () => {
   const path = join(cwd, 'note.txt')
   await writeFile(path, '标题  \n正文\n标题\n正文\n')
+  await tool('read')({ path }, context())
   await tool('edit')({ path, edits: [{ oldText: '标题\n正文', newText: '替换' }] }, context())
   expect(await readFile(path, 'utf8')).toBe('标题  \n正文\n替换\n')
 })
@@ -179,6 +186,7 @@ it('uses an exact edit candidate before considering space-only fallback candidat
 it('uses the unique tab-trimmed candidate while preserving mixed line endings and BOM', async () => {
   const path = join(cwd, 'note.txt')
   await writeFile(path, '\uFEFF保留\n标题\t\r\n正文\r不动\r尾行')
+  await tool('read')({ path }, context())
   const result = await tool('edit')({ path, edits: [
     { oldText: '尾行', newText: '尾行\n末尾' },
     { oldText: '标题\n正文', newText: '新标题\n新正文' },
@@ -190,6 +198,7 @@ it('uses the unique tab-trimmed candidate while preserving mixed line endings an
 it('reports the number and final line ranges for exact replaceAll and the original line of a deletion', async () => {
   const path = join(cwd, 'note.txt')
   await writeFile(path, 'xylophone x\nremove\nx\nx\nx\nx\n')
+  await tool('read')({ path }, context())
   const result = await tool('edit')({ path, edits: [
     { oldText: 'remove\n', newText: '' },
     { oldText: 'x', newText: 'a\nb', replaceAll: true },
@@ -209,6 +218,7 @@ it.each([
   const path = join(cwd, 'note.txt')
   const original = Buffer.from('\uFEFFa\t\r\nab\n')
   await writeFile(path, original)
+  await tool('read')({ path }, context())
   await expect(tool('edit')({ path, edits }, context())).rejects.toThrow(reason)
   expect(await readFile(path)).toEqual(original)
 })
@@ -217,6 +227,7 @@ it('reports the first five exact match lines and the total, with replaceAll guid
   const path = join(cwd, 'note.txt')
   const original = Buffer.from('abc\nabc\r\nabc\nabc\nabc\nabc\n')
   await writeFile(path, original)
+  await tool('read')({ path }, context())
   await expect(tool('edit')({ path, edits: [{ oldText: 'abc', newText: 'X' }] }, context()))
     .rejects.toThrow(/6[\s\S]*1[、,， ]+2[、,， ]+3[、,， ]+4[、,， ]+5[\s\S]*replaceAll/)
   expect(await readFile(path)).toEqual(original)
@@ -229,8 +240,9 @@ it('keeps missing-match hints bounded and attaches original text only when it is
   ].join('\n')).join('\n'))
   await writeFile(path, original)
   const args = { path, edits: [{ oldText: '    function matchMe()', newText: 'new' }] }
-  const edit = createLocalTools(runtime).edit
+  const { read, edit } = createLocalTools(runtime)
   const cwdContext = { cwd, signal: new AbortController().signal }
+  await read({ path }, cwdContext)
   await expect(edit(args, cwdContext)).rejects.toThrow(/候选行号[\s\S]*3[\s\S]*offset=1[\s\S]*limit=5/)
   await expect(edit(args, cwdContext)).rejects.not.toThrow(/secret|before-|matchMe/)
   const previewError = await edit(args, { ...cwdContext, canReadEditPreview: async () => true }).catch(error => error as Error)
@@ -253,6 +265,7 @@ it.each([
 ] as const)('protects the original bytes when an edit fails for %j', async (original, edits, error) => {
   const path = join(cwd, 'note.txt')
   await writeFile(path, original)
+  await tool('read')({ path }, context())
   await expect(tool('edit')({ path, edits: edits.map(edit => ({ ...edit })) }, context())).rejects.toThrow(error)
   expect(await readFile(path, 'utf8')).toBe(original)
 })

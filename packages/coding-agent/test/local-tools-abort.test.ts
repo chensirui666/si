@@ -77,26 +77,44 @@ it.each(['mkdir', 'writeFile'] as const)('write waits for %s to settle and then 
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
   const controller = new AbortController()
   const paths: string[] = []
+  const local = createLocalTools(runtime, 'test-session')
+  const context = { cwd, signal: new AbortController().signal }
+  const name = stage === 'mkdir' ? 'new.txt' : 'note.txt'
+  if (stage === 'writeFile') await local.read({ path: name }, context)
   if (stage === 'mkdir') vi.mocked(fs.mkdir).mockImplementationOnce(async () => { entered.resolve(); await release.promise; return undefined })
   else vi.mocked(fs.writeFile).mockImplementationOnce(async () => { entered.resolve(); await release.promise; await real.writeFile(join(cwd, 'note.txt'), 'after') })
   let settled = false
-  const output = createLocalTools(runtime, 'test-session').write({ path: 'note.txt', content: 'after' }, { cwd, signal: controller.signal, recordFileOperation: path => paths.push(path) })
+  const output = local.write({ path: name, content: 'after' }, { cwd, signal: controller.signal, recordFileOperation: path => paths.push(path) })
   void output.then(() => { settled = true }, () => { settled = true })
   const rejected = expect(output).rejects.toThrow()
   await entered.promise
   controller.abort()
   await Promise.resolve()
   expect(settled).toBe(false)
-  release.resolve()
+  let next: PromiseLike<void> | undefined
+  try {
+    if (stage === 'writeFile') {
+      const reads = vi.mocked(fs.readFile).mock.calls.length
+      next = expect(local.edit({ path: name, edits: [{ oldText: 'after', newText: 'continued' }] }, context)).resolves.toContain('1 处替换')
+      await local.write({ path: 'other.txt', content: 'parallel' }, context)
+      expect(vi.mocked(fs.readFile)).toHaveBeenCalledTimes(reads)
+      expect(await real.readFile(join(cwd, name), 'utf8')).toBe('before')
+    }
+  } finally { release.resolve() }
   await rejected
-  expect(await real.readFile(join(cwd, 'note.txt'), 'utf8')).toBe(stage === 'mkdir' ? 'before' : 'after')
+  await next
+  expect(await real.readFile(join(cwd, 'note.txt'), 'utf8')).toBe(stage === 'mkdir' ? 'before' : 'continued')
   expect(paths).toEqual(stage === 'writeFile' ? [join(cwd, 'note.txt')] : [])
+  if (stage === 'mkdir') await expect(real.stat(join(cwd, name))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
 it.each(['readFile', 'writeFile'] as const)('edit waits for %s and keeps the cancelled result paired with its call', async stage => {
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
   const controller = new AbortController()
   const path = join(cwd, 'note.txt')
+  const tools = createTools(runtime, { web_search: async () => '', web_fetch: async () => '' }, cwd)
+  const context = { signal: new AbortController().signal, toolCallId: 'setup', contentIndex: 0, recordDetails() {} }
+  await tools.find(tool => tool.name === 'read')!.execute({ path: 'note.txt' }, context)
   if (stage === 'readFile') vi.mocked(fs.readFile).mockImplementationOnce(async () => { entered.resolve(); await release.promise; return Buffer.from('before') })
   else vi.mocked(fs.writeFile).mockImplementationOnce(async () => { entered.resolve(); await release.promise; await real.writeFile(path, 'after') })
   const model = findModel('deepseek-flash')!
@@ -109,7 +127,6 @@ it.each(['readFile', 'writeFile'] as const)('edit waits for %s and keeps the can
     async *[Symbol.asyncIterator]() { yield { type: 'done', reason: 'toolUse', message } },
   }) })
   const saveToolCheckpoint = vi.fn()
-  const tools = createTools(runtime, { web_search: async () => '', web_fetch: async () => '' }, cwd)
   const result = agent.run({ model, tools, context: { messages: [] }, signal: controller.signal, saveToolCheckpoint })
   try {
     await Promise.race([entered.promise, result])
@@ -125,6 +142,10 @@ it.each(['readFile', 'writeFile'] as const)('edit waits for %s and keeps the can
     result: expect.objectContaining({ toolCallId: 'edit-cancelled', isError: true }),
     details: stage === 'readFile' ? [] : [{ kind: 'modified', path }],
   }))
+  if (stage === 'writeFile') {
+    await tools.find(tool => tool.name === 'edit')!.execute({ path: 'note.txt', edits: [{ oldText: 'after', newText: 'continued' }] }, context)
+    expect(await real.readFile(path, 'utf8')).toBe('continued')
+  }
 })
 
 it('T1.1 正式 read 工具返回明确的中止码，晚到文件结果不会变成成功', async () => {

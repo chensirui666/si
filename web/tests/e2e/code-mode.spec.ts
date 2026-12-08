@@ -81,8 +81,10 @@ test('Feature 13 14 后端在写入后被杀掉，重启显示结果未知并交
     await saveKey(page, 'controlled-codemode-crash')
     await send(page, '用程序修改文件')
     await expect.poll(() => provider.exchanges.length).toBe(1)
-    provider.exchanges[0]!.delta({ tool_calls: [{
-      index: 0, type: 'function', id: 'program-crash', function: {
+    provider.exchanges[0]!.delta({ tool_calls: [
+      { index: 0, type: 'function', id: 'read-before-crash',
+        function: { name: 'read', arguments: JSON.stringify({ path: 'notes.txt' }) } },
+      { index: 1, type: 'function', id: 'program-crash', function: {
         name: 'codemode', arguments: JSON.stringify({ code: 'return await tools.write({path:"notes.txt",content:"after"});' }),
       },
     }] })

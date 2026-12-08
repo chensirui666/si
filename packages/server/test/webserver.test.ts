@@ -2428,9 +2428,12 @@ it('首发按绑定工作区选说明，真实 edit 后续轮刷新，同目录�
     const { messages } = JSON.parse(String(init?.body)) as { messages: WireMessage[] }
     requests.push(messages)
     const edit = messages.at(-1)?.content === '首发 B'
-    const delta = edit ? { tool_calls: [{ index: 0, id: 'edit-context', type: 'function', function: {
-      name: 'edit', arguments: JSON.stringify({ path: 'AGENTS.md', edits: [{ oldText: '项目说明 B 旧版', newText: '项目说明 B 新版' }] }),
-    } }] } : { content: '任务已完成' }
+    const delta = edit ? { tool_calls: [
+      { index: 0, id: 'read-context', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: 'AGENTS.md' }) } },
+      { index: 1, id: 'edit-context', type: 'function', function: {
+        name: 'edit', arguments: JSON.stringify({ path: 'AGENTS.md', edits: [{ oldText: '项目说明 B 旧版', newText: '项目说明 B 新版' }] }),
+      } },
+    ] } : { content: '任务已完成' }
     return new Response(`data: ${JSON.stringify({ id: 'project-context', choices: [{ index: 0, delta, finish_reason: edit ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`,
       { headers: { 'content-type': 'text/event-stream' } })
   } } })
@@ -2856,6 +2859,7 @@ describe('权限管理', () => {
   const readOnly = ['codemode', 'find', 'grep', 'ls', 'read']
   const edit = { type: 'toolCall' as const, id: 'edit-1', name: 'edit',
     arguments: { path: 'README.md', edits: [{ oldText: '青禾原文', newText: '改过' }] } }
+  const read = { type: 'toolCall' as const, id: 'read-1', name: 'read', arguments: { path: 'README.md' } }
   const answer = [{ type: 'text' as const, text: '本轮完成' }]
 
   async function fixture(reply: Parameters<typeof controlledStream>[0], sequential = false, sessionPath = ':memory:') {
@@ -2865,7 +2869,7 @@ describe('权限管理', () => {
     const app = await setup({ sessionPath,
       createSession: (resolveDirectory, persistence, permissionMode) => new AgentSession({
         resolveDirectory, persistence, permissionMode, stream: provider.stream,
-        tools: cwd => createTools(runtime, { web_search: async () => '', web_fetch: async () => '' }, cwd)
+        tools: (cwd, versions) => createTools(runtime, { web_search: async () => '', web_fetch: async () => '' }, cwd, undefined, undefined, versions)
           .map(tool => sequential && tool.name === 'bash' ? { ...tool, executionMode: 'sequential' } : tool),
       }),
     })
@@ -2893,7 +2897,7 @@ describe('权限管理', () => {
   it('01–03 declarations, real filesystem effects and matched denied results', async () => {
     const calls = ['ls', 'find', 'grep', 'read'].map((name, index) => ({
       type: 'toolCall' as const, id: name + '-1', name,
-      arguments: ([{}, { pattern: 'index.ts' }, { pattern: '青禾', path: 'src' }, { path: 'src/index.ts' }][index])!,
+      arguments: ([{}, { pattern: 'index.ts' }, { pattern: '青禾', path: 'src' }, read.arguments][index])!,
     }))
     const app = await fixture(context => context.messages.at(-1)?.role !== 'user' ? answer
       : context.tools?.length === readOnly.length ? [...calls, edit] : [edit, {
@@ -2965,7 +2969,7 @@ describe('权限管理', () => {
   })
 
   it.each(['write-failed', 'unconfirmed'] as const)('19/20 gates new calls after permission write %s', async reason => {
-    const app = await fixture(context => context.messages.at(-1)?.role === 'user' ? [edit] : answer)
+    const app = await fixture(context => context.messages.at(-1)?.role === 'user' ? [read, edit] : answer)
     const id = await pickSession(app.url, app.auth)
     const save = SessionStore.prototype.save
     vi.spyOn(SessionStore.prototype, 'save').mockImplementation(function (this: SessionStore, sessionId, data) {
@@ -2977,7 +2981,7 @@ describe('权限管理', () => {
     expect((await app.snapshot(id)).permissionMode).toBe('normal')
     expect((await app.send(id)).status).toBe(202)
     const completed = await app.idle(id)
-    const result = completed.messages.find(entry => entry.message.role === 'toolResult')
+    const result = completed.messages.find(entry => entry.message.role === 'toolResult' && entry.message.toolCallId === 'edit-1')
     if (reason === 'unconfirmed') {
       expect(result).toMatchObject({ toolErrorCode: 'permission_denied',
         message: { isError: true, content: [{ text: expect.stringContaining('请重启') }] } })

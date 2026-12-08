@@ -1,23 +1,33 @@
 import { constants } from 'node:fs'
 import { access, mkdir, open, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
-import { addAbortListener } from 'node:events'
+import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, dirname, relative, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { ToolResultMessage } from '@agent-learning/model'
 import { applyFileEdits } from './edit-file.js'
+import { physicalPath, type FileMutationPath } from './file-mutation-path.js'
+import { withFileMutationQueue } from './file-mutation-queue.js'
+import { withAbort } from './with-abort.js'
 import { imageMimeType, MAX_IMAGE_SOURCE_BYTES, prepareReadImage } from './read-image.js'
 import { locateTextMatchPositions, readArchivedToolResult } from './read-tool-result.js'
+import { errorCode } from './regular-file.js'
 import { MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, type BashOutputMode, type ToolRuntime } from './tool-runtime.js'
 import type { BashParams, EditParams, FindParams, GrepParams, LsParams, ProcessParams, ReadParams, WriteParams } from './tools.js'
 
 export type EditPreviewPermission = (target: string, actual: string, signal: AbortSignal) => Promise<boolean>
+export type ReadAccessCheck = (target: string, actual: string, signal: AbortSignal) => Promise<void>
+/** Null records a read that confirmed the file was missing. */
+export type FileVersions = Map<string, string | null>
 
 export type LocalToolContext = {
   cwd: string
   signal: AbortSignal
+  registerExecution?<T>(submit: () => Promise<T>): Promise<T>
+  startExecution?<T>(execute: () => Promise<T>): Promise<T>
   recordFileOperation?: (path: string) => void
   recordOutputFile?: BashOutputMode
+  checkReadAccess?: ReadAccessCheck
   canReadEditPreview?: EditPreviewPermission
 }
 
@@ -31,12 +41,15 @@ function integer(value: number, name: string, minimum = 1): number {
   return value
 }
 
-export function pathFrom(cwd: string, value: string): string {
+export function pathFrom(cwd: string, value: string, preserveParentTraversal = false): string {
   nonEmpty(value, 'path')
   if (value.includes('\0')) throw new Error('path 不能包含空字符')
   if (value === '~') return homedir()
-  if (value.startsWith('~/')) return resolve(homedir(), '.' + value.slice(1))
-  return resolve(cwd, value)
+  if (value.startsWith('~/')) {
+    cwd = homedir()
+    value = '.' + value.slice(1)
+  }
+  return preserveParentTraversal ? physicalPath(cwd, value) : resolve(cwd, value)
 }
 
 async function readBytes(path: string, signal: AbortSignal, allowImages = false): Promise<Buffer> {
@@ -83,19 +96,8 @@ function decodeText(path: string, bytes: Buffer, keepBom = false): string {
   }
 }
 
-async function readText(path: string, signal: AbortSignal, keepBom = false): Promise<string> {
-  return decodeText(path, await readBytes(path, signal), keepBom)
-}
-
-async function readWithAbort<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
-  signal.throwIfAborted()
-  let subscription: ReturnType<typeof addAbortListener> | undefined
-  try {
-    return await Promise.race([
-      read(),
-      new Promise<never>((_, reject) => { subscription = addAbortListener(signal, () => reject(signal.reason)) }),
-    ])
-  } finally { subscription?.[Symbol.dispose]() }
+async function readText(path: string, signal: AbortSignal): Promise<string> {
+  return decodeText(path, await readBytes(path, signal))
 }
 
 function linesOf(text: string): string[] {
@@ -139,27 +141,43 @@ async function isArchivedToolResult(root: string, path: string) {
   return inRoot(root) || inRoot(await realpath(root).catch(() => root))
 }
 
-async function read({ path, offset = 1, column = 1, limit }: ReadParams, { cwd, signal, recordFileOperation }: LocalToolContext, toolResultsRoot?: string): Promise<string | ToolResultMessage['content']> {
+function fingerprint(bytes: Buffer) {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+type FileTarget = Pick<FileMutationPath, 'actual' | 'exact' | 'versionKey'> & { target: string; versions: FileVersions }
+
+async function read({ offset = 1, column = 1, limit }: ReadParams, { signal, recordFileOperation, checkReadAccess }: LocalToolContext,
+  { target, actual, versionKey, versions }: FileTarget, toolResultsRoot?: string): Promise<string | ToolResultMessage['content']> {
+  if (checkReadAccess) await checkReadAccess(target, actual, signal)
+  signal.throwIfAborted()
+  const reportedPath = checkReadAccess || target !== resolve(target) ? actual : target
   const start = integer(offset, 'offset') - 1
   const from = integer(column, 'column') - 1
   const count = limit === undefined ? Infinity : integer(limit, 'limit')
-  const target = pathFrom(cwd, path)
-  if (toolResultsRoot && await isArchivedToolResult(toolResultsRoot, target)) {
-    const content = await readArchivedToolResult(target, offset, column, count, signal)
+  const observeMissing = (error: unknown): never => {
     signal.throwIfAborted()
-    recordFileOperation?.(target)
+    if (errorCode(error) === 'ENOENT') versions.set(versionKey, null)
+    throw error
+  }
+  if (toolResultsRoot && await isArchivedToolResult(toolResultsRoot, actual)) {
+    const { content, version } = await readArchivedToolResult(actual, offset, column, count, signal).catch(observeMissing)
+    signal.throwIfAborted()
+    versions.set(versionKey, version)
+    recordFileOperation?.(reportedPath)
     return content
   }
-  const bytes = await readWithAbort(signal, () => readBytes(target, signal, true))
+  const bytes = await withAbort(signal, () => readBytes(actual, signal, true)).catch(observeMissing)
   signal.throwIfAborted()
   const mimeType = imageMimeType(bytes)
   if (mimeType) {
-    const image = await readWithAbort(signal, () => prepareReadImage(target, bytes, mimeType, signal))
+    const image = await withAbort(signal, () => prepareReadImage(reportedPath, bytes, mimeType, signal))
     signal.throwIfAborted()
-    recordFileOperation?.(target)
-    return [{ type: 'text', text: `已读取图片：${target}` }, image]
+    versions.set(versionKey, fingerprint(bytes))
+    recordFileOperation?.(reportedPath)
+    return [{ type: 'text', text: `已读取图片：${reportedPath}` }, image]
   }
-  const text = decodeText(target, bytes)
+  const text = decodeText(reportedPath, bytes)
   const lines = linesOf(text)
   if (start >= lines.length && (lines.length || start > 0)) throw new Error(`offset 超出文件范围（共 ${lines.length} 行）`)
   const first = lines[start] ?? ''
@@ -167,7 +185,8 @@ async function read({ path, offset = 1, column = 1, limit }: ReadParams, { cwd, 
   if (firstBytes && (from >= firstBytes.length || utf8ContinuationByte(firstBytes[from]))) {
     throw new Error('column 必须指向起始行中一个完整 UTF-8 字符的首字节')
   }
-  recordFileOperation?.(target)
+  versions.set(versionKey, fingerprint(bytes))
+  recordFileOperation?.(reportedPath)
   if (firstBytes && firstBytes.length - from > MAX_OUTPUT_BYTES) return readLineSegment(firstBytes, from, offset)
 
   const output = new OutputLines()
@@ -187,34 +206,74 @@ async function read({ path, offset = 1, column = 1, limit }: ReadParams, { cwd, 
   return content
 }
 
-async function write({ path, content }: WriteParams, { cwd, signal, recordFileOperation }: LocalToolContext) {
-  const target = pathFrom(cwd, path)
+function changedFile(path: string) {
+  return new Error(`File changed: ${path}. Use read again before modifying it.`)
+}
+
+async function checkedFileBytes({ target, actual, exact, versionKey, versions }: FileTarget, signal: AbortSignal) {
+  const observed = versions.get(versionKey)
+  const expected = observed === undefined ? versions.get(exact) : observed
+  const info = await stat(actual).catch(error => {
+    if (errorCode(error) === 'ENOENT') return undefined
+    throw error
+  })
   signal.throwIfAborted()
-  await mkdir(dirname(target), { recursive: true })
+  if (!info) {
+    if (typeof expected === 'string') throw changedFile(target)
+    return undefined
+  }
+  if (!info.isFile()) {
+    if (expected !== undefined) throw changedFile(target)
+    throw new Error(`Not a regular file: ${target}`)
+  }
+  if (expected === undefined) throw new Error(`Use read before modifying this existing file: ${target}`)
+  if (expected === null) throw changedFile(target)
+  const bytes = await readFile(actual, { signal }).catch(error => {
+    if (errorCode(error) === 'ENOENT') throw changedFile(target)
+    throw error
+  })
   signal.throwIfAborted()
-  await writeFile(target, content, 'utf8')
-  // Cancellation cannot undo a completed write.
+  if (fingerprint(bytes) !== expected) throw changedFile(target)
+  return bytes
+}
+
+async function persistFile({ target, actual, versionKey, versions }: FileTarget, context: LocalToolContext, content: string, create: boolean) {
+  const { signal, recordFileOperation } = context
+  signal.throwIfAborted()
+  const bytes = Buffer.from(content)
+  try { await writeFile(actual, bytes, { flag: create ? 'wx' : 'w' }) }
+  catch (error) {
+    if (create && errorCode(error) === 'EEXIST') throw changedFile(target)
+    throw error
+  }
+  // Record completed I/O before returning a cancellation.
+  versions.set(versionKey, fingerprint(bytes))
   recordFileOperation?.(target)
   signal.throwIfAborted()
+}
+
+async function write({ content }: WriteParams, context: LocalToolContext, file: FileTarget) {
+  const create = await checkedFileBytes(file, context.signal) === undefined
+  if (create) await mkdir(dirname(file.actual), { recursive: true })
+  await persistFile(file, context, content, create)
+  const { target } = file
   return `已写入 ${target}`
 }
 
-async function edit({ path, edits }: EditParams, { cwd, signal, recordFileOperation, canReadEditPreview }: LocalToolContext) {
-  const target = pathFrom(cwd, path)
+async function edit({ edits }: EditParams, context: LocalToolContext, file: FileTarget) {
+  const { signal, canReadEditPreview } = context
+  const { target, actual } = file
   if (!edits.length || edits.some(({ oldText }) => !oldText.length)) throw new Error('edits 至少需要一项，且 oldText 不能为空')
-  signal.throwIfAborted()
-  const actual = canReadEditPreview ? await realpath(target).catch(() => undefined) : undefined
-  const original = await readText(actual ?? target, signal, true)
+  const bytes = await checkedFileBytes(file, signal)
+  if (!bytes) throw new Error(`File does not exist: ${target}`)
+  const original = decodeText(target, bytes, true)
   const result = applyFileEdits(original, edits)
   if (!result.ok) {
-    const readable = result.previews && actual && await canReadEditPreview?.(target, actual, signal)
+    const readable = result.previews && await canReadEditPreview?.(target, actual, signal)
     signal.throwIfAborted()
     throw new Error(readable ? `${result.message}\n${result.previews}` : result.message)
   }
-  signal.throwIfAborted()
-  await writeFile(actual ?? target, result.content, 'utf8')
-  recordFileOperation?.(target)
-  signal.throwIfAborted()
+  await persistFile(file, context, result.content, false)
   return `已在 ${target} ${result.receipt}`
 }
 
@@ -425,7 +484,7 @@ async function grep(runtime: ToolRuntime, params: GrepParams, { cwd, signal }: L
     const label = stats.isDirectory() ? relative(search, match.path) : basename(match.path)
     if (context > 0 && contextPath !== match.path) {
       try {
-        lines = linesOf(await readWithAbort(signal, () => readText(match.path, signal)))
+        lines = linesOf(await withAbort(signal, () => readText(match.path, signal)))
       } catch {
         signal.throwIfAborted()
         lines = []
@@ -461,7 +520,7 @@ async function grep(runtime: ToolRuntime, params: GrepParams, { cwd, signal }: L
 async function ls({ path, limit = 500 }: LsParams, { cwd, signal }: LocalToolContext, retainOutput: boolean) {
   const directory = pathFrom(cwd, path || '.')
   const maxEntries = Math.max(1, Math.floor(limit))
-  return readWithAbort(signal, async () => {
+  return withAbort(signal, async () => {
     const info = await stat(directory).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') throw new Error(`路径不存在：${directory}`, { cause: error })
       throw new Error(`无法读取目录：${directory}`, { cause: error })
@@ -490,12 +549,21 @@ async function ls({ path, limit = 500 }: LsParams, { cwd, signal }: LocalToolCon
   })
 }
 
-export function createLocalTools(runtime: ToolRuntime, sessionId?: string, toolResultsRoot?: string) {
+export function createLocalTools(runtime: ToolRuntime, sessionId?: string, toolResultsRoot?: string, versions: FileVersions = new Map()) {
+  const queued = <Params extends { path: string }, Output>(execute: (params: Params, context: LocalToolContext, file: FileTarget) => Promise<Output>) =>
+    async (params: Params, context: LocalToolContext) => {
+      const target = pathFrom(context.cwd, params.path, true)
+      const submit = () => withFileMutationQueue(target, context.signal, file => {
+        const run = () => execute(params, context, { ...file, target, versions })
+        return context.startExecution ? context.startExecution(run) : run()
+      })
+      return context.registerExecution ? context.registerExecution(submit) : submit()
+    }
   return {
-    read: (params: ReadParams, context: LocalToolContext) => read(params, context, toolResultsRoot),
+    read: queued((params: ReadParams, context, file) => read(params, context, file, toolResultsRoot)),
     ls: (params: LsParams, context: LocalToolContext) => ls(params, context, toolResultsRoot !== undefined),
-    write,
-    edit,
+    write: queued(write),
+    edit: queued(edit),
     bash: (params: BashParams, context: LocalToolContext) => bash(runtime, sessionId, params, context),
     process: (params: ProcessParams) => manageProcess(runtime, sessionId, params),
     find: (params: FindParams, context: LocalToolContext) => find(runtime, params, context),
