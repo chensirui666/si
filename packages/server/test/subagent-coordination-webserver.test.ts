@@ -55,6 +55,34 @@ it('11 并行任务重叠，按输入顺序保留失败和实际成功结果', a
   finish(main)
 })
 
+it('归档长子任务结果后向浏览器保留原始失败诊断', async () => {
+  const { app, sessionId, first, provider, requestNumber } = await ready('并行检查长结果')
+  toolCall(first, 'subagent', { action: 'run', background: false, tasks: [
+    { name: 'failed', task: 'failed' }, { name: 'long', task: 'long' },
+  ] })
+  const [failed, long] = await Promise.all([
+    taskExchange(provider.exchanges, 'failed'), taskExchange(provider.exchanges, 'long'),
+  ])
+  const output = 'x'.repeat(52_000)
+  finish(long, output)
+  await vi.waitFor(async () => expect((await app.snapshot(sessionId)).subagents)
+    .toContainEqual(expect.objectContaining({ name: 'long', status: 'completed' })))
+  provider.rejectOnce({ status: 401, code: 'invalid_api_key' })
+  toolCall(failed, 'ls', {})
+
+  const parent = await requestNumber(4)
+  const modelResult = parent.body.messages.find(message => message.tool_call_id === 'call-subagent')
+  expect(modelResult?.content).toContain('Full result saved to')
+  expect(modelResult?.content).toContain('Model authentication failed.')
+  expect(modelResult?.content).not.toContain('HTTP 401')
+  const display = (await app.snapshot(sessionId)).messages.find(({ message }) =>
+    message.role === 'toolResult' && message.toolCallId === 'call-subagent')?.message
+  expect(display).toMatchObject({ content: [{ type: 'text', text: expect.stringContaining('模型认证失败（HTTP 401），请检查 API Key。') }] })
+  expect(display).toMatchObject({ content: [{ type: 'text', text: expect.stringContaining('Full result saved to') }] })
+  expect(display?.content).not.toContainEqual({ type: 'text', text: expect.stringContaining(output) })
+  finish(parent)
+})
+
 it.each([false, true])('13/14 串行只传递上一步，失败保留未启动项（失败=%s）', async fails => {
   const { first, requestNumber, provider } = await ready('按三个步骤检查')
   toolCall(first, 'subagent', { action: 'run', background: false, chain: [

@@ -2129,6 +2129,7 @@ export class AgentSession {
       return submitSteering(model, context, options)
     } })
     const uncommittedArchives = new Map<ToolResultMessage, string>()
+    const toolDisplays = new WeakMap<ToolResultMessage, string>()
     const assistantEntry = (message: AssistantMessage): ConversationMessage => ({
       id: messageId, message, ...(memoryStore && !this.memoryEnabled && { memoryExcluded: true }),
     })
@@ -2197,7 +2198,7 @@ export class AgentSession {
       }
       const assistantIndex = this.state.messages.findIndex(entry => entry.id === messageId)
       const preceding = this.state.messages.filter(entry => entry.toolCall?.assistantMessageId === messageId && entry.toolCall.contentIndex < event.contentIndex).length
-      const result = savedToolResult ?? this.toolResult(messageId, event)
+      const result = savedToolResult ?? this.toolResult(messageId, event, toolDisplays.get(event.result))
       if (result.todoList) latestTodos = result.todoList
       this.updateTask(currentTask(), result, assistantIndex + 1 + preceding)
       savedToolResult = undefined
@@ -2214,7 +2215,7 @@ export class AgentSession {
         try { saveReply(assistantEntry(checkpoint.message)) }
         catch (error) { this.noteFailure(error, 'tool-call'); throw error }
       } else {
-        const result = this.toolResult(messageId, checkpoint)
+        const result = this.toolResult(messageId, checkpoint, toolDisplays.get(checkpoint.result))
         const waiter = [...this.questionWaiters.values()].find(({ batch }) => batch.assistantMessageId === messageId
           && batch.toolCallId === checkpoint.result.toolCallId)
         try {
@@ -2284,7 +2285,10 @@ export class AgentSession {
         })),
         rewriteToolResult: hooks.rewriteToolResult,
         finalizeToolResult: async (result, details, sourceHandled, contentRewritten) => {
-          const source = getBashCapture(details)?.source
+          const bash = getBashCapture(details)
+          const source = bash?.source
+          const bashStatus = bash && (!contentRewritten || result.content.some(block =>
+            block.type === 'text' && block.text.split('\n').includes(bash.status))) ? bash.status : undefined
           const web = getFetchPresentation(details)
           const previewText = !contentRewritten ? web?.previewText : undefined
           const notice = previewText === undefined ? web?.notice : [web?.notice, ...result.content.slice(1).flatMap(
@@ -2294,10 +2298,13 @@ export class AgentSession {
           try {
             const finalized = await this.toolResultRetention.retain(result, this.sessionId, sourceHandled ? undefined : source, {
               recordArchive: path => { archive = path },
+              bashStatus,
               ...(web && { archiveLabel: contentRewritten ? 'Extension-processed result' : 'Fetched text and status', notice }),
               ...(web?.previewText !== undefined && !sourceHandled && { previewText, forceArchive: true }),
             })
             if (archive) uncommittedArchives.set(finalized, archive)
+            const display = getDelegationDisplay(result, finalized, details)
+            if (display !== undefined) toolDisplays.set(finalized, display)
             return finalized
           } finally {
             if (source) await rm(source.path, { force: true }).catch(() => {})
@@ -2415,10 +2422,9 @@ export class AgentSession {
     return decision.continue && preview(decision.entries).canContinue
   }
 
-  private toolResult(messageId: string, event: Extract<AgentEvent, { type: 'tool_result' }>): ConversationMessage {
+  private toolResult(messageId: string, event: Extract<AgentEvent, { type: 'tool_result' }>, toolDisplay?: string): ConversationMessage {
     const fileOperation = event.details.find(isFileOperation)
     const todoList = !event.result.isError && event.result.toolName === TODO_WRITE_TOOL_NAME ? todoDetails(event.details) : undefined
-    const toolDisplay = getDelegationDisplay(event.result, event.details)
     return {
       id: randomUUID(), toolCall: { assistantMessageId: messageId, contentIndex: event.contentIndex,
         ...(event.actualArguments && { actualArguments: event.actualArguments }) }, message: event.result,

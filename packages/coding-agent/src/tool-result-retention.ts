@@ -181,6 +181,7 @@ type RetainOptions = {
   notice?: string
   forceArchive?: boolean
   previewText?: string
+  bashStatus?: string
 }
 
 function resultTextBlocks(content: ToolResultMessage['content']) {
@@ -270,7 +271,7 @@ export class ToolResultRetention {
 
   async retain(result: ToolResultMessage, sessionId: string, source?: ToolOutputFile, options?: RetainOptions): Promise<ToolResultMessage> {
     if (result.toolName === 'read') return result
-    const { archiveLabel = 'Full result', recordArchive, notice, forceArchive, previewText } = options ?? {}
+    const { archiveLabel = 'Full result', recordArchive, notice, forceArchive, previewText, bashStatus } = options ?? {}
     const noticeBlock = notice ? { type: 'text' as const, text: '\n\n' + notice } : undefined
     const preview = (text: string, path?: string): ToolResultMessage => {
       const footer = path
@@ -291,8 +292,9 @@ export class ToolResultRetention {
         const footer = path
           ? `[${range}${archiveLabel} saved to ${path}. Use read with offset/column or search with grep.]`
           : `[${range}Full result was not saved.]`
+        const status = bashStatus && !tail.content.split('\n').includes(bashStatus) ? '\n\n' + bashStatus : ''
         return { ...result, content: [
-          { type: 'text', text: (tail.content ? tail.content + '\n\n' : '') + footer + (noticeBlock?.text ?? '') },
+          { type: 'text', text: (tail.content ? tail.content + '\n\n' : '') + footer + status + (noticeBlock?.text ?? '') },
           ...result.content.filter(block => block.type === 'image'),
         ] }
       }

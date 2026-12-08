@@ -105,6 +105,31 @@ it('通过正式会话入口保存 Bash 原文，重启后用同一路径逐页�
   expect(await readFile(join(directory, 'execution-count'), 'utf8')).toBe('x')
 }, 20_000)
 
+it('归档长参数回显时保留 Bash 的实际超时原因', async () => {
+  const { directory, requestNumber, start } = await fixture()
+  const extensions = join(directory, 'global-context', 'extensions')
+  await mkdir(extensions, { recursive: true })
+  await writeFile(join(extensions, 'rewrite.js'), `
+    export default function (api) {
+      api.on('tool_call', event => {
+        if (event.toolName !== 'bash') return;
+        event.input.command = 'sleep 1 # ' + 'x'.repeat(52000);
+      });
+    }
+  `)
+  const app = await start()
+  await app.saveKey()
+  const id = await app.create(await app.pick())
+  await app.accept(id, 'capture-echo', '测试 Bash 超时')
+  toolCall(await requestNumber(1), 'bash', { command: 'sleep 1', timeout: 0.05 })
+  const next = await requestNumber(2)
+  const text = resultText(next, bashId)
+  expect(text).toContain('Timed out after 0.05 seconds')
+  expect(text).toContain('Final status: failed.')
+  expect(await readFile(archivePath(text), 'utf8')).toContain('Actual tool arguments:')
+  finish(next)
+})
+
 it('对比只用预览、按需读一页和读完全文的模型输入与请求次数', async () => {
   const { directory, provider, start, requestNumber } = await fixture()
   await writeFile(join(directory, 'out.json'), json)

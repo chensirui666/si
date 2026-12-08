@@ -40,15 +40,20 @@ const descriptions = {
 
 export type SubagentTask = Static<typeof task>
 export type SubagentArgs = Static<typeof tools.subagent> | Static<typeof tools.team>
-export type RunSubagentTool = (args: SubagentArgs, context: Parameters<CodingTool['execute']>[1], display: (text: string) => void) => Promise<unknown>
+export type DelegationDisplay = (text: string, diagnostics: string[]) => void
+export type RunSubagentTool = (args: SubagentArgs, context: Parameters<CodingTool['execute']>[1], display: DelegationDisplay) => Promise<unknown>
 
-export function getDelegationDisplay(result: ToolResultMessage, details: readonly unknown[]) {
+export function getDelegationDisplay(result: ToolResultMessage, finalized: ToolResultMessage, details: readonly unknown[]) {
   const [content] = result.content
-  if (result.isError || content?.type !== 'text') return
-  // Keep the first block if an extension or retention changed it.
+  const [retained] = finalized.content
+  if (result.isError || content?.type !== 'text' || retained?.type !== 'text') return
+  // Match the extension-reviewed content before retention replaces it with an archive preview.
   for (const detail of details) {
     if (detail && typeof detail === 'object' && 'kind' in detail && detail.kind === 'delegation-display'
-      && 'text' in detail && detail.text === content.text && 'display' in detail && typeof detail.display === 'string') return detail.display
+      && 'text' in detail && detail.text === content.text && 'display' in detail && typeof detail.display === 'string'
+      && 'diagnostics' in detail && Array.isArray(detail.diagnostics)) {
+      return retained.text === content.text ? detail.display : [retained.text, ...detail.diagnostics].join('\n\n')
+    }
   }
 }
 
@@ -59,8 +64,8 @@ export function createSubagentTool(name: typeof SUBAGENT_TOOL | typeof TEAM_TOOL
     validateArguments: args => Check(parameters, args),
     async execute(args, context) {
       if (!Check(parameters, args)) throw new Error('Invalid subagent arguments.')
-      let display: string | undefined
-      const result = await run(args, context, text => { display = text })
+      let display: { display: string; diagnostics: string[] } | undefined
+      const result = await run(args, context, (text, diagnostics) => { display = { display: text, diagnostics } })
       if (context.nestedToolCallId && result && typeof result === 'object' && 'items' in result && Array.isArray(result.items)) {
         const tasks = (result.items as DelegationItem[]).map(({ sessionId, status, output, error }) => ({
           sessionId, status, ...(output !== undefined && { reply: output }), ...(error !== undefined && { error }),
@@ -68,7 +73,7 @@ export function createSubagentTool(name: typeof SUBAGENT_TOOL | typeof TEAM_TOOL
         context.recordDetails({ kind: 'codemode-delegation', tasks })
       }
       const text = JSON.stringify(result)
-      if (display && !context.nestedToolCallId) context.recordDetails({ kind: 'delegation-display', text, display })
+      if (display && !context.nestedToolCallId) context.recordDetails({ kind: 'delegation-display', text, ...display })
       return text
     },
   }

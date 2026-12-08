@@ -9,7 +9,7 @@ import type { PermissionMode } from './permissions.js'
 import { SessionReadError, SessionWriteError, type SessionStore } from './session-store.js'
 import type { SessionSummary } from './sessions.js'
 import { discoverSubagentRoles, resolveSubagentRole } from './subagent-roles.js'
-import type { SubagentArgs, SubagentTask } from './subagent-tools.js'
+import type { DelegationDisplay, SubagentArgs, SubagentTask } from './subagent-tools.js'
 import type { Delegation, DelegationItem } from './subagent-types.js'
 import type { FinishedBashJob } from './tool-runtime.js'
 import type { SubagentView } from './types.js'
@@ -58,8 +58,10 @@ function resultFor({ id, mode, items }: Delegation, forModel = false) {
   }
 }
 
-function toolResultFor(delegation: Delegation, display: (text: string) => void) {
-  if (delegation.items.some(item => item.modelError)) display(JSON.stringify(resultFor(delegation)))
+function toolResultFor(delegation: Delegation, display: DelegationDisplay) {
+  const diagnostics = delegation.items.flatMap((item, index) => item.error && item.modelError
+    ? [`${item.name ?? item.sessionId ?? index + 1}: ${item.error}`] : [])
+  if (diagnostics.length) display(JSON.stringify(resultFor(delegation)), diagnostics)
   return resultFor(delegation, true)
 }
 
@@ -318,7 +320,7 @@ export class Subagents {
     return defaultSelection(matches[0]!)
   }
 
-  async execute(caller: AgentSession, args: SubagentArgs, call: Delegation['call'], signal: AbortSignal, display: (text: string) => void) {
+  async execute(caller: AgentSession, args: SubagentArgs, call: Delegation['call'], signal: AbortSignal, display: DelegationDisplay) {
     signal.throwIfAborted()
     const summary = caller.delegationSession!
     const parent = summary.subagent?.parentSessionId
@@ -383,7 +385,7 @@ export class Subagents {
     return output
   }
 
-  private run(caller: AgentSession, args: RunArgs, call: Delegation['call'], signal: AbortSignal, display: (text: string) => void) {
+  private run(caller: AgentSession, args: RunArgs, call: Delegation['call'], signal: AbortSignal, display: DelegationDisplay) {
     if (args.background === undefined) throw new Error('Provide background explicitly.')
     if (Number(args.task !== undefined) + Number(args.tasks !== undefined) + Number(args.chain !== undefined) !== 1) {
       throw new Error('Provide exactly one of task, tasks, or chain.')
@@ -400,7 +402,7 @@ export class Subagents {
   }
 
   private async start(delegation: Delegation, prepare: ((signal: AbortSignal, previous: string) => Promise<BatchTask>)[],
-    callerSignal: AbortSignal, cancelTarget: boolean, display: (text: string) => void) {
+    callerSignal: AbortSignal, cancelTarget: boolean, display: DelegationDisplay) {
     const { id, rootSessionId: root, items, background, mode } = delegation
     const ownsExecution = cancelTarget && !background
     const single = mode === 'continue' || mode === 'single'
