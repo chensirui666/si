@@ -506,7 +506,7 @@ it('队首匹配失败和排队取消后，后续修改仍能完成', async () =
   const reading = local.read({ path: 'a.txt' }, context())
   await entered.promise
   const fail = local.edit({ path: 'a.txt', edits: [{ oldText: 'wrong', newText: 'never' }] }, context())
-  const failed = expect(fail).rejects.toThrow('未找到')
+  const failed = expect(fail).rejects.toThrow(/oldText.*read\(offset=1/)
   const drop = local.write({ path: 'a.txt', content: 'cancelled' }, context(cancelled.signal))
   const dropped = expect(drop).rejects.toMatchObject({ name: 'AbortError' })
   const next = local.edit({ path: 'a.txt', edits: [{ oldText: 'before', newText: 'after' }] }, context())
