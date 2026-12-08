@@ -13,12 +13,12 @@ const statusIcon = {
   completed: CircleCheckIcon,
 }
 
-export function TaskTodos({ messages }: { messages: ConversationMessage[] }) {
+export function TaskTodos({ runId, messages }: { runId: string; messages: ConversationMessage[] }) {
   let todos: Todos | undefined
   for (let index = messages.length - 1; index >= 0; index--) {
     const entry = messages[index]
     if (entry.message.role === 'user' && !entry.steering) {
-      return todos?.length ? <Checklist key={entry.id} todos={todos} /> : null
+      return entry.id === runId && todos?.length ? <Checklist key={runId} todos={todos} /> : null
     }
     todos ??= entry.todoList
   }

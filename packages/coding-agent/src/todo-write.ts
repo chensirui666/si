@@ -5,7 +5,7 @@ import type { CodingTool } from './tools.js'
 export const TODO_WRITE_TOOL_NAME = 'todo_write'
 
 const item = Type.Object({
-  content: Type.String({ minLength: 1, description: 'One short, concrete task step.' }),
+  content: Type.String({ minLength: 1, description: 'A short description of one verifiable outcome.' }),
   status: Type.Union([Type.Literal('pending'), Type.Literal('in_progress'), Type.Literal('completed')], {
     description: 'Use pending before work starts, in_progress during work, and completed after the work is done.',
   }),
@@ -26,9 +26,11 @@ type TodoDetails = { kind: typeof snapshot; todos: TodoItem[] }
 export function createTodoWriteTool(): CodingTool {
   return {
     name: TODO_WRITE_TOOL_NAME,
-    description: 'Track concrete steps that could be missed in a multi-step task. Start with 3–6 steps when helpful. '
-      + 'Skip the checklist for simple tasks. Submit the whole list each time. Update each status as work progresses '
-      + 'and mark a step completed only after doing the work.',
+    description: 'Use a checklist to track progress on multi-stage tasks. Skip it for simple tasks. '
+      + 'List short, ordered items that are easy to verify as you go. Group actions that serve the same outcome in one item. '
+      + 'Split out outcomes worth checking on their own, decisions that require user input, and prerequisites that could block later work. '
+      + 'Submit the full list each time and revise it when the scope or sequence changes. '
+      + 'Update statuses as work progresses and mark items completed only after verifying their outcomes.',
     parameters,
     preserveFailure: true,
     async execute(args, { signal, recordDetails }) {

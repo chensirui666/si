@@ -1554,7 +1554,8 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
               onSync={() => syncConversation(sessionId)} />)}
           {sessionId && goal && <GoalBar key={`${sessionId}:${goal.id}`} goal={goal} sessionId={sessionId}
             disabled={state.connection !== 'ready'} onSync={() => syncConversation(sessionId)} />}
-          {sessionId && displaySnapshot && <TaskTodos key={`todos:${sessionId}`} messages={displaySnapshot.messages} />}
+          {sessionId && displaySnapshot?.running?.kind === 'task' && <TaskTodos key={`todos:${sessionId}`}
+            runId={displaySnapshot.running.runId} messages={displaySnapshot.messages} />}
           <MessageInput key={draftId} editorRef={editor} draft={draft} onDraftChange={saveCurrentDraft} hidden={!!openedQuestion}
             controlFeedback={<>
               {extensionNotice?.sessionId === sessionId && <InlineFeedback tone={extensionNotice.notice.level} role="status">{extensionNotice.notice.message}</InlineFeedback>}
