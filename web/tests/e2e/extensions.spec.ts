@@ -69,7 +69,7 @@ test('Feature 4 草稿和正式会话处理 ping，正式工具卡使用实际�
     expect(requests).toHaveLength(2)
     expect(requests[0]).toContain('隐藏附加指令')
     expect(requests[1]).toContain('扩展改写结果')
-    expect(requests[1]).toContain('最终状态：失败')
+    expect(requests[1]).toContain('Final status: failed.')
     expect(await readFile(join(cwd, 'actual.txt'), 'utf8')).toBe('after\n')
     const card = page.locator('.tool-block').filter({ hasText: 'actual.txt', has: page.locator('[data-state="error"]') })
     await expect(card).toHaveCount(1)

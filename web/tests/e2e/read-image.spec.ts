@@ -79,7 +79,7 @@ for (const replaced of [true, false]) test(`Read after restart uses the original
     const resumed = provider.exchanges[3]!
     const restoredImageResult = resumed.body.messages.find(message => message.role === 'tool' && message.tool_call_id === 'read-0')
     expect(restoredImageResult?.content).toContain(path)
-    expect(restoredImageResult?.content).toContain('[历史图片未随会话保存。需要看图时可按原路径重新调用 read。]')
+    expect(restoredImageResult?.content).toContain('[This image was not saved with the session. Use read on its original path if needed.]')
     expect(JSON.stringify(resumed.body.messages)).not.toContain('data:image/')
     resumed.delta({ tool_calls: [{ index: 0, id: 'read-again', type: 'function',
       function: { name: 'read', arguments: JSON.stringify({ path }) } }] })

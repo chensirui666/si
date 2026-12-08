@@ -31,7 +31,7 @@ test('21/22 临时标题和聊天并行，正式标题更新侧栏和当前引�
     const title = provider.titleExchanges[0]!
     expect(title.body).toMatchObject({
       model: 'deepseek-flash', thinking: { type: 'disabled' },
-      messages: [{ role: 'system', content: expect.stringContaining('会话标题生成器') }, { role: 'user', content: firstPrompt }],
+      messages: [{ role: 'system', content: expect.stringContaining('Use only the first user message') }, { role: 'user', content: firstPrompt }],
     })
     expect(title.body.reasoning_effort).toBeUndefined()
     await expect.poll(() => provider.exchanges.length).toBe(1)

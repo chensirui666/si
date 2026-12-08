@@ -59,7 +59,7 @@ test('compares checklist behavior with the same live DeepSeek inputs on main and
         modelOptions: { fetch: async (url, init) => {
           const request = fixtureRequest(url, String(init?.body))
           if (request.messages.some(message => message.role === 'system'
-            && String(message.content).startsWith('你是会话标题生成器。'))) titleRequests++
+            && String(message.content).startsWith('Use only the first user message'))) titleRequests++
           else requests.push({ model: request.model, thinking: request.thinking.type, effort: request.reasoning_effort })
           return fetch(url, init)
         } },
