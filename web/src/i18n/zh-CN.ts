@@ -104,7 +104,6 @@ export const zh = {
   'goal.judgeSaveDiskFull': '磁盘空间不足，验收结果保存失败。腾出空间后可以重试。',
   'goal.judgeSaveUnconfirmed': '无法确认验收结果是否已保存。请重启服务以恢复验收。',
   'goal.retryJudgement': '重试验收',
-  'app.title': '聊天 · Agent Learning',
   'settings.title': '设置',
   'settings.close': '关闭设置',
   'settings.sections': '设置分类',

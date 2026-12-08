@@ -7,6 +7,8 @@ import { startModelServer } from './model-server'
 
 test.use({ locale: 'zh-CN' })
 
+const appTitle = 'SI · Coding Agent'
+
 function pauseResponse() {
   let release = () => {}
   const promise = new Promise<void>(resolve => { release = resolve })
@@ -29,7 +31,12 @@ for (const mode of ['node', 'vite'] as const) {
       const port = Number(new URL(backend.result.url).port)
       if (vitePort) vite = await startVite(port, vitePort)
       await authorize(page, vitePort ? backend.result.devAuthUrl : backend.result.authUrl)
-      await expect(page).toHaveTitle('Chat · Agent Learning')
+      await expect(page).toHaveTitle(appTitle)
+      const favicon = page.locator('link[rel="icon"]')
+      await expect(favicon).toHaveAttribute('href', '/si-mark.svg')
+      const iconResponse = await page.request.get(new URL('/si-mark.svg', page.url()).href)
+      await expect(iconResponse).toBeOK()
+      expect(iconResponse.headers()['content-type']).toContain('image/svg+xml')
       await expect(page.locator('html')).toHaveAttribute('lang', 'en')
       const welcome = page.getByRole('heading', { name: 'What are we working on today?', exact: true })
       await expect(welcome).toHaveCSS('font-family', /^"?EB Garamond/)
@@ -52,7 +59,8 @@ for (const mode of ['node', 'vite'] as const) {
       await expect(page.getByRole('combobox', { name: '语言' })).toBeFocused()
       expect(JSON.parse(await readFile(filename, 'utf8'))).toEqual({ ...old, locale: { preference: 'zh-CN' } })
       await page.reload()
-      await expect(page).toHaveTitle('聊天 · Agent Learning')
+      await expect(page).toHaveTitle(appTitle)
+      await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
       await expect(page.getByRole('heading', { name: '今天想做什么？', exact: true })).toBeVisible()
 
       await stop(backend.child)
@@ -74,7 +82,8 @@ for (const mode of ['node', 'vite'] as const) {
       await second.getByRole('combobox', { name: '语言' }).click()
       await second.getByRole('option', { name: 'English' }).click()
       await expect(second.getByRole('combobox', { name: 'Language' })).toBeEnabled()
-      await expect(second).toHaveTitle('Chat · Agent Learning')
+      await expect(second).toHaveTitle(appTitle)
+      await expect(second.locator('html')).toHaveAttribute('lang', 'en')
       await second.getByRole('button', { name: 'Configuration', exact: true }).click()
       await expect(second.getByRole('combobox', { name: 'Web search' })).toBeInViewport({ ratio: 1 })
       await second.getByRole('button', { name: 'Models', exact: true }).click()
@@ -146,7 +155,8 @@ for (const outcome of ['rejected', 'saved', 'unchanged', 'unavailable'] as const
       await page.getByRole('option', { name: '简体中文' }).click()
       await expect(page.getByRole('combobox', { name: '语言' })).toBeDisabled()
       await expect(page.getByRole('combobox', { name: '语言' })).toBeFocused()
-      await expect(page).toHaveTitle('聊天 · Agent Learning')
+      await expect(page).toHaveTitle(appTitle)
+      await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
       await expect(page.getByRole('textbox', { name: '消息', includeHidden: true })).toHaveAttribute('aria-placeholder', '输入消息…')
       pending.release()
       if (outcome === 'saved') {

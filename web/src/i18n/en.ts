@@ -102,7 +102,6 @@ export const en = {
   'goal.judgeSaveDiskFull': 'Could not save the review. Free some disk space, then retry.',
   'goal.judgeSaveUnconfirmed': 'Could not confirm that the review was saved. Restart the server to recover the review.',
   'goal.retryJudgement': 'Retry review',
-  'app.title': 'Chat · Agent Learning',
   'settings.title': 'Settings',
   'settings.close': 'Close settings',
   'settings.sections': 'Settings sections',
