@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from 'node:fs/promises'
+import { completionsFixture } from './completions-fixture.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -175,19 +176,7 @@ it('45 opens a legacy transcript and meters the next actual provider dispatch on
     const legacy = new DatabaseSync(path)
     try { legacy.exec('DROP TABLE model_requests') } finally { legacy.close() }
     const store = SessionStore.open(path)
-    const frames = [
-      { type: 'message_start', message: { id: 'new-answer', type: 'message', role: 'assistant', content: [],
-        model: 'deepseek-flash', usage: { input_tokens: 80, cache_read_input_tokens: 20, output_tokens: 0 } } },
-      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
-      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Current answer.' } },
-      { type: 'content_block_stop', index: 0 },
-      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 9 } },
-      { type: 'message_stop' },
-    ]
-    const fetch = vi.fn(async () => new Response(
-      frames.map(frame => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(''),
-      { headers: { 'content-type': 'text/event-stream' } },
-    ))
+    const fetch = vi.fn(async () => completionsFixture('Current answer.', { prompt_tokens: 100, completion_tokens: 9, prompt_cache_hit_tokens: 20 }))
     const stream = createModelStream({ readApiKey: async () => 'fixture-key' }, { fetch })
     const agent = new AgentSession({ resolveDirectory: async () => directory, stream, skillHome: directory,
       persistence: { store, summary, history: store.loadSession(summary.id) } })
@@ -464,11 +453,8 @@ it('loads a session when the initial meter read is unavailable', async () => {
 it('publishes terminal task state if the meter becomes unreadable after committing a model request', async () => {
   const store = SessionStore.open(':memory:')
   store.save(summary.id, { summary })
-  const request = createModelStream({ readApiKey: async () => 'fixture' }, { fetch: async () => new Response(
-    'event: message_start\ndata: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[],"usage":{"input_tokens":7,"output_tokens":0}}}\n\n'
-    + 'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n'
-    + 'event: message_stop\ndata: {"type":"message_stop"}\n\n', { headers: { 'content-type': 'text/event-stream' } },
-  ) })
+  const request = createModelStream({ readApiKey: async () => 'fixture' },
+    { fetch: async () => completionsFixture('Finished.', { prompt_tokens: 7, completion_tokens: 1 }) })
   const agent = new AgentSession({ resolveDirectory: async () => tmpdir(), skillHome: tmpdir(), persistence: { summary, store }, stream: request })
   const events = agent.subscribe(AbortSignal.timeout(3000))
   const initial = (await events.next()).value

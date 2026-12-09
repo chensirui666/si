@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { NoticeText } from '../i18n/messages'
+import { assistantErrorText, NoticeText } from '../i18n/messages'
 import { useRef, useState, type ReactElement, type ReactNode } from 'react'
 import type { ActiveContent, ConversationMessage, GoalCheck, NestedToolCallRecord, RunRecord, RunningState, SaveFailure, UserQuestionBatch } from '@agent-learning/server/protocol'
 import type { AssistantMessage as Message, ToolCall } from '@agent-learning/model'
@@ -236,7 +236,7 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
     if (ending) {
       flushProcess()
       rows.push(message.stopReason === 'error'
-        ? <TaskFailure key={`${id}:ending`} title={t('assistant.turnFailed')}>{message.errorMessage}</TaskFailure>
+        ? <TaskFailure key={`${id}:ending`} title={t('assistant.turnFailed')}>{assistantErrorText(t, message)}</TaskFailure>
         : <p key={`${id}:ending`} className="message-ending" role={message.stopReason === 'aborted' ? 'alert' : undefined}><NoticeText notice={{ key: ending, detail: message.errorMessage }} /></p>)
     }
   }

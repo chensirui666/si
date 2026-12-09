@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createModelStream, findModel, type AssistantMessage, type ModelContext, type ModelEventStream } from '@agent-learning/model'
 import { defaultTools } from '../src/tools.js'
 
-const model = findModel('deepseek-flash')!
+const model = findModel('claude-sonnet-5-5', 'anthropic')!
 const credentials = { readApiKey: async () => 'offline-tools-test-key' }
 const input: ModelContext = {
   messages: [{ role: 'user', content: '使用 read 读取 note.txt，从第 1 行开始，最多 5 行。', timestamp: 1 }],
@@ -49,7 +49,7 @@ async function receive(stream: ModelEventStream) {
   return { message, calls: deliveredCalls(message) }
 }
 
-describe('tool declarations through Flash Messages and the real SDK', () => {
+describe('tool declarations through Anthropic Messages and the real SDK', () => {
   it('sends every real declaration with its name, description and complete parameter rules', async () => {
     let requestBody: Record<string, unknown> | undefined
     let requestPath: string | undefined
@@ -62,12 +62,12 @@ describe('tool declarations through Flash Messages and the real SDK', () => {
     const { message } = await receive(run(model, input))
 
     expect(message.stopReason).toBe('stop')
-    expect(requestPath).toBe('/anthropic/v1/messages')
+    expect(requestPath).toBe('/v1/messages')
     expect(defaultTools.map(tool => tool.name)).toEqual(['read', 'bash', 'process', 'edit', 'write', 'find', 'grep', 'ls', 'web_search', 'web_fetch'])
     const declarations = requestBody!.tools as { name: string; description: string; input_schema: { required?: string[] } }[]
     expect(JSON.stringify(declarations)).not.toMatch(/\p{Script=Han}/u)
-    const normalized = declarations.map(({ input_schema: { required, ...schema }, ...tool }) => ({
-      ...tool, input_schema: { ...schema, ...(required?.length && { required }) },
+    const normalized = declarations.filter(tool => tool.name !== '__pi_deferred_placeholder__').map(({ name, description, input_schema: { required, ...schema } }) => ({
+      name, description, input_schema: { ...schema, ...(required?.length && { required }) },
     }))
     expect(normalized).toEqual(defaultTools.map(tool => ({
       name: tool.name, description: tool.description, input_schema: JSON.parse(JSON.stringify(tool.parameters)),

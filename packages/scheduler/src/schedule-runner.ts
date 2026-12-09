@@ -1,5 +1,6 @@
 import type { ScheduledRun, ScheduledSubmission, ScheduleStore } from './schedule-store.js'
 import { nextScheduleTime } from './schedule-time.js'
+import { ScheduleError } from './schedules.js'
 
 type Options = {
   store: ScheduleStore
@@ -113,7 +114,8 @@ export class ScheduleRunner {
     } catch (error) {
       this.active.delete(run.scheduleId)
       if (this.shutdown.signal.aborted) return true
-      const reason = error instanceof Error ? error.message : '无法提交定时任务'
+      const reason = error instanceof ScheduleError && error.errorCode ? error.errorCode
+        : error instanceof Error ? error.message : '无法提交定时任务'
       const kind = this.options.classifyError(error)
       if (kind === 'busy') {
         store.settle(run.id, 'skipped', '会话正在处理其他消息')

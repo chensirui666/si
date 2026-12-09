@@ -18,8 +18,12 @@ const keyFile = process.env.DEEPSEEK_LIVE_KEY_FILE
 const cacheSuffixTokens = 256
 test.skip(!keyFile, '未提供 DEEPSEEK_LIVE_KEY_FILE，跳过真实缓存与对账验收')
 
-type RawUsage = { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
-type Wire = { model: string; system?: unknown; tools?: { name: string; defer_loading?: boolean; input_schema: object }[];
+type RawUsage = {
+  prompt_tokens?: number; completion_tokens?: number; prompt_cache_hit_tokens?: number
+  prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number }
+  cached_tokens?: number
+}
+type Wire = { model: string; tools?: { type: string; function: { name: string; parameters: object } }[];
   messages: { role: string; content: unknown }[] }
 type Exchange = {
   label: string; purpose: RequestRow['purpose']; path: string; body: Wire; status?: number
@@ -39,17 +43,20 @@ async function captureResponse(response: Response, exchange: Exchange, signal?: 
       const lines = buffered.split(/\r?\n/)
       buffered = lines.pop() ?? ''
       for (const line of lines) {
+        if (line === 'data: [DONE]') exchange.outcome = reportedStop ?? 'stop'
         if (!line.startsWith('data: {')) continue
         const event = JSON.parse(line.slice(6))
-        const usage = event.message?.usage ?? event.usage
+        const usage = event.usage ?? event.choices?.[0]?.usage
         if (usage) {
           exchange.usageFrames.push(usage)
           Object.assign(exchange.usage, usage)
         }
-        const reason = event.delta?.stop_reason
-        if (reason) reportedStop = reason === 'tool_use' ? 'toolUse' : reason === 'max_tokens' ? 'length' : 'stop'
-        if (event.type === 'message_stop') exchange.outcome = reportedStop ?? 'stop'
-        if (event.type === 'error') exchange.outcome = 'error'
+        const reason = event.choices?.[0]?.finish_reason
+        if (reason) {
+          reportedStop = reason === 'tool_calls' ? 'toolUse' : reason === 'length' ? 'length' : 'stop'
+          exchange.outcome = reportedStop
+        }
+        if (event.error) exchange.outcome = 'error'
       }
     }
   } catch { exchange.outcome = signal?.aborted ? 'aborted' : 'error' }
@@ -119,24 +126,26 @@ async function warm(live: Live, label: string) {
 }
 
 function totalInput(usage: RawUsage) {
-  return usage.input_tokens === undefined ? null : usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)
+  return usage.prompt_tokens ?? null
 }
+
+const cacheRead = (usage: RawUsage) => usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? usage.cached_tokens
 
 function cacheReading(exchanges: Exchange[]) {
   return exchanges.map(({ label, purpose, path, body, status, usage }) => ({ label, purpose, path, model: body.model, status,
     input: totalInput(usage),
-    output: usage.output_tokens ?? null, read: usage.cache_read_input_tokens ?? null, write: usage.cache_creation_input_tokens ?? null }))
+    output: usage.completion_tokens ?? null, read: cacheRead(usage) ?? null, write: usage.prompt_tokens_details?.cache_write_tokens ?? null }))
 }
 
 function assertHit(exchanges: Exchange[]) {
-  const reads = exchanges.flatMap(exchange => exchange.usage.cache_read_input_tokens === undefined ? [] : [exchange.usage.cache_read_input_tokens])
+  const reads = exchanges.map(exchange => cacheRead(exchange.usage)).filter(read => read !== undefined)
   if (!reads.length) console.info('缓存命中无法判定，服务商未报告缓存读取')
   else expect(Math.max(...reads)).toBeGreaterThan(0)
   return reads.some(read => read > 0)
 }
 
 function assertReuse(exchanges: Exchange[], warmed: boolean, request: Exchange, label: string) {
-  const read = request.usage.cache_read_input_tokens
+  const read = cacheRead(request.usage)
   if (read === undefined) {
     console.info(`${label}缓存命中未知，服务商未报告缓存读取`)
     return false
@@ -157,7 +166,7 @@ function assertReuse(exchanges: Exchange[], warmed: boolean, request: Exchange, 
 function assertWarmPrefix(exchanges: Exchange[], label: string) {
   const warmups = exchanges.filter(row => row.label === label && row.purpose === 'main')
   if (!assertHit(warmups)) return false
-  const hit = warmups.slice(1).reverse().find(row => (row.usage.cache_read_input_tokens ?? 0) > 0)
+  const hit = warmups.slice(1).reverse().find(row => (cacheRead(row.usage) ?? 0) > 0)
   expect(hit, `${label}的后续预热请求应复用会话前缀`).toBeDefined()
   return assertReuse(exchanges, true, hit!, label)
 }
@@ -208,7 +217,7 @@ async function testDirectory() {
 }
 
 async function mcpFlow(page: Page, live: Live, checkCache = true) {
-  const baseline = await warm(live, 'warm')
+  await warm(live, 'warm')
   const remote = await testDirectory()
   const name = 'mcp__cache_fixture__issue_read'
   try {
@@ -217,16 +226,14 @@ async function mcpFlow(page: Page, live: Live, checkCache = true) {
     await returnToChat(page)
     await live.turn('disclose', `Use tool_search with query ${name} and limit 1. Call the matching tool directly, then quote its response.`)
     expect(remote.calls).toContain('issue_read')
-    const added = live.trace.find(row => row.label === 'disclose' && row.body.tools?.some(tool => tool.name === name))!
-    expect(added.body.system).toEqual(baseline.body.system)
-    expect(added.body.tools).toContainEqual(expect.objectContaining({ name, defer_loading: true }))
-    expect(JSON.stringify(added.body.messages.filter(message => message.role === 'system'))).toContain(name)
+    const added = live.trace.find(row => row.label === 'disclose' && row.body.tools?.some(tool => tool.function.name === name))!
+    expect(added.body.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name }) }))
     const commentName = 'mcp__cache_fixture__comment_read'
     await live.turn('disclose second tool', `Use tool_search with query ${commentName} and limit 1. Call the matching tool directly, then quote its response.`)
     expect(remote.calls).toContain('comment_read')
     await live.turn('disclose follow-up', 'What was the tool result? Do not call any tools.')
     const beforeReorder = live.trace.filter(row => row.purpose === 'main').at(-1)!
-    expect(beforeReorder.body.tools).toEqual(expect.arrayContaining([expect.objectContaining({ name }), expect.objectContaining({ name: commentName })]))
+    expect(beforeReorder.body.tools).toEqual(expect.arrayContaining([name, commentName].map(name => expect.objectContaining({ function: expect.objectContaining({ name }) }))))
     remote.reorder()
     await expect.poll(() => mcpTools(page, 'cache_fixture')).toEqual(['mcp__cache_fixture__comment_read', name])
     await live.turn('reorder', 'Repeat the result without tools.')
@@ -240,27 +247,26 @@ async function mcpFlow(page: Page, live: Live, checkCache = true) {
     }).toContain('Read an issue using the current record ID.')
     await live.turn('revise', 'The issue tool now uses an issue ID. Acknowledge without calling any tool.')
     const revised = live.trace.find(row => row.label === 'revise' && row.purpose === 'main')!
-    expect(revised.body.tools).toContainEqual(expect.objectContaining({ name, input_schema: expect.objectContaining({ required: ['issue_id'] }) }))
+    expect(revised.body.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name, parameters: expect.objectContaining({ required: ['issue_id'] }) }) }))
     expect(JSON.stringify(revised.body.messages.filter(message => message.role === 'system'))).not.toContain(`"${name}"`)
     remote.replace()
     await expect.poll(() => mcpTools(page, 'cache_fixture')).toContain('mcp__cache_fixture__issue_read_v2')
     await live.turn('rebuild', 'The previous tool was retired. Without calling any tool, acknowledge the change.')
     const rebuilt = live.trace.filter(row => row.label === 'rebuild').at(0)!
-    expect(rebuilt.body.tools?.some(tool => tool.name === name)).toBe(false)
+    expect(rebuilt.body.tools?.some(tool => tool.function.name === name)).toBe(false)
     expect(JSON.stringify(rebuilt.body.messages.filter(message => message.role === 'system'))).not.toContain(`"${name}"`)
     expect(JSON.stringify(rebuilt.body.messages)).toContain('cache-fixture-result-42')
     await live.turn('rebuild follow-up', 'Confirm the cached fixture result from our history without using tools.')
     await live.finishEvidence()
     if (checkCache) {
       const warmed = assertWarmPrefix(live.trace, 'warm')
-      assertReuse(live.trace, warmed, added, '启用工具后首笔')
       assertReuse(live.trace, warmed, reordered, '纯目录重排首笔')
       assertHit(live.trace.filter(row => row.label === 'rebuild follow-up'))
     }
   } finally { await remote.close() }
 }
 
-test('46 真实 Flash 长前缀、MCP 延迟启用、纯重排和撤下重组', async ({ page }, info) => {
+test('46 真实 Flash 长前缀、MCP 工具启用、纯重排和撤下重组', async ({ page }, info) => {
   await liveChat(page, info, live => mcpFlow(page, live))
 })
 
@@ -283,7 +289,7 @@ test('47 真实 Flash 目标、计划、只读重组与恢复编辑', async ({ p
     await live.turn('plan', '/plan Investigate note.txt with read only. Offer Plan: followed by a numbered change to ready.')
     const beforeExit = live.trace.filter(row => row.label === 'plan' && row.purpose === 'main')
     expect(beforeExit.length).toBeGreaterThan(0)
-    expect(beforeExit[0].body.system).toEqual(normal.body.system)
+    expect(beforeExit[0].body.messages[0]).toEqual(normal.body.messages[0])
     expect(beforeExit[0].body.tools).toEqual(normal.body.tools)
     expect(JSON.stringify(beforeExit[0].body.messages.filter(message => message.role === 'system'))).toContain('Plan mode is active')
     const exit = page.waitForResponse(response => new URL(response.url()).pathname === '/api/messages'
@@ -291,14 +297,12 @@ test('47 真实 Flash 目标、计划、只读重组与恢复编辑', async ({ p
     await page.getByRole('button', { name: '退出计划模式', exact: true }).click()
     expect((await exit).status()).toBe(202)
     await live.turn('plan exit follow-up', 'The plan was a dry run. Acknowledge without using tools.')
-    const afterExit = live.trace.find(row => row.label === 'plan exit follow-up' && row.purpose === 'main')!
     await permission(page, '只读')
-    const readOnly = await warm(live, 'read-only baseline')
+    await warm(live, 'read-only baseline')
     await permission(page, '普通')
     await live.turn('restore', 'Use edit to replace pending with ready in note.txt. Acknowledge after the tool succeeds.')
     const restored = live.trace.find(row => row.label === 'restore' && row.purpose === 'main')!
-    expect(restored.body.system).toEqual(readOnly.body.system)
-    expect(restored.body.tools).toContainEqual(expect.objectContaining({ name: 'edit', defer_loading: true }))
+    expect(restored.body.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'edit' }) }))
     expect(await readFile(join(live.app.cwd, 'note.txt'), 'utf8')).toBe('ready\n')
     await live.turn('restore follow-up', 'Confirm the previous edit without tools.')
     await live.finishEvidence()
@@ -307,12 +311,9 @@ test('47 真实 Flash 目标、计划、只读重组与恢复编辑', async ({ p
     expect(judged.length).toBeGreaterThan(0)
     expect(judged.every(row => row.step_id === null)).toBe(true)
     const normalWarmed = assertWarmPrefix(live.trace, 'normal baseline')
-    const readOnlyWarmed = assertWarmPrefix(live.trace, 'read-only baseline')
+    assertWarmPrefix(live.trace, 'read-only baseline')
     assertReuse(live.trace, normalWarmed, openedGoal, '开启目标首笔')
-    assertReuse(live.trace, normalWarmed, beforeExit[0], '进入计划首笔')
-    assertReuse(live.trace, normalWarmed, afterExit, '退出计划首笔')
-    assertReuse(live.trace, readOnlyWarmed, restored, '只读恢复首笔')
-    assertReuse(live.trace, readOnlyWarmed, live.trace.find(row => row.label === 'restore follow-up' && row.purpose === 'main')!, '恢复编辑后追问')
+    assertHit(live.trace.filter(row => row.label === 'restore follow-up' && row.purpose === 'main'))
   })
 })
 
@@ -332,7 +333,7 @@ test('48 真实 MCP 链路逐笔复算 SQLite 和网页电表', async ({ page },
         model: row.model, provider: row.provider, api: row.api, input: row.input_tokens, output: row.output_tokens,
         read: row.cache_read_tokens, write: row.cache_write_tokens,
       }))).toEqual(wire.filter(row => row.purpose === purpose).map(({ model, input, output, read, write }) =>
-        ({ model, provider: 'deepseek', api: 'anthropic-messages', input, output, read, write })))
+        ({ model, provider: 'deepseek', api: 'openai-completions', input, output, read, write })))
       expect(rows.filter(row => row.purpose === purpose).map(row => row.stop_reason))
         .toEqual(live.trace.filter(row => row.purpose === purpose).map(row => row.outcome))
     }

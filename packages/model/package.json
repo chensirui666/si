@@ -7,6 +7,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./selection": {
+      "types": "./dist/selection.d.ts",
+      "default": "./dist/selection.js"
     }
   },
   "scripts": {
@@ -15,8 +19,11 @@
   },
   "dependencies": {
     "@agent-learning/credentials": "0.1.0",
-    "@earendil-works/pi-ai": "1.5.2",
+    "@earendil-works/pi-ai": "1.8.0",
     "openai": "7.50.0",
     "typebox": "1.3.27"
+  },
+  "devDependencies": {
+    "undici": "8.12.3"
   }
 }

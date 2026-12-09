@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import type { ConversationSnapshot, ConversationUpdate, SessionSummary, WorkspacePick } from '@agent-learning/server/protocol'
 import { expect, type Page } from '@playwright/test'
 import { WebSocket } from 'ws'
+import { backendEnvironment } from './backend-environment'
 
 const webDirectory = fileURLToPath(new URL('../..', import.meta.url))
 const fixturePath = fileURLToPath(new URL('./server-fixture.mjs', import.meta.url))
@@ -59,7 +60,7 @@ function waitForStart(child: ChildProcess): Promise<Started> {
 
 export async function startBackend(secretPath: string, port = 0, modelBaseURL = '', vitePort?: number, modelClock = false) {
   const child = fork(fixturePath, [String(port), secretPath, vitePort ? String(vitePort) : ''], {
-    env: { ...process.env, TMPDIR: dirname(secretPath), AGENT_LEARNING_E2E_MODEL_BASE_URL: modelBaseURL, AGENT_LEARNING_E2E_MODEL_CLOCK: modelClock ? '1' : '' },
+    env: backendEnvironment(dirname(secretPath), modelBaseURL, modelClock),
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   })
   try { return { child, result: await waitForStart(child) } }
@@ -152,7 +153,7 @@ export async function saveKey(page: Page, key: string) {
   await expect(dialog.getByLabel('API Key', { exact: true })).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(dialog).not.toBeVisible()
-  await expect(page.getByRole('combobox', { name: '模型', exact: true })).toHaveText('DeepSeek Flash')
+  await expect(page.getByRole('combobox', { name: '模型', exact: true })).toHaveText('DeepSeek V4.1 Flash')
 }
 
 export async function authorize(page: Page, url: string) {

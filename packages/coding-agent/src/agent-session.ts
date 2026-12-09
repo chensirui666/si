@@ -1,3 +1,4 @@
+import type { ModelInteractionErrorCode } from '@agent-learning/model/selection'
 import { applyGoalVerdict, goalArgument, goalCheck, goalConclusionText, goalView, judgeGoal, type GoalControlInput, type GoalRecord, type GoalRun, type GoalWork } from './goals.js'
 import { Check } from 'typebox/value'
 import { CODEMODE_TOOL, createCodeModeTool } from './codemode.js'
@@ -6,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { Agent } from '@agent-learning/agent'
 import type { AgentEvent, AgentRunInput } from '@agent-learning/agent'
-import { IMAGE_BUDGET_BYTES, defaultSelection, estimateContextTokens as estimateModelContextTokens, findModel, omittedToolImageIndexes, sameSelection, stream } from '@agent-learning/model'
+import { IMAGE_BUDGET_BYTES, cleanupSessionResources, createModelStream, defaultSelection, discoverModels, estimateContextTokens as estimateModelContextTokens, findModel, isAvailableModelSelection, isLegacyModelSelection, omittedToolImageIndexes, sameSelection, stream, type ModelRegistry } from '@agent-learning/model'
 import type { AssistantMessage, ContextEstimate, JsonObject, ModelContext, ModelDiscovery, ModelEvent, ModelInfo, ModelSelection, ModelStreamOptions, ReasoningEffort, ToolResultMessage } from '@agent-learning/model'
 import { ToolResultRetention } from './tool-result-retention.js'
 import { getBashCapture } from './tool-runtime.js'
@@ -108,7 +109,7 @@ const capacityError = '当前模型容量不足，无法继续这轮，请切换
 const staleSelection = '模型设置已更新，请确认后再发送。'
 
 export class SessionSubmitError extends Error {
-  constructor(readonly code: 'invalid' | 'busy' | 'closed' | 'model_selection_changed', message: string) { super(message) }
+  constructor(readonly code: 'invalid' | 'busy' | 'closed' | 'model_selection_changed', message: string, readonly errorCode?: ModelInteractionErrorCode) { super(message) }
 }
 
 function isFileOperation(detail: unknown): detail is NonNullable<ConversationMessage['fileOperation']> {
@@ -144,6 +145,7 @@ export class AgentSession {
   private readonly handled = new Map<string, { input: SubmissionInput; result: SubmissionHandled }>()
   private readonly approvedPlans = new Map<string, SubmissionAccepted>()
   private readonly selectionNotifications = new Set<Promise<void>>()
+  private readonly modelStream: typeof stream
   private titleRequest?: { controller: AbortController; pending: Promise<void> }
   private readonly omittedToolImageResults = new Set<string>()
   private readonly state: ConversationSnapshot = { seq: 0, permissionMode: 'normal', messages: [], running: null, activeContent: [], compactions: [], contextUsage: null }
@@ -179,6 +181,7 @@ export class AgentSession {
     extensions?: readonly ExtensionEntry[]
     reportExtensionError?: (message: string, error: unknown) => void
     permissionMode?: PermissionMode
+    modelRegistry?: ModelRegistry
     stream?: typeof stream
     titleStream?: typeof stream
     onTitleChanged?: () => void
@@ -199,10 +202,11 @@ export class AgentSession {
     pluginSkills?(): ReturnType<PluginManager['skillSnapshot']> | undefined
     globalContextDirectory?: string
     resolveDirectory: () => Promise<string>
-    discoverModels?: typeof import('@agent-learning/model').discoverModels
+    discoverModels?: () => Promise<ModelDiscovery>
     compaction?: { triggerTokens: number; keepRecentTokens: number }
     memory?: { store: MemoryStore; settings: () => Promise<MemorySettings> }
   }) {
+    this.modelStream = options.stream ?? (options.modelRegistry ? createModelStream(options.modelRegistry) : stream)
     this.sessionId = options.persistence?.summary.id ?? options.sessionId ?? randomUUID()
     this.toolResultRetention = new ToolResultRetention(options.toolResultsRoot)
     if (options.extensions?.length) this.runtime = new ExtensionRuntime(options.extensions, options.reportExtensionError)
@@ -284,7 +288,7 @@ export class AgentSession {
       const path = cwd ?? await this.options.resolveDirectory()
       this.cwd = path
       const selection = this.state.modelSelection
-      const selected = model ?? (selection && findModel(selection.modelId, selection.provider))
+      const selected = model ?? (selection && this.findSelection(selection))
       if (selected && selection && !model) selected.defaultReasoningEffort = selection.reasoningEffort
       const ctx = this.extensionContext(path, selected, signal)
       const reserved = [...defaultTools, ...this.options.tools?.(path, this.fileVersions) ?? []].map(tool => tool.name)
@@ -301,7 +305,18 @@ export class AgentSession {
     }).finally(() => { this.initializing = undefined; this.options.onActivityChanged?.() })
   }
 
-  selectModel(selection: ModelSelection) {
+  selectModel(selection: ModelSelection): void | Promise<void> {
+    if (!this.options.modelRegistry) return this.saveSelection(selection)
+    const selected = { ...selection, directoryVersion: 1 as const }
+    return this.modelDirectory()!.then(directory => {
+      if (!isAvailableModelSelection(selected, directory.models)) {
+        throw new SessionSubmitError('invalid', '当前模型或推理强度不可用，请重新选择', 'model_reselection_required')
+      }
+      return this.saveSelection(selected)
+    })
+  }
+
+  private saveSelection(selection: ModelSelection) {
     if (this.closed) throw new SessionSubmitError('closed', '服务正在关闭')
     const previous = this.state.modelSelection
     const storage = this.options.persistence
@@ -311,7 +326,7 @@ export class AgentSession {
     this.publish({ type: 'selection', selection })
     const initializing = this.initialize()
     if (initializing && !sameSelection(previous, selection)) {
-      const model = findModel(selection.modelId, selection.provider)
+      const model = this.findSelection(selection)
       if (!model) return
       model.defaultReasoningEffort = selection.reasoningEffort
       const previousNotifications = [...this.selectionNotifications]
@@ -320,7 +335,7 @@ export class AgentSession {
         if (!this.cwd || this.closed) return
         const ctx = this.extensionContext(this.cwd, model)
         if (previous?.modelId !== selection.modelId || previous?.provider !== selection.provider) {
-          const previousModel = previous && findModel(previous.modelId, previous.provider)
+          const previousModel = previous && this.findSelection(previous)
           if (previousModel) previousModel.defaultReasoningEffort = previous?.reasoningEffort
           await this.runtime!.emit('model_select', { model, previousModel, source: 'set' }, ctx)
         }
@@ -487,7 +502,7 @@ export class AgentSession {
     return this.submitUserInput(input)
   }
 
-  private submitUserInput(input: SubmissionInput, question?: UserQuestionBatch): Promise<SubmissionResult | SubmissionPending> {
+  private async submitUserInput(input: SubmissionInput, question?: UserQuestionBatch): Promise<SubmissionResult | SubmissionPending> {
     const id = input?.clientMessageId
     const previous = this.pending.get(id)
     if (previous) {
@@ -500,35 +515,58 @@ export class AgentSession {
       || this.submitting && this.submitting.input.clientMessageId === id) return this.submitMessage(input)
     const duplicate = this.replay(input, runSelection(input), false)
     if (duplicate) return Promise.resolve(duplicate)
-    const running = this.state.running
-    const queued = this.queued().length > 0
-    if (!question && !this.runAdmissionBusy && !queued && this.state.plan?.state !== 'review') {
+    if (!question && !this.runAdmissionBusy && !this.queued().length && this.state.plan?.state !== 'review') {
       return this.submitMessage(input)
     }
-    const canSteer = this.canSteer()
-    const steer = input.mode === 'steer' && (canSteer || !running && queued || question && this.state.plan?.state === 'review')
-    const item = this.enqueue(input, steer ? 'steering' : 'queued', question)
+    const targetRunId = input.mode === 'steer' ? this.state.running?.runId : undefined
+    const stillSteering = () => targetRunId !== undefined && this.state.running?.runId === targetRunId && this.canSteer()
+    let queuedSelection = runSelection(input)
+    if (this.options.modelRegistry) {
+      const directory = await this.modelDirectory()
+      if (this.closed || this.queueFrozen) throw new SessionSubmitError('closed', '服务正在关闭')
+      if (this.groupStopping) throw new SessionSubmitError('busy', '会话正在停止')
+      const queuedAgain = this.pending.get(id)
+      if (queuedAgain) {
+        this.checkReplay(queuedAgain.input, input, runSelection(input))
+        return this.pendingReceipt(queuedAgain)
+      }
+      if (this.submitting?.input.clientMessageId === id) return this.submitMessage(input)
+      const replay = this.replay(input, runSelection(input), false)
+      if (replay) return replay
+      if (!stillSteering()) {
+        if (targetRunId !== undefined) queuedSelection = this.state.modelSelection ?? queuedSelection
+        this.checkModelSelection(input, queuedSelection, directory)
+      }
+    }
+    const steer = input.mode === 'steer' && (stillSteering() || targetRunId === undefined
+      && (!this.state.running && this.queued().length > 0 || question && this.state.plan?.state === 'review'))
+    const item = this.enqueue(input, steer ? 'steering' : 'queued', question, { queuedSelection })
     if (!steer && input.mode === 'steer' && this.controller?.signal.aborted) this.resumeAfterAbort = true
     if (!this.runAdmissionBusy) void this.drainQueue(true)
     return Promise.resolve(this.pendingReceipt(item))
   }
 
   private enqueue(input: SubmissionInput, status: 'queued' | 'steering', question?: UserQuestionBatch,
-    agentSource?: AgentInputSource, targetRunId?: string) {
+    { agentSource, targetRunId, queuedSelection = runSelection(input) }: {
+      agentSource?: AgentInputSource; targetRunId?: string; queuedSelection?: ModelSelection
+    } = {}) {
     if (!input || typeof input.clientMessageId !== 'string' || !input.clientMessageId.trim() || input.clientMessageId.length > 128
       || typeof input.text !== 'string' || !input.text.trim() && !input.attachmentIds?.length
       || typeof input.modelId !== 'string' || !input.provider && input.modelId !== 'deepseek-flash') {
       throw new SessionSubmitError('invalid', '请提交有效原文、支持的模型和临时编号')
     }
-    this.submissionModel(runSelection(input))
+    const model = status === 'steering' && this.canSteer() ? this.model : this.submissionModel(queuedSelection)
     const attachments = [...new Set(input.attachmentIds)].map(id => {
       const attachment = this.options.persistence!.store.pendingAttachment(id, { sessionId: this.sessionId }, Date.now() - ATTACHMENT_TTL_MS)
       if (!attachment) throw new SessionSubmitError('invalid', '附件不可用或已经用于另一条消息。')
       return attachment
     })
+    if (this.options.modelRegistry && !model?.supportsImages && attachments.some(attachment => attachment.mediaType !== 'text/plain')) {
+      throw new SessionSubmitError('invalid', '当前模型不支持图片。请更换模型或移除图片。', 'model_image_unsupported')
+    }
     if (status === 'steering' && this.canSteer()) this.checkSteeringAttachments(attachments)
     const item: PendingSubmission = {
-      input: structuredClone(input), text: input.text, status, acceptedSeq: this.state.seq + 1,
+      input: structuredClone(this.options.modelRegistry ? { ...input, directoryVersion: 1 } : input), text: input.text, status, acceptedSeq: this.state.seq + 1,
       ...(attachments.length && { attachments }),
       ...(agentSource && { agentSource }), ...(targetRunId && { targetRunId }),
     }
@@ -581,8 +619,10 @@ export class AgentSession {
   }
 
   private checkSteeringAttachments(attachments?: PendingSubmission['attachments']) {
-    if (!this.model?.supportsImages && attachments?.some(attachment => attachment.mediaType !== 'text/plain')) {
-      throw new SessionSubmitError('invalid', '当前任务使用的模型不支持图片，图片消息可在下一轮发送。')
+    const running = this.model
+    const model = running && (this.options.modelRegistry?.findModel(running.provider, running.id) ?? running)
+    if (!model?.supportsImages && attachments?.some(attachment => attachment.mediaType !== 'text/plain')) {
+      throw new SessionSubmitError('invalid', '当前任务使用的模型不支持图片。请移除图片，或更换模型后在下一轮发送。', 'model_image_unsupported')
     }
   }
 
@@ -751,7 +791,13 @@ export class AgentSession {
     const controller = new AbortController()
     const task = Promise.resolve().then(async () => {
       if (controller.signal.aborted) return
-      const model = this.submissionModel(runSelection(run))
+      const selection = runSelection(run)
+      const directory = await this.modelDirectory()
+      if (this.options.modelRegistry && directory && !isAvailableModelSelection(selection, directory.models)) {
+        throw new SessionSubmitError('invalid', '当前模型或推理强度不可用，请重新选择', 'model_reselection_required')
+      }
+      if (controller.signal.aborted) return
+      const model = this.submissionModel(selection)
       const runs = new Map([...this.storedRuns.values()].map(item => [item.id, item]))
       const history: ConversationMessage[] = []
       let owner: StoredRun | undefined
@@ -834,8 +880,11 @@ export class AgentSession {
       this.publishInteraction()
     }
     try {
-      const { provider, modelId, reasoningEffort } = this.state.modelSelection ?? runSelection(item.input)
-      const result = await this.submitMessage({ ...item.input, provider, modelId, reasoningEffort, text: item.text }, undefined, false, undefined, item)
+      const selection = this.state.modelSelection ?? runSelection(item.input)
+      const result = await this.submitMessage({
+        ...item.input, ...selection, reasoningEffort: selection.reasoningEffort,
+        directoryVersion: selection.directoryVersion, text: item.text,
+      }, undefined, false, undefined, item)
       if (result.kind === 'handled') {
         const handled = { ...item, status: 'deleted' as const, receipt: result }
         this.save({ pending: [handled] })
@@ -924,7 +973,7 @@ export class AgentSession {
       return { kind: 'closed', replyId }
     }
     const selection = this.state.modelSelection
-    if (!selection) throw new SessionSubmitError('invalid', '当前模型不可用，请重新选择')
+    if (!selection) throw new SessionSubmitError('invalid', '当前模型不可用，请重新选择', 'model_reselection_required')
     const late = { ...batch, status: 'answered' as const, answers, replyId, replyKind: 'late' as const }
     await this.submitUserInput({
       ...selection, clientMessageId: 'question:' + id, mode: 'steer',
@@ -1035,9 +1084,13 @@ export class AgentSession {
     const { signal } = controller
     const agentSource = delegated?.source ?? queued?.agentSource
     const cwd = await this.options.resolveDirectory()
-    const directory = await this.options.discoverModels?.()
+    const directory = await this.modelDirectory()
     this.checkPreparing(signal)
-    this.checkModelSelection(input, selection, directory, Boolean(agentSource))
+    this.checkModelSelection(input, selection, directory, Boolean(agentSource), scheduled)
+    if (this.options.modelRegistry) {
+      model = this.submissionModel(selection)
+      selection = { ...selection, directoryVersion: 1 }
+    }
     if (!this.model && this.sample && this.options.memory) {
       await this.loadMemorySettings()
       this.checkPreparing(signal)
@@ -1107,7 +1160,8 @@ export class AgentSession {
     this.checkPreparing(signal)
     this.configure(cwd, this.availableTools(tools, !approvedPlanId && (planArgument !== undefined || Boolean(this.state.plan)), scheduled), files, skills)
     if (manual) {
-      this.checkModelSelection(input, selection, directory)
+      this.checkModelSelection(input, selection, this.options.modelRegistry ? await this.modelDirectory() : directory)
+      this.checkPreparing(signal)
       const record = this.newCompaction('manual', input.clientMessageId)
       const running = { kind: 'compaction' as const, runId: record.id, phase: 'compaction' as const }
       const run = this.saveStart(input, selection, record.id, 'compaction', { compaction: record })
@@ -1165,7 +1219,8 @@ export class AgentSession {
         !agentSource || Boolean(delegated && storage?.summary.subagent))
       if (storage?.summary.subagent) await subagents?.authorizeRole(storage.summary)
       this.checkPreparing(signal)
-      this.checkModelSelection(input, selection, directory, Boolean(agentSource))
+      this.checkModelSelection(input, selection, this.options.modelRegistry ? await this.modelDirectory() : directory, Boolean(agentSource), scheduled)
+      this.checkPreparing(signal)
       if (goalWork && (!this.matchesGoalWork(goalWork) || this.queued().length)) {
         throw new SessionSubmitError('busy', '当前目标工作已变更，或有用户消息优先处理。')
       }
@@ -1288,7 +1343,7 @@ export class AgentSession {
         try { await access(files.path(id)) }
         catch { throw new SessionSubmitError('invalid', '附件文件不可读取，请重新上传。') }
         if (attachment.mediaType !== 'text/plain') {
-          if (!model.supportsImages) throw new SessionSubmitError('invalid', '当前模型不支持图片。请更换模型或移除图片。')
+          if (!model.supportsImages) throw new SessionSubmitError('invalid', '当前模型不支持图片。请更换模型或移除图片。', 'model_image_unsupported')
           try { bytes += files.image(attachment.id).data.length }
           catch { throw new SessionSubmitError('invalid', '附件图片不可读取，请重新上传。') }
           if (bytes > IMAGE_BUDGET_BYTES) throw new SessionSubmitError('invalid', '本轮图片总量超过模型请求上限，请减少图片。')
@@ -1316,9 +1371,10 @@ export class AgentSession {
   private startTitle(model: ModelInfo, text: string, fallback: string) {
     const storage = this.options.persistence!
     if (!storage.first) this.options.onTitleChanged?.()
-    if (!this.options.titleStream || !text.trim()) return
+    const titleStream = this.options.titleStream ?? (this.options.modelRegistry && this.modelStream)
+    if (!titleStream || !text.trim()) return
     const controller = new AbortController()
-    const pending = generateSessionTitle(this.auxiliaryStream('title', undefined, this.options.titleStream), model, text, controller.signal).then(title => {
+    const pending = generateSessionTitle(this.auxiliaryStream('title', undefined, titleStream), model, text, controller.signal).then(title => {
       if (!title || title === fallback || controller.signal.aborted) return
       if (storage.store.save(storage.summary.id, { name: { value: title, expected: fallback } })) {
         this.options.onTitleChanged?.()
@@ -1331,28 +1387,45 @@ export class AgentSession {
     this.options.onActivityChanged?.()
   }
 
+  private findSelection(selection: ModelSelection): ModelInfo | undefined {
+    if (this.options.modelRegistry) {
+      if (isLegacyModelSelection(selection)) return undefined
+      return this.options.modelRegistry.findModel(selection.provider, selection.modelId)
+    }
+    return findModel(selection.modelId, selection.provider)
+  }
+
+  private modelDirectory() {
+    return this.options.discoverModels?.() ?? (this.options.modelRegistry && discoverModels(this.options.modelRegistry))
+  }
+
   private submissionModel(selection: ModelSelection): ModelInfo {
-    const model = findModel(selection.modelId, selection.provider)
-    if (!model) throw new SessionSubmitError('invalid', '当前模型不可用，请重新选择')
+    const model = this.options.modelRegistry
+      ? this.options.modelRegistry.findModel(selection.provider, selection.modelId) : this.findSelection(selection)
+    if (!model) throw new SessionSubmitError('invalid', '当前模型不可用，请重新选择', 'model_reselection_required')
     if (model.reasoningEfforts
       ? !selection.reasoningEffort || !model.reasoningEfforts.includes(selection.reasoningEffort) : selection.reasoningEffort !== undefined) {
-      throw new SessionSubmitError('invalid', '所选模型不支持此推理强度')
+      throw new SessionSubmitError('invalid', '所选模型的推理强度已不可用，请重新选择', 'model_reselection_required')
     }
     return model
   }
 
-  private auxiliaryStream(purpose: Exclude<ModelRequestPurpose, 'main'>, runId?: string, upstream = this.options.stream ?? stream): typeof stream {
-    const sessionId = purpose + ':' + randomUUID()
+  private auxiliaryStream(purpose: Exclude<ModelRequestPurpose, 'main'>, runId?: string, upstream = this.modelStream): typeof stream {
     const save: NonNullable<ModelStreamOptions['onRequestProgress']> = request =>
       { this.options.persistence?.store.saveModelRequest(this.sessionId, { ...request, purpose, runId }) }
-    return (model, context, options) => upstream(model, context, {
-      ...options, sessionId, cacheRetention: 'none',
-      onRequestProgress: save,
-      onRequestSettled: request => {
-        try { this.options.persistence?.store.saveModelRequest(this.sessionId, { ...request, purpose, runId }) }
-        catch { console.error('无法保存辅助模型调用明细') }
-      },
-    })
+    return (model, context, options) => {
+      const sessionId = purpose + ':' + randomUUID()
+      const events = upstream(model, context, {
+        ...options, sessionId, cacheRetention: 'none',
+        onRequestProgress: save,
+        onRequestSettled: request => {
+          try { this.options.persistence?.store.saveModelRequest(this.sessionId, { ...request, purpose, runId }) }
+          catch { console.error('无法保存辅助模型调用明细') }
+        },
+      })
+      void events.result().finally(() => cleanupSessionResources(sessionId)).catch(() => undefined)
+      return events
+    }
   }
 
   private mainRequestObservers(runId: string, stepId: string): Pick<ModelStreamOptions, 'onRequestProgress' | 'onRequestSettled'> {
@@ -1384,16 +1457,25 @@ export class AgentSession {
     }
   }
 
-  private checkModelSelection(input: SubmissionInput, selection: ModelSelection, directory?: ModelDiscovery, delegated = false) {
+  private checkModelSelection(input: SubmissionInput, selection: ModelSelection, directory?: ModelDiscovery, delegated = false, scheduled = false) {
     const storedDefault = this.options.persistence?.store.getDefaultSelection()
     const fallback = directory?.defaultSelection
+    if (this.options.modelRegistry && directory) {
+      const current = this.state.modelSelection ?? (delegated || scheduled ? selection
+        : storedDefault && isAvailableModelSelection(storedDefault, directory.models) ? storedDefault : fallback)
+      if (!current || !isAvailableModelSelection(current, directory.models)) {
+        throw new SessionSubmitError('invalid', '当前模型或推理强度不可用，请重新选择', 'model_reselection_required')
+      }
+      if (!sameSelection(selection, current)) throw new SessionSubmitError('model_selection_changed', staleSelection)
+      return
+    }
     const current = this.state.modelSelection ?? (delegated ? selection : storedDefault ?? fallback)
     const legacyUnconfigured = !input.provider && !current && !directory?.models.length
     if (!legacyUnconfigured && (directory || current) && !sameSelection(selection, current)) {
       throw new SessionSubmitError('model_selection_changed', staleSelection)
     }
     if (!legacyUnconfigured && directory && !directory.models.some(item => item.provider === selection.provider && item.id === selection.modelId)) {
-      throw new SessionSubmitError('invalid', '当前模型不可用，请重新选择')
+      throw new SessionSubmitError('invalid', '当前模型不可用，请重新选择', 'model_reselection_required')
     }
   }
 
@@ -1550,7 +1632,11 @@ export class AgentSession {
       this.options.attachments, hiddenPath, this.state.nestedToolCalls, retainBoundary, activeApproval)
     const context: ModelContext = {
       ...this.configuration, messages: messages(),
-      ...(this.state.running?.kind === 'task' && { currentUserMessageId: this.state.running.runId }),
+      ...(running?.kind === 'task' && {
+        currentUserMessageId: running.runId,
+        currentTurnUserMessageIds: [running.runId, ...history.flatMap(entry =>
+          entry.runId === running.runId && entry.message.role === 'user' ? [entry.id] : [])],
+      }),
       omittedToolImageResults: this.omittedToolImageResults,
     }
     const model = this.model
@@ -1607,7 +1693,7 @@ export class AgentSession {
   private meterModel() {
     const selection = this.state.modelSelection
     if (!selection || this.model && sameSelection(defaultSelection(this.model), selection)) return this.model
-    const model = findModel(selection.modelId, selection.provider)
+    const model = this.findSelection(selection)
     if (model) model.defaultReasoningEffort = selection.reasoningEffort
     return model
   }
@@ -2280,7 +2366,7 @@ export class AgentSession {
     }
 
     let preview: Pick<ConversationSnapshot, 'messages' | 'activeContent'> | undefined
-    const upstream = this.options.stream ?? stream
+    const upstream = this.modelStream
     const submitSteering: typeof stream = (model, context, options) => {
       signal.throwIfAborted()
       this.planningStep = roundPlanning
@@ -2881,7 +2967,7 @@ export class AgentSession {
     const selection = this.state.modelSelection
     if (!selection) return { status }
     this.enqueue({ ...selection, clientMessageId, text, ...(steering && { mode: 'steer' }) },
-      steering ? 'steering' : 'queued', undefined, source, steering ? runId : undefined)
+      steering ? 'steering' : 'queued', undefined, { agentSource: source, targetRunId: steering ? runId : undefined })
     if (!steering && status === 'stopping') this.resumeAfterAbort = true
     if (!steering && !this.state.running && !this.submitting) void this.drainQueue(!this.queuePaused)
     return { status: 'accepted' as const, runId: steering ? runId : undefined }
@@ -2968,6 +3054,6 @@ export class AgentSession {
       if (this.cwd && this.runtime?.has('session_shutdown')) {
         await this.runtime.emit('session_shutdown', { reason }, this.extensionContext(this.cwd, this.model))
       }
-    })()
+    })().finally(() => cleanupSessionResources(this.sessionId))
   }
 }

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { completionsFixture } from './completions-fixture.js'
 import { createModelStream, findModel } from '@agent-learning/model'
 import type { ModelEvent, ModelFailureInfo } from '@agent-learning/model'
 import { withModelRetry } from '../src/model-retry.js'
@@ -135,18 +136,9 @@ it('splits waits beyond the runtime timer limit without moving the deadline', as
 it('recovers a real adapter request error in the same step', async () => {
   vi.useFakeTimers()
   vi.spyOn(Math, 'random').mockReturnValue(0.5)
-  const frames = [
-    { type: 'message_start', message: { id: 'retry-success', model: model.id, content: [], usage: {} } },
-    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
-    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok' } },
-    { type: 'content_block_stop', index: 0 },
-    { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
-    { type: 'message_stop' },
-  ]
   const fetcher = vi.fn<typeof fetch>()
     .mockRejectedValueOnce(new Error('unknown request error'))
-    .mockImplementation(async () => new Response(frames.map(frame => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(''),
-      { headers: { 'content-type': 'text/event-stream' } }))
+    .mockImplementation(async () => completionsFixture('ok'))
   const report = vi.fn()
   const adapter = createModelStream({ readApiKey: async () => 'controlled' }, { fetch: fetcher })
   const context = { messages: [{ role: 'user' as const, content: 'same input', timestamp: 1 }] }
@@ -158,7 +150,7 @@ it('recovers a real adapter request error in the same step', async () => {
   await vi.advanceTimersByTimeAsync(1)
   await collect
   expect(fetcher).toHaveBeenCalledTimes(2)
-  expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/anthropic/v1/messages', '/anthropic/v1/messages'])
+  expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/chat/completions', '/chat/completions'])
   expect(fetcher.mock.calls[0][1]?.body).toEqual(fetcher.mock.calls[1][1]?.body)
   expect(await response.result()).toMatchObject({ stopReason: 'stop', content: [{ type: 'text', text: 'ok' }] })
 })

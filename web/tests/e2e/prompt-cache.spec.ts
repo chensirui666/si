@@ -7,17 +7,13 @@ import { openSession, ready, seedSession } from './test-utils'
 import type { RequestRow } from './prompt-cache-utils'
 
 test('23/34/35/37/40/42/43 重试、工具续步、模型切换与重启连续记账', async ({ page }) => {
-  const routes: { purpose: string; session: string | null }[] = []
   let goalAttempts = 0
   const app = await cacheTestServer({ fetch: async (url, init) => {
     const request = fixtureRequest(url, String(init?.body))
     const opening = String(request.messages[0]?.content)
-    const headers = new Headers(init?.headers)
-    const session = headers.get('x-deepseek-harness-session-id')
     const purpose = opening.startsWith('GOAL_VERDICT') ? 'goal-judge'
       : opening.startsWith('Use only the first user message') ? 'title'
       : opening.startsWith('You summarize conversation history for a coding agent.') ? 'compaction' : 'main'
-    routes.push({ purpose, session })
     if (purpose === 'goal-judge') {
       const { results } = JSON.parse(String(request.messages.at(-1)?.content))
       expect(results).toContainEqual(expect.objectContaining({ tool: 'read', failed: false, output: expect.stringContaining('verified') }))
@@ -38,14 +34,15 @@ test('23/34/35/37/40/42/43 重试、工具续步、模型切换与重启连续�
     }
     goalAttempts++
     if (goalAttempts === 1) {
-      const start = { type: 'message_start', message: { id: 'failed', type: 'message', role: 'assistant', model: request.model, content: [],
-        usage: { input_tokens: 16, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 4 } } }
-      const error = { type: 'error', error: { type: 'api_error', message: 'Internal server error' } }
-      return new Response([start, error].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), eventStream)
+      const usage = { id: 'failed', object: 'chat.completion.chunk', model: request.model, choices: [],
+        usage: { prompt_tokens: 20, completion_tokens: 3, total_tokens: 23,
+          prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 4 } } }
+      const error = { error: { type: 'server_error', message: 'Internal server error' } }
+      return new Response([usage, error].map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), eventStream)
     }
     if (goalAttempts === 2) return fixtureReply(url, { tool_calls: [{ index: 0, id: 'read-proof', type: 'function',
       function: { name: 'read', arguments: '{"path":"proof.txt"}' } }] }, 'tool_calls', {
-      usage: { prompt_tokens: 80, completion_tokens: 20, total_tokens: 100, prompt_cache_hit_tokens: 60, cache_write_tokens: 0 },
+      usage: { prompt_tokens: 80, completion_tokens: 20, total_tokens: 100, prompt_tokens_details: { cached_tokens: 60, cache_write_tokens: 0 } },
     })
     return fixtureReply(url, { content: 'The file was read, and its proof is verified.' }, 'stop', {
       usage: { prompt_tokens: 50, completion_tokens: 30, total_tokens: 80 },
@@ -77,10 +74,6 @@ test('23/34/35/37/40/42/43 重试、工具续步、模型切换与重启连续�
     ])
     expect(new Set(main.map(row => row.step_id)).size).toBe(2)
     expect(new Set(main.map(row => row.run_id)).size).toBe(1)
-    expect(routes.filter(row => row.purpose === 'main').map(row => row.session)).toEqual([first, first, first])
-    const auxiliary = routes.filter(row => row.purpose !== 'main').map(row => row.session)
-    expect(auxiliary).not.toContain(first)
-    expect(new Set(auxiliary).size).toBe(3)
     const usage = await readCacheUsage(observed, first)
     expect(usage).toMatchObject({ turns: 1, steps: 2, requests: 3, inputTokens: 150, outputTokens: 53, cacheReadTokens: 60,
       cacheWriteTokens: 4, cacheHitRate: 0.6, cacheCoverage: { requests: 2, inputTokens: 100 },
@@ -100,7 +93,7 @@ test('23/34/35/37/40/42/43 重试、工具续步、模型切换与重启连续�
     await verify()
     const second = await seedSession(page, observed, workspaceId)
     await submitCacheChat(page, observed, 'Second session')
-    expect(routes.filter(row => row.purpose === 'main').at(-1)?.session).toBe(second)
+    expect(await readCacheUsage(observed, second)).toMatchObject({ turns: 1, requests: 1 })
     await expect(cachePanel(page)).toBeVisible()
     await expect(cacheSummary(page)).toContainText('1 轮 · 1 步')
     await expect(cacheMetric(page, '总输入 token')).toHaveText('200')
@@ -134,7 +127,7 @@ test('23/34/35/37/40/42/43 重试、工具续步、模型切换与重启连续�
     expect(await readCacheUsage(observed, first)).toMatchObject({ turns: 2, steps: 3, requests: 4, inputTokens: 350 })
     await app.stop()
     expect(app.requests(first).filter(row => row.purpose === 'main').map(row => [row.model, row.api])).toEqual([
-      ['deepseek-flash', 'anthropic-messages'], ['deepseek-flash', 'anthropic-messages'], ['deepseek-flash', 'anthropic-messages'],
+      ['deepseek-flash', 'openai-completions'], ['deepseek-flash', 'openai-completions'], ['deepseek-flash', 'openai-completions'],
       ['deepseek-v4-pro', 'openai-completions'],
     ])
   } finally { await app.close() }

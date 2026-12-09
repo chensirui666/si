@@ -50,7 +50,7 @@ export function ModelPicker({ discovery, selection, model, disabled, placeholder
             aria-pressed={selection?.provider === item.provider && selection.modelId === item.id}
             onClick={() => {
               popover.current?.hidePopover()
-              onSelect({ provider: item.provider, modelId: item.id,
+              onSelect({ provider: item.provider, modelId: item.id, directoryVersion: 1,
                 ...(item.defaultReasoningEffort && { reasoningEffort: item.defaultReasoningEffort }) })
             }}>{item.name}
             {discovery?.models.some(other => other.provider === item.provider && other.id !== item.id && other.name === item.name)

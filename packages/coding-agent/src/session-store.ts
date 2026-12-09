@@ -234,8 +234,8 @@ export class SessionWriteError extends Error {
 
 export class SessionReadError extends Error {}
 
-export function runSelection(run: Pick<RunRecord, 'provider' | 'modelId' | 'reasoningEffort'>): ModelSelection {
-  return run.provider ? { provider: run.provider, modelId: run.modelId, reasoningEffort: run.reasoningEffort }
+export function runSelection(run: Pick<RunRecord, 'provider' | 'modelId' | 'reasoningEffort' | 'directoryVersion'>): ModelSelection {
+  return run.provider ? { provider: run.provider, modelId: run.modelId, reasoningEffort: run.reasoningEffort, ...(run.directoryVersion === 1 && { directoryVersion: 1 }) }
     : { provider: 'deepseek', modelId: run.modelId, reasoningEffort: 'high' }
 }
 
@@ -278,6 +278,7 @@ function isCount(value: unknown): value is number { return typeof value === 'num
 function validModelSelection(value: unknown): value is ModelSelection {
   return object(value) && typeof value.provider === 'string' && !!value.provider && typeof value.modelId === 'string' && !!value.modelId
     && (value.reasoningEffort === undefined || typeof value.reasoningEffort === 'string')
+    && (value.directoryVersion === undefined || value.directoryVersion === 1)
 }
 
 const sha256Hex = /^[a-f0-9]{64}$/
@@ -792,6 +793,12 @@ export class SessionStore {
       if (this.uncertain) throw new Error('Commit state unknown')
       return this.readSelection('')
     } catch (error) { throw new SessionReadError('无法读取默认模型选择，请重试', { cause: error }) }
+  }
+
+  hasLegacyModelSelections(): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM model_selections
+      WHERE json_extract(data, '$.provider') IN ('qwen', 'zai')
+        AND json_extract(data, '$.directoryVersion') IS NULL LIMIT 1`).get()
   }
 
   private readSelection(scope: string): ModelSelection | undefined {

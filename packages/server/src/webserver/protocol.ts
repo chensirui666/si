@@ -86,6 +86,8 @@ type SubscriptionTarget = { sessionId: string; subscriptionId: string }
 export type ClientFrame =
   | ({ type: 'subscribe' } & SubscriptionTarget)
   | { type: 'unsubscribe'; subscriptionId: string }
+  | { type: 'subscribe_model_oauth'; loginId: string }
+  | { type: 'unsubscribe_model_oauth'; loginId: string }
   | { type: 'ping'; probeId: string }
 
 export type ServerFrame =
@@ -93,6 +95,8 @@ export type ServerFrame =
   | ({ type: 'update'; update: ConversationUpdate } & SubscriptionTarget)
   | ({ type: 'subscription_restoring' } & SubscriptionTarget)
   | ({ type: 'subscription_error'; error: string } & SubscriptionTarget)
+  | { type: 'model_oauth_state'; loginId: string; state: ModelLoginState }
+  | { type: 'model_oauth_expired'; loginId: string }
   | { type: 'pong'; probeId: string }
   | { type: 'models_changed' | 'workspaces_changed' | 'sessions_changed' | 'session_activity_changed' | 'web_settings_changed' | 'permission_settings_changed' | 'mcp_settings_changed' }
 
@@ -101,4 +105,58 @@ export type BrowserCookiePayload = {
   authority: string
   issuedAt: number
   expiresAt: number
+}
+
+export type CustomProviderSaveRequest = {
+  mode: 'create' | 'edit'
+  configVersion: string
+  definition: import('@agent-learning/model').CustomProviderDefinition
+  key: { action: 'keep' | 'clear' } | { action: 'replace'; apiKey: string }
+}
+
+export type DiscoverProviderModelsRequest = {
+  baseUrl: string
+  api: import('@agent-learning/model').EndpointApi
+  apiKey?: string
+  reuseCredentialFor?: string
+}
+
+export type ModelLoginNotice = {
+  type: 'auth_url' | 'device_code' | 'info' | 'progress'
+  message: string
+  url?: string
+  code?: string
+}
+
+export type ModelLoginPrompt = {
+  promptId: string
+  type: 'text' | 'secret' | 'select' | 'manual_code'
+  message: string
+  placeholder?: string
+  options?: { id: string; label: string; description?: string }[]
+}
+
+const modelOAuthErrorCodes = ['port_busy', 'provider_busy', 'expired', 'cancelled', 'write_failed',
+  'unsupported', 'closed', 'invalid', 'failed'] as const
+export type ModelOAuthErrorCode = typeof modelOAuthErrorCodes[number]
+export function isModelOAuthErrorCode(value: unknown): value is ModelOAuthErrorCode {
+  return modelOAuthErrorCodes.some(code => code === value)
+}
+
+const settingsErrorCodes = ['config_conflict', 'config_corrupted', 'provider_reserved', 'provider_not_found',
+  'invalid_settings', 'settings_failed', 'discovery_failed', 'oauth_replace_required'] as const
+export type SettingsErrorCode = typeof settingsErrorCodes[number]
+export function isSettingsErrorCode(value: unknown): value is SettingsErrorCode {
+  return settingsErrorCodes.some(code => code === value)
+}
+
+export type ModelLoginState = {
+  loginId: string
+  providerId: string
+  status: 'waiting' | 'done' | 'cancelled' | 'failed'
+  version: number
+  notice?: ModelLoginNotice
+  prompt?: ModelLoginPrompt
+  noticeCode?: 'port_busy_manual'
+  errorCode?: ModelOAuthErrorCode
 }

@@ -2,17 +2,22 @@ import { useRef, useState, type ComponentProps } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ModelDiscovery } from '@agent-learning/model'
-import { deleteApiKey, saveApiKey } from '../chat/client'
+import { deleteApiKey, deleteCustomProvider, openModelsConfig, saveApiKey } from '../chat/client'
+import { i18n } from '../i18n/copy'
+import { RequestError } from '../i18n/messages'
 import { SettingsButton, SettingsDialog } from './SettingsDialog'
 
 vi.mock('../chat/client', () => ({
-  saveApiKey: vi.fn(), deleteApiKey: vi.fn(), getComposioSettings: async () => ({ configured: false }),
+  saveApiKey: vi.fn(), deleteApiKey: vi.fn(), deleteCustomProvider: vi.fn(), openModelsConfig: vi.fn(),
+  getComposioSettings: async () => ({ configured: false }),
 }))
-const missing: ModelDiscovery = { models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'missing' } }] }
-const configured: ModelDiscovery = { models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 65_536 }], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'configured' } }], defaultSelection: { provider: 'deepseek', modelId: 'deepseek-flash' } }
+const missing: ModelDiscovery = { configVersion: 'test-version', models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', kind: 'builtin' as const, authMethods: ['api_key' as const], status: { state: 'missing' } }] }
+const configured: ModelDiscovery = { configVersion: 'test-version', models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 65_536 }], providers: [{ id: 'deepseek', name: 'DeepSeek', kind: 'builtin' as const, authMethods: ['api_key' as const], authType: 'api_key' as const, authSource: 'file' as const, status: { state: 'configured' } }], defaultSelection: { provider: 'deepseek', modelId: 'deepseek-flash' } }
 type SettingsTarget = ComponentProps<typeof SettingsDialog>['initialTarget']
 
-function Harness({ initial = missing, recoveryTarget }: { initial?: ModelDiscovery; recoveryTarget?: SettingsTarget }) {
+function Harness({ initial = missing, recoveryTarget, onRetryModels }: {
+  initial?: ModelDiscovery; recoveryTarget?: SettingsTarget; onRetryModels?: () => Promise<ModelDiscovery>
+}) {
   const [discovery, setDiscovery] = useState(initial)
   const [open, setOpen] = useState(false)
   const [initialTarget, setInitialTarget] = useState<SettingsTarget>()
@@ -25,7 +30,7 @@ function Harness({ initial = missing, recoveryTarget }: { initial?: ModelDiscove
   return <>
     <SettingsButton onClick={event => showSettings(event.currentTarget)} />
     {recoveryTarget && <button onClick={event => showSettings(event.currentTarget, recoveryTarget)}>前往模型设置</button>}
-    <SettingsDialog initialTarget={initialTarget} discovery={discovery} onChange={setDiscovery} open={open} onOpenChange={setOpen} onCloseAutoFocus={event => {
+    <SettingsDialog initialTarget={initialTarget} discovery={discovery} onChange={setDiscovery} onRetryModels={onRetryModels} open={open} onOpenChange={setOpen} onCloseAutoFocus={event => {
       event.preventDefault()
       trigger.current?.focus()
     }} />
@@ -46,7 +51,7 @@ async function openEditor(configured = false) {
 beforeEach(() => vi.resetAllMocks())
 describe('SettingsDialog', () => {
   const unreadable: ModelDiscovery = {
-    models: [], providers: [{ ...missing.providers[0], status: { state: 'error', message: '凭据读取失败' } }],
+    configVersion: 'test-version', models: [], providers: [{ ...missing.providers[0], status: { state: 'error', message: '凭据读取失败' } }],
   }
   it.each([{ status: '未配置', initial: missing }, { status: '读取失败', initial: unreadable }])(
     '从恢复入口预选状态为$status的提供方，聚焦密钥并在关闭后返回入口', async ({ initial }) => {
@@ -80,7 +85,7 @@ describe('SettingsDialog', () => {
   })
   it('在所选提供方卡片内编辑，取消后仍可查看其他提供方', async () => {
     render(<Harness initial={{ ...configured, providers: [...configured.providers, {
-      id: 'moonshotai-cn', name: 'Moonshot AI CN', status: { state: 'configured' },
+      id: 'moonshotai-cn', name: 'Moonshot AI CN', kind: 'builtin' as const, authMethods: ['api_key' as const], authType: 'api_key' as const, authSource: 'file' as const, status: { state: 'configured' },
     }] }} />)
     fireEvent.click(screen.getByRole('button', { name: '设置' }))
     fireEvent.click(screen.getByRole('button', { name: '模型' }))
@@ -97,7 +102,7 @@ describe('SettingsDialog', () => {
   })
   it('离开卡片后收到的保存结果仍更新列表，保留当前编辑内容', async () => {
     const discovery: ModelDiscovery = { ...configured, providers: [...configured.providers, {
-      id: 'moonshotai-cn', name: 'Moonshot AI CN', status: { state: 'configured' },
+      id: 'moonshotai-cn', name: 'Moonshot AI CN', kind: 'builtin' as const, authMethods: ['api_key' as const], authType: 'api_key' as const, authSource: 'file' as const, status: { state: 'configured' },
     }] }
     let complete!: (value: ModelDiscovery) => void
     vi.mocked(saveApiKey).mockImplementation(() => new Promise(resolve => { complete = resolve }))
@@ -125,7 +130,7 @@ describe('SettingsDialog', () => {
     expect(input).toHaveAttribute('type', 'password')
     fireEvent.change(input, { target: { value: 'fake-private-key' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(saveApiKey).toHaveBeenCalledExactlyOnceWith('deepseek', 'fake-private-key'))
+    await waitFor(() => expect(saveApiKey).toHaveBeenCalledExactlyOnceWith('deepseek', 'fake-private-key', false))
     expect(await screen.findByText(/已保存在本机/)).toBeVisible()
     expect(screen.queryByLabelText('API Key')).not.toBeInTheDocument()
     expect(screen.queryByDisplayValue('fake-private-key')).not.toBeInTheDocument()
@@ -181,11 +186,133 @@ describe('SettingsDialog', () => {
     expect(await openEditor()).toHaveValue('')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
+  it('keeps a lost delete receipt unconfirmed while config is corrupt and rechecks without resending', async () => {
+    const initial: ModelDiscovery = { ...configured, providers: [{
+      ...configured.providers[0], id: 'gateway', name: 'Gateway', kind: 'custom',
+      definition: { baseUrl: 'http://localhost/v1', api: 'openai-completions', models: [{ id: 'local' }] },
+    }] }
+    const retry = vi.fn().mockResolvedValueOnce({ ...missing, configError: 'Invalid JSON.' }).mockResolvedValueOnce(missing)
+    vi.mocked(deleteCustomProvider).mockRejectedValueOnce(new RequestError({ key: 'request.network' }))
+    try {
+      render(<Harness initial={initial} onRetryModels={retry} />)
+      fireEvent.click(screen.getByRole('button', { name: '设置' }))
+      fireEvent.click(screen.getByRole('button', { name: '模型' }))
+      fireEvent.click(within(screen.getByRole('article', { name: 'Gateway' })).getByRole('button', { name: '删除' }))
+      const dialog = within(screen.getByRole('dialog', { name: '删除 Gateway？' }))
+      fireEvent.click(dialog.getByRole('button', { name: '删除' }))
+      await waitFor(() => expect(dialog.getByRole('status')).toHaveTextContent('models.json 存在错误，无法确认是否已删除。'))
+      expect(dialog.getByRole('button', { name: '删除' })).toBeDisabled()
+      expect(screen.queryByText('已删除本机配置')).not.toBeInTheDocument()
+      await act(() => i18n.changeLanguage('en'))
+      expect(dialog.getByRole('status')).toHaveTextContent('Could not confirm deletion because models.json has an error.')
+      fireEvent.click(dialog.getByRole('button', { name: 'Check again' }))
+      expect(await screen.findByText('Removed from local settings')).toBeVisible()
+      expect(deleteCustomProvider).toHaveBeenCalledExactlyOnceWith('gateway', initial.configVersion)
+    } finally { await act(() => i18n.changeLanguage('zh-CN')) }
+  })
   it('配置错误仍可进入设置且不能宣称未配置或已验证', async () => {
-    render(<Harness initial={{ models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'error', message: '模型凭据 JSON 格式错误' } }] }} />)
+    render(<Harness initial={{ configVersion: 'test-version', models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', kind: 'builtin' as const, authMethods: ['api_key' as const], status: { state: 'error', message: '模型凭据 JSON 格式错误' } }] }} />)
     fireEvent.click(screen.getByRole('button', { name: '设置' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '模型' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('模型凭据 JSON 格式错误')
+    expect(await screen.findByRole('alert')).toHaveTextContent('无法读取或验证提供方凭据')
     expect(screen.getByRole('button', { name: '添加提供方' })).toBeVisible()
   })
+
+  it('配置损坏时禁用自定义保存入口，打开失败后显示固定路径', async () => {
+    vi.mocked(openModelsConfig).mockResolvedValue({ opened: false, path: '/tmp/fixed/models.json' })
+    render(<Harness initial={{ ...configured, configError: 'models.json contains invalid JSON.' }} />)
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: '模型' }))
+    expect(dialog.getByRole('alert')).toHaveTextContent('请先修复 models.json')
+    expect(dialog.getByRole('alert')).not.toHaveTextContent('contains invalid JSON')
+    expect(dialog.getByRole('button', { name: '添加自定义提供方' })).toBeDisabled()
+    expect(dialog.getByRole('button', { name: '添加提供方' })).toBeEnabled()
+    fireEvent.click(dialog.getByRole('button', { name: '打开 models.json' }))
+    expect(await dialog.findByText('/tmp/fixed/models.json')).toBeVisible()
+    expect(openModelsConfig).toHaveBeenCalledExactlyOnceWith()
+  })
+
+  it('显式确认后才能用 API Key 替换本机 OAuth', async () => {
+    const anthropic = { ...configured.providers[0], id: 'anthropic', name: 'Anthropic',
+      authType: 'oauth' as const, authMethods: ['api_key', 'oauth'] as const }
+    const initial: ModelDiscovery = { ...configured, providers: [{ ...anthropic, authMethods: [...anthropic.authMethods] }] }
+    vi.mocked(saveApiKey).mockResolvedValue(initial)
+    render(<Harness initial={initial} />)
+    const input = await openEditor(true)
+    expect(screen.getByRole('button', { name: '重新通过 OAuth 登录' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '退出登录' })).toBeEnabled()
+    fireEvent.change(input, { target: { value: 'replacement' } })
+    const save = screen.getByRole('button', { name: '保存' })
+    expect(save).toBeDisabled()
+    expect(saveApiKey).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('checkbox', { name: /替换当前 OAuth/ }))
+    fireEvent.click(save)
+    await waitFor(() => expect(saveApiKey).toHaveBeenCalledExactlyOnceWith('anthropic', 'replacement', true))
+  })
+
+  it('refreshes a stale tab and preserves the draft until the user confirms replacing OAuth', async () => {
+    vi.mocked(saveApiKey).mockRejectedValueOnce(new RequestError({ key: 'settings.error.oauth_replace_required', status: 409 }))
+      .mockResolvedValueOnce(configured)
+    const refresh = vi.fn(async () => configured)
+    render(<Harness initial={configured} onRetryModels={refresh} />)
+    const input = await openEditor(true)
+    fireEvent.change(input, { target: { value: 'draft-key' } })
+    const save = screen.getByRole('button', { name: '保存' })
+    fireEvent.click(save)
+    expect(await screen.findByRole('alert')).toHaveTextContent('已有 OAuth 登录')
+    expect(input).toHaveValue('draft-key')
+    expect(refresh).toHaveBeenCalledOnce()
+    expect(save).toBeDisabled()
+    fireEvent.click(screen.getByRole('checkbox', { name: /替换当前 OAuth/ }))
+    fireEvent.click(save)
+    await waitFor(() => expect(saveApiKey).toHaveBeenLastCalledWith('deepseek', 'draft-key', true))
+  })
+
+  it('translates config warnings without exposing the diagnostic in either language', async () => {
+    try {
+      render(<Harness initial={{ ...configured, configError: 'Raw diagnostic' }} />)
+      fireEvent.click(screen.getByRole('button', { name: '设置' }))
+      fireEvent.click(screen.getByRole('button', { name: '模型' }))
+      expect(screen.getByRole('alert')).toHaveTextContent('请先修复 models.json')
+      await act(() => i18n.changeLanguage('en'))
+      expect(screen.getByRole('alert')).toHaveTextContent('Repair models.json before editing')
+      expect(screen.getByRole('alert')).not.toHaveTextContent('Raw diagnostic')
+    } finally { await act(() => i18n.changeLanguage('zh-CN')) }
+  })
+
+  it('按提供方 ID 搜索并分别展示 OpenAI Key 和 OpenAI Codex OAuth', async () => {
+    const base = missing.providers[0]
+    render(<Harness initial={{ ...missing, providers: [
+      base,
+      { ...base, id: 'openai', name: 'OpenAI' },
+      { ...base, id: 'openai-codex', name: 'OpenAI Codex', authMethods: ['oauth'] },
+    ] }} />)
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(screen.getByRole('button', { name: '模型' }))
+    fireEvent.click(screen.getByRole('button', { name: '添加提供方' }))
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索内置提供方' }), { target: { value: 'openai' } })
+    const select = screen.getByRole('combobox', { name: '提供方' })
+    fireEvent.keyDown(select, { key: 'Enter' })
+    expect(screen.queryByRole('option', { name: 'DeepSeek' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('option', { name: 'OpenAI' }))
+    expect(screen.getByLabelText('API Key')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '通过 OAuth 登录' })).not.toBeInTheDocument()
+    fireEvent.keyDown(select, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('option', { name: 'OpenAI Codex' }))
+    expect(screen.queryByLabelText('API Key')).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: '通过 OAuth 登录' })).toBeVisible()
+  })
+})
+
+it.each([
+  ['cloudflare-workers-ai', /CLOUDFLARE_ACCOUNT_ID/],
+  ['cloudflare-ai-gateway', /CLOUDFLARE_GATEWAY_ID/],
+  ['azure', /AZURE_OPENAI_DEPLOYMENT_NAME_MAP/],
+  ['amazon-bedrock', /AWS_PROFILE.*AWS_REGION/],
+  ['google-vertex', /GOOGLE_CLOUD_PROJECT.*GOOGLE_CLOUD_LOCATION/],
+] as const)('explains the cloud configuration while editing the %s key', async (id, help) => {
+  render(<Harness initial={{ ...configured, providers: [{ ...configured.providers[0], id, name: id }] }} />)
+  expect(await openEditor(true)).toBeVisible()
+  expect(screen.getByText(help)).toBeVisible()
 })

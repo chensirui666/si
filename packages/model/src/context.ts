@@ -5,11 +5,10 @@ import { transformMessages } from '@earendil-works/pi-ai/api/transform-messages'
 import { getCurrentSystemMessage, getCurrentTools, getInitialSystemMessage, normalizeContext, resolveTranscript, resolveTranscriptTools, toToolDeclaration } from '@earendil-works/pi-ai/utils/transcript'
 import { hasApi } from '@earendil-works/pi-ai/models'
 import { getSystemMessageText, renderSystemMessageUpdate } from '@earendil-works/pi-ai/utils/text'
-import { piModels } from './catalog.js'
+import { resolveContextModel } from './catalog.js'
 import type { Api, AssistantMessage as PiMessage, Context, Model } from '@earendil-works/pi-ai'
 import type { ContextEstimate, ImageContent, ModelContext, ModelMessage, ModelInfo, ToolCall, UserMessage } from './types.js'
 import { omittedRequestImages } from './request-images.js'
-import { deepSeekToolState, isDeepSeekMessages } from './deepseek-messages.js'
 
 const emptyUsage: PiMessage['usage'] = {
   input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
@@ -59,9 +58,18 @@ export function toPiContext(context: ModelContext, target?: Model<Api>): Context
     }
     if (message.role === 'system') return index > snapshotIndex ? [toPiSystemMessage(message)] : []
     const { usage, ...history } = message
-    if (target && isDeepSeekMessages(target) && history.provider === target.provider && history.model === target.id && history.api === 'openai-completions') {
+    if (target?.provider === 'deepseek' && target.id === 'deepseek-flash' && target.api === 'openai-completions'
+      && history.provider === target.provider && history.model === target.id && history.api === 'anthropic-messages') {
+      // Replay readable reasoning from the same model without protocol-specific signatures.
       history.api = target.api
-      history.content = history.content.map(block => block.type === 'thinking' ? { ...block, thinkingSignature: '' } : block)
+      history.content = history.content.flatMap((block): typeof history.content => {
+        if (block.type === 'thinking') return block.redacted || !block.thinking ? [] : [{
+          type: 'thinking', thinking: block.thinking, thinkingSignature: 'reasoning_content',
+        }]
+        if (block.type === 'text') return [{ type: 'text', text: block.text }]
+        const { thoughtSignature: _signature, ...call } = block
+        return [call]
+      })
     }
     if (gemini4 && (history.provider !== target.provider || history.model !== target.id)) {
       const calls = history.content.filter(block => block.type === 'toolCall')
@@ -215,7 +223,7 @@ function estimateVisibleMessage(message: OpenAI.Chat.Completions.ChatCompletionM
 }
 
 function targetModel(model?: ModelInfo) {
-  return model ? piModels.getModel(model.provider, model.id) : undefined
+  return model ? resolveContextModel(model) : undefined
 }
 
 function completionsMessages(context: ReturnType<typeof normalizeContext>, target: Model<'openai-completions'>) {
@@ -269,15 +277,12 @@ export function estimateContextTokens(context: ModelContext, model?: ModelInfo):
     const transcript = resolveTranscript(normalized, midConversation)
     const initial = getInitialSystemMessage(transcript.messages)
     const opening = initial && getSystemMessageText(initial)
-    const flash = isDeepSeekMessages(target) ? deepSeekToolState(transcript.messages) : undefined
     const native = midConversation && target.api === 'anthropic-messages' && !!compat && 'supportsMidConvoToolChanges' in compat
       && compat.supportsMidConvoToolChanges && !!initial?.toolsAdded?.length
     const tools = native ? initial.toolsAdded! : getCurrentTools(transcript.messages)
     let systemTokens = opening ? estimateSerialized(opening) : 0
-    let toolsTokens = tools.length ? estimateSerialized(tools.map(tool => ({
-      ...toToolDeclaration(tool), ...(flash?.deferred.has(tool.name) && { defer_loading: true }),
-    }))) : 0
-    for (const [index, message] of transcript.messages.entries()) {
+    let toolsTokens = tools.length ? estimateSerialized(tools.map(toToolDeclaration)) : 0
+    for (const message of transcript.messages) {
       if (message.role !== 'system' || message === initial) continue
       const text = renderSystemMessageUpdate(message)
       if (text) systemTokens += estimateSerialized({ role: 'system', content: [{ type: 'text', text }] })
@@ -289,8 +294,6 @@ export function estimateContextTokens(context: ModelContext, model?: ModelInfo):
           .map(({ name }) => ({ type: 'tool_removal', tool: { type: 'tool_reference', name } }))
         if (added.length || removed.length) toolsTokens += estimateSerialized([...removed, ...added])
       }
-      const deferred = flash?.additions.get(index)
-      if (deferred) toolsTokens += estimateSerialized(deferred.map(name => ({ type: 'tool_addition', tool: { type: 'tool_reference', name } })))
     }
     const messageTokens = transformMessages(transcript.messages, target).reduce((sum, entry) => sum + (entry.role === 'system' ? 0 : estimatePiMessage(entry)), 0)
     return { systemTokens, toolsTokens, messageTokens }

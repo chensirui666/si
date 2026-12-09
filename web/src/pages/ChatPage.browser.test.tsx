@@ -1364,8 +1364,9 @@ test('模型提供方配置异常只阻塞对应会话，恢复后保留草稿',
   await page.route('**/api/models', route => {
     const status = healthy ? { state: 'configured' } : { state: 'error', message: 'Kimi 密钥加载失败。' }
     return route.fulfill({ json: {
+      configVersion: 'test-version',
       models: healthy ? [deepSeek, kimi] : [deepSeek],
-      providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'configured' } }, { id: kimi.provider, name: 'Moonshot AI', status }],
+      providers: [{ id: 'deepseek', name: 'DeepSeek', kind: 'builtin' as const, authMethods: ['api_key' as const], authType: 'api_key' as const, authSource: 'file' as const, status: { state: 'configured' } }, { id: kimi.provider, name: 'Moonshot AI', kind: 'builtin', authMethods: ['api_key'], status }],
       defaultSelection: { provider: 'deepseek', modelId: deepSeek.id },
     } })
   })
@@ -1377,11 +1378,12 @@ test('模型提供方配置异常只阻塞对应会话，恢复后保留草稿',
   }} />)
 
   const feedback = page.locator('.composer-stack')
-  const text = '当前模型的提供方暂时不可用 · Kimi 密钥加载失败。'
+  const text = '无法读取或验证模型提供方的凭据，请检查模型设置。'
   const editor = page.getByRole('textbox', { name: '消息', exact: true })
   const send = page.getByRole('button', { name: '发送', exact: true })
   await editor.fill('授权恢复后的原草稿')
   await expect(feedback.getByRole('alert')).toHaveText(text)
+  await expect(feedback.getByText('Kimi 密钥加载失败。')).toHaveCount(0)
   await expect(send).toBeDisabled()
   await expect(feedback.getByRole('button', { name: '前往模型设置' })).toBeInViewport({ ratio: 1 })
   await feedback.getByRole('button', { name: '前往模型设置' }).click()

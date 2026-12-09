@@ -1,5 +1,7 @@
-import type { ModelDiscovery } from '@agent-learning/model'
-import { isPermissionMode } from '@agent-learning/server/protocol'
+import type { EndpointModel, ModelDiscovery } from '@agent-learning/model'
+import { isEndpointApi, isEndpointDiscoveryErrorCode, isModelId, isModelInteractionErrorCode, isModelProviderId } from '@agent-learning/model/selection'
+import type { CustomProviderSaveRequest, DiscoverProviderModelsRequest, ModelLoginState } from '@agent-learning/server/protocol'
+import { isModelOAuthErrorCode, isPermissionMode, isSettingsErrorCode } from '@agent-learning/server/protocol'
 import type { BashJobsView, StopBashJobResult, WorkspaceSkills, PermissionMode, PermissionSettings, SessionPermission, SaveModelSelectionRequest, AbortRequest, AbortResult, ClientFrame, InterfaceLanguage, McpOAuthStartView, McpServerView, ManagedSkillView, PluginView, SaveMcpServerRequest, SessionList, SessionSummary, StartSessionResult, StartSessionRequest, SubmitMessageAccepted, SubmitMessageRequest, SubmitMessageResult, WebSettingsView, WorkspacePick, WorkspaceView } from '@agent-learning/server/protocol'
 import type { QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult } from '@agent-learning/server/protocol'
 import type { AppConnectionCancel, AppConnectionStart, AppConnectionView, ComposioSettingsView } from '@agent-learning/server/protocol'
@@ -23,10 +25,21 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let probeTimer: ReturnType<typeof setTimeout> | undefined
   let probeId: string | undefined
+  const oauth = new Map<string, { version: number; onState: (state: ModelLoginState) => void; onExpired: () => void; onConnected?: () => void }>()
 
   function publish(next: ChatState) { state = next; onState(state) }
   function clearPreparation() { clearTimeout(slowTimer); clearTimeout(deadline) }
   function clearProbe() { clearTimeout(probeTimer); probeId = undefined }
+  function sendOAuth(type: 'subscribe_model_oauth' | 'unsubscribe_model_oauth', loginId: string) {
+    if (socket?.readyState !== 1) return
+    try { socket.send(JSON.stringify({ type, loginId } satisfies ClientFrame)) } catch { fail() }
+  }
+  function connectOAuth(loginId: string) {
+    const current = socket
+    if (current?.readyState !== 1) return
+    sendOAuth('subscribe_model_oauth', loginId)
+    if (socket === current) oauth.get(loginId)?.onConnected?.()
+  }
   function releaseSocket() {
     clearPreparation()
     clearProbe()
@@ -89,6 +102,8 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
     const current = socket
     const open = () => {
       if (stopped || socket !== current) return
+      for (const loginId of oauth.keys()) connectOAuth(loginId)
+      if (socket !== current) return
       if (state.sessionId) requestSnapshot()
       else if (!navigator.onLine) probe(current)
       else ready(state)
@@ -106,6 +121,16 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
           return
         }
         if (frame.type === 'models_changed') { onModelsChanged?.(); return }
+        if (frame.type === 'model_oauth_state' || frame.type === 'model_oauth_expired') {
+          const listener = typeof frame.loginId === 'string' ? oauth.get(frame.loginId) : undefined
+          if (!listener) return
+          if (frame.type === 'model_oauth_expired') listener.onExpired()
+          else if (modelLoginState(frame.state) && frame.state.loginId === frame.loginId && frame.state.version > listener.version) {
+            listener.version = frame.state.version
+            listener.onState(frame.state)
+          }
+          return
+        }
         if (frame.type === 'workspaces_changed') { onWorkspacesChanged?.(); return }
         if (frame.type === 'sessions_changed') { onSessionsChanged?.(); return }
         if (frame.type === 'session_activity_changed') { onSessionActivityChanged?.(); return }
@@ -169,9 +194,20 @@ export const subscribe: Subscribe = (onState, onModelsChanged, onWorkspacesChang
     clearTimeout(retryTimer)
     window.removeEventListener('offline', offline)
     window.removeEventListener('online', online)
+    oauth.clear()
     releaseSocket()
   }
   return Object.assign(stop, {
+    subscribeModelOAuth: (loginId: string, onState: (state: ModelLoginState) => void, onExpired: () => void, onConnected?: () => void) => {
+      const listener = { version: -1, onState, onExpired, onConnected }
+      oauth.set(loginId, listener)
+      connectOAuth(loginId)
+      return () => {
+        if (oauth.get(loginId) !== listener) return
+        oauth.delete(loginId)
+        sendOAuth('unsubscribe_model_oauth', loginId)
+      }
+    },
     reconnect: () => {
       if (stopped || state.connection !== 'disconnected' || !navigator.onLine) return
       retryCount = 0
@@ -215,14 +251,54 @@ const record = (value: unknown): value is Record<string, unknown> => typeof valu
 const credentialStatus = (value: unknown) => record(value) && (value.state === 'missing' || value.state === 'configured'
   || (value.state === 'error' && typeof value.message === 'string'))
 
+const optionalString = (value: unknown) => value === undefined || typeof value === 'string'
+const positiveInteger = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+const authMethod = (value: unknown) => value === 'api_key' || value === 'oauth'
+
+function editableModel(value: unknown) {
+  return record(value) && isModelId(value.id) && optionalString(value.name)
+    && (value.contextWindow === undefined || positiveInteger(value.contextWindow))
+    && (value.maxTokens === undefined || positiveInteger(value.maxTokens))
+}
+
+function modelProvider(value: unknown) {
+  if (!record(value) || !isModelProviderId(value.id) || typeof value.name !== 'string'
+    || !Array.isArray(value.authMethods) || !value.authMethods.every(authMethod)
+    || !(credentialStatus(value.status) || record(value.status) && value.status.state === 'needs-confirmation' && typeof value.status.message === 'string')
+    || !(value.authSource === undefined || ['file', 'environment', 'local'].some(source => source === value.authSource))
+    || !(value.authType === undefined || authMethod(value.authType))) return false
+  const { definition } = value
+  if (value.kind === 'builtin') return definition === undefined
+  return value.kind === 'custom' && record(definition) && typeof definition.baseUrl === 'string'
+    && isEndpointApi(definition.api) && optionalString(definition.name)
+    && Array.isArray(definition.models) && definition.models.every(editableModel)
+}
+
 function modelDiscovery(value: unknown): value is ModelDiscovery {
-  if (!record(value) || !Array.isArray(value.models) || !Array.isArray(value.providers)) return false
+  if (!record(value) || typeof value.configVersion !== 'string' || !optionalString(value.configError)
+    || !(value.credentialFileError === undefined || value.credentialFileError === 'unreadable')
+    || (value.reservedProviderIds !== undefined && !strings(value.reservedProviderIds))
+    || !Array.isArray(value.models) || !Array.isArray(value.providers)) return false
   return value.models.every(model => record(model) && ['id', 'name', 'provider', 'api'].every(key => typeof model[key] === 'string')
     && ['contextWindow', 'maxTokens'].every(key => typeof model[key] === 'number' && Number.isSafeInteger(model[key]) && (model[key] as number) > 0)
     && (model.reasoningEfforts === undefined ? model.defaultReasoningEffort === undefined
       : Array.isArray(model.reasoningEfforts) && model.reasoningEfforts.every(reasoningEffort) && model.reasoningEfforts.some(level => level === model.defaultReasoningEffort)))
-    && value.providers.every(provider => record(provider) && typeof provider.id === 'string' && typeof provider.name === 'string' && credentialStatus(provider.status))
+    && value.providers.every(modelProvider)
     && (value.defaultSelection === undefined || modelSelection(value.defaultSelection))
+}
+
+function modelLoginState(value: unknown): value is ModelLoginState {
+  if (!record(value) || typeof value.loginId !== 'string' || typeof value.providerId !== 'string'
+    || !validRevision(value.version) || !['waiting', 'done', 'cancelled', 'failed'].some(status => status === value.status)
+    || !(value.errorCode === undefined || isModelOAuthErrorCode(value.errorCode))
+    || !(value.noticeCode === undefined || value.noticeCode === 'port_busy_manual')) return false
+  const { notice, prompt } = value
+  return (notice === undefined || record(notice) && ['auth_url', 'device_code', 'info', 'progress'].some(type => type === notice.type)
+    && typeof notice.message === 'string' && optionalString(notice.url) && optionalString(notice.code))
+    && (prompt === undefined || record(prompt) && ['text', 'secret', 'select', 'manual_code'].some(type => type === prompt.type)
+      && typeof prompt.promptId === 'string' && typeof prompt.message === 'string' && optionalString(prompt.placeholder)
+      && (prompt.options === undefined || Array.isArray(prompt.options) && prompt.options.every(option => record(option)
+        && typeof option.id === 'string' && typeof option.label === 'string' && optionalString(option.description))))
 }
 
 function workspaceView(value: unknown): value is WorkspaceView {
@@ -270,7 +346,26 @@ async function requestView<T>(path: string, label: CopyKey, validate: (value: un
   let value: unknown
   try { if (response.status !== 204) value = await response.json() } catch { throw new RequestError({ key: 'request.invalid', label }) }
   if (!response.ok) {
-    const detail = record(value) && typeof value.error === 'string' ? value.error : undefined
+    if (record(value) && isEndpointDiscoveryErrorCode(value.errorCode)) {
+      const upstreamStatus = typeof value.upstreamStatus === 'number' && Number.isInteger(value.upstreamStatus)
+        && value.upstreamStatus >= 300 && value.upstreamStatus <= 599 ? value.upstreamStatus : undefined
+      const key = value.errorCode === 'discovery_http_error' && upstreamStatus === undefined
+        ? 'settings.error.discovery_failed' : `settings.error.${value.errorCode}` as const
+      throw new RequestError({ key, status: response.status, upstreamStatus })
+    }
+    if (record(value) && isModelInteractionErrorCode(value.errorCode)) {
+      throw new RequestError({ key: `model.error.${value.errorCode}`, status: response.status })
+    }
+    if (record(value) && value.errorCode === 'schedule_model_invalid') {
+      throw new RequestError({ key: 'schedule.modelInvalid', status: response.status })
+    }
+    if (record(value) && isSettingsErrorCode(value.errorCode)) {
+      throw new RequestError({ key: `settings.error.${value.errorCode}`, status: response.status })
+    }
+    if (record(value) && isModelOAuthErrorCode(value.errorCode)) {
+      throw new RequestError({ key: `modelOAuth.error.${value.errorCode}`, status: response.status })
+    }
+    const detail = label !== 'modelOAuth.title' && record(value) && typeof value.error === 'string' ? value.error : undefined
     throw new RequestError({ key: 'request.failed', label, status: response.status, detail: apiKey ? detail?.split(apiKey).join('•••') : detail })
   }
   if (!validate(value)) throw new RequestError({ key: 'request.invalid', label })
@@ -369,8 +464,32 @@ export async function saveLanguage(language: InterfaceLanguage) {
 }
 
 export const getModels = () => requestView('/api/models', 'request.models', modelDiscovery)
-export const saveApiKey = (provider: string, apiKey: string) => requestView(`/api/providers/${encodeURIComponent(provider)}`, 'request.models', modelDiscovery, putJson({ apiKey }), apiKey)
+export const saveApiKey = (provider: string, apiKey: string, replaceOAuth?: boolean) => requestView(`/api/providers/${encodeURIComponent(provider)}`, 'request.models',
+  modelDiscovery, putJson({ apiKey, ...(replaceOAuth === true && { replaceOAuth: true }) }), apiKey)
 export const deleteApiKey = (provider: string) => requestView(`/api/providers/${encodeURIComponent(provider)}`, 'request.models', modelDiscovery, { method: 'DELETE' })
+const customProviderPath = (id: string) => `/api/custom-providers/${encodeURIComponent(id)}`
+export const saveCustomProvider = (id: string, input: CustomProviderSaveRequest) =>
+  requestView(customProviderPath(id), 'request.models', modelDiscovery, putJson(input), input.key.action === 'replace' ? input.key.apiKey : undefined)
+export const deleteCustomProvider = (id: string, configVersion: string) =>
+  requestView(customProviderPath(id), 'request.models', modelDiscovery, { ...putJson({ configVersion }), method: 'DELETE' })
+export const discoverProviderModels = async (input: DiscoverProviderModelsRequest, signal?: AbortSignal) =>
+  (await requestView('/api/providers/discover-models', 'settings.probe',
+    (value): value is { models: EndpointModel[] } => record(value) && Array.isArray(value.models)
+      && value.models.every(model => record(model) && typeof model.name === 'string' && editableModel(model)),
+    { ...postJson(input), signal }, input.apiKey)).models
+export const openModelsConfig = () => requestView('/api/models-config/open', 'settings.openModelsConfig',
+  (value): value is { opened: boolean; path: string } => record(value) && typeof value.opened === 'boolean' && typeof value.path === 'string',
+  { method: 'POST' })
+
+const oauthPath = (id: string) => `/api/oauth/${encodeURIComponent(id)}`
+export const startModelOAuth = (provider: string) => requestView(`/api/providers/${encodeURIComponent(provider)}/oauth/start`,
+  'modelOAuth.title', modelLoginState, { method: 'POST', signal: AbortSignal.timeout(10_000) })
+export const getModelOAuth = (id: string, signal?: AbortSignal) =>
+  requestView(oauthPath(id), 'modelOAuth.title', modelLoginState, { signal })
+export const respondModelOAuth = (id: string, promptId: string, answer: string) =>
+  requestView(`${oauthPath(id)}/respond`, 'modelOAuth.title', modelLoginState, postJson({ promptId, answer }), answer)
+export const cancelModelOAuth = (id: string) =>
+  requestView(oauthPath(id), 'modelOAuth.title', modelLoginState, { method: 'DELETE' })
 
 export const saveModelSelection = (input: SaveModelSelectionRequest) =>
   requestView('/api/model-selection', 'request.selection', modelSelection, { ...putJson(input), signal: AbortSignal.timeout(10_000) })
@@ -431,6 +550,7 @@ export async function getScheduleRuns(id: string, signal: AbortSignal) {
         && isTimestamp(run.scheduledAt) && isTimestamp(run.claimedAt)
         && typeof run.status === 'string' && ['pending', 'submitting', 'accepted', 'skipped', 'failed', 'unknown'].includes(run.status)
         && (run.reason === undefined || typeof run.reason === 'string')
+        && (run.errorCode === undefined || run.errorCode === 'schedule_model_invalid')
         && (run.sessionId === undefined || typeof run.sessionId === 'string')
         && (run.runId === undefined || typeof run.runId === 'string')
         && (run.acceptedAt === undefined || isTimestamp(run.acceptedAt))
@@ -711,9 +831,12 @@ async function postSubmission(path: string, input: SubmitMessageRequest | StartS
   let value: unknown
   try { value = await response.json() } catch { value = null }
   const code = record(value) ? value.code : undefined
+  if (record(value) && isModelInteractionErrorCode(value.errorCode)) {
+    throw Object.assign(new RequestError({ key: `model.error.${value.errorCode}`, status: response.status }), { status: response.status })
+  }
   if (code === 'save_rejected' || code === 'save_unconfirmed' || code === 'model_selection_changed') {
     const key = code === 'model_selection_changed' ? 'model.selectionChanged' : code === 'save_unconfirmed' ? 'save.unconfirmed' : 'request.saveFailed'
-    const detail = record(value) && typeof value.error === 'string' ? value.error : undefined
+    const detail = code !== 'model_selection_changed' && record(value) && typeof value.error === 'string' ? value.error : undefined
     throw Object.assign(new RequestError({ key, detail }), { status: response.status, code })
   }
   if (response.status >= 400 && response.status < 500) {

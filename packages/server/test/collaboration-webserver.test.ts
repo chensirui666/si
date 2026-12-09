@@ -10,7 +10,7 @@ const queueIds = (snapshot: ConversationSnapshot) => snapshot.interaction?.queue
 it('03 拒绝编辑图片队列项，按编号删除后只启动其余条目', async () => {
   const { requestNumber, provider, start } = await fixture()
   const app = await start()
-  await app.saveKey('qwen')
+  await app.saveKey('qwen-token-plan-cn')
   const id = await app.create(await app.pick())
   expect((await app.call('/api/model-selection', { ...vision, sessionId: id }, 'PUT')).status).toBe(200)
   expect((await app.accept(id, 'A', '首轮', vision)).kind).toBe('message')
@@ -371,7 +371,7 @@ it('图片队列不转入仍用纯文本模型的当前任务', async () => {
   const { requestNumber, start } = await fixture()
   const app = await start()
   await app.saveKey()
-  await app.saveKey('qwen')
+  await app.saveKey('qwen-token-plan-cn')
   const id = await app.create(await app.pick())
   const textOnly = { provider: 'deepseek', modelId: 'deepseek-v4-pro', reasoningEffort: 'high' } as const
   expect((await app.call('/api/model-selection', { ...textOnly, sessionId: id }, 'PUT')).status).toBe(200)

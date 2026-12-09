@@ -1,24 +1,7 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
-import { channel } from 'node:diagnostics_channel'
 import { record } from './model-failure.js'
 import { modelUsage, readProviderUsage } from './request-usage.js'
 import type { ModelInfo, ModelRequest, ModelRequestProgress, ModelStopReason, ModelStreamOptions } from './types.js'
-
-// Google GenAI uses Node's fetch internally and Pi 1.5.2 rejects a custom fetch for it.
-// Scope dispatch events to the SDK call without replacing global fetch.
-// https://github.com/nodejs/undici/blob/main/docs/docs/api/DiagnosticsChannel.md#event-undicirequestcreate
-const googleDispatch = new AsyncLocalStorage<() => void>()
-channel('undici:request:create').subscribe(value => {
-  const dispatch = googleDispatch.getStore()
-  if (!dispatch) return
-  const { method, path } = record(record(value).request)
-  if (method === 'POST' && typeof path === 'string' && path.includes(':streamGenerateContent')) dispatch()
-})
-
-export function observeGoogleDispatch<T>(dispatch: () => void, run: () => T): T {
-  return googleDispatch.run(dispatch, run)
-}
 
 function nonempty(...values: unknown[]) {
   return values.some(value => typeof value === 'string' && value.length > 0)
@@ -58,6 +41,10 @@ function hasOutput(event: Record<string, unknown>): boolean {
     const parts = record(record(candidate).content).parts
     return Array.isArray(parts) && parts.some(part => nonempty(record(part).text, record(record(part).functionCall).name))
   })
+  if (event.contentBlockDelta) {
+    const delta = record(record(event.contentBlockDelta).delta)
+    return nonempty(delta.text, record(delta.reasoningContent).text, record(delta.toolUse).input)
+  }
   return false
 }
 
@@ -83,13 +70,18 @@ export function trackModelRequests(model: ModelInfo, options?: ModelStreamOption
     active = undefined
     options?.onRequestSettled?.({ ...checkpoint(attempt, end), stopReason })
   }
+  const dispatch = (start = now()) => {
+    if (active) settle('error', active.transportEnd)
+    usage = {}
+    active = { id: randomUUID(), start }
+    try { progress(start) }
+    catch (error) { active = undefined; throw error }
+  }
   return {
-    dispatch() {
-      if (active) settle('error', active.transportEnd)
-      usage = {}
-      active = { id: randomUUID(), start: now() }
-      try { progress(active.start) }
-      catch (error) { active = undefined; throw error }
+    dispatch,
+    prepareDispatch() {
+      const start = now()
+      return () => dispatch(start)
     },
     transportEnded() { if (active) active.transportEnd = now() },
     observe(value: unknown, receivedAt: number) {
@@ -97,6 +89,11 @@ export function trackModelRequests(model: ModelInfo, options?: ModelStreamOption
       if (first && active) active.firstOutputAt = receivedAt
       const changed = readProviderUsage(value, usage)
       if (first || changed) progress(now())
+    },
+    firstOutput(receivedAt: number) {
+      if (!active || active.firstOutputAt !== undefined) return
+      active.firstOutputAt = receivedAt
+      progress(now())
     },
     get usage() { return modelUsage(usage, model.api) },
     settle,

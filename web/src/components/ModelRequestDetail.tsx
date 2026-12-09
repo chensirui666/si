@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { ChevronDownIcon, WifiIcon, WifiOffIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { isModelInteractionErrorCode } from '@agent-learning/model/selection'
+import { assistantErrorText } from '../i18n/messages'
 import type { AssistantMessage } from '@agent-learning/model'
 import type { ModelRetryState } from '@agent-learning/server/protocol'
 import { needsServerDeadline, retryReasons } from '../chat/model-retry'
@@ -56,8 +58,8 @@ export function ModelRequestDetail({ retry, ending }: { retry?: ModelRetryState;
   if (ending?.stopReason === 'aborted') return <p className="message-ending" data-run-detail="aborted" role="alert">{t('retry.aborted')}</p>
   if (ending?.stopReason === 'length') return <p className="message-ending" data-run-detail="length">{t('assistant.length')}</p>
   const failure = ending?.failure
-  if (!failure) return ending?.stopReason === 'error'
-    ? <TaskFailure title={t('assistant.turnFailed')} runDetail="failed">{ending.errorMessage}</TaskFailure>
+  if (!failure || isModelInteractionErrorCode(ending?.errorCode)) return ending?.stopReason === 'error'
+    ? <TaskFailure title={t('assistant.turnFailed')} runDetail="failed">{assistantErrorText(t, ending)}</TaskFailure>
     : null
   const reason = t(retryReasons[failure.kind], { status: failure.status })
   const text = failure.attempts

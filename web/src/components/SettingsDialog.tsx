@@ -3,7 +3,8 @@ import { GlobeIcon, LayersIcon, PlusIcon, SettingsIcon, SlidersHorizontalIcon, U
 import { useTranslation } from 'react-i18next'
 import type { ModelDiscovery } from '@agent-learning/model'
 import type { PermissionMode, WebSettingsView } from '@agent-learning/server/protocol'
-import { deleteApiKey, saveApiKey, deleteWebApiKey, saveWebApiKey, saveWebSettings, getQuestionWait, saveQuestionWait } from '../chat/client'
+import { deleteApiKey, saveApiKey, deleteCustomProvider, openModelsConfig, deleteWebApiKey, saveWebApiKey, saveWebSettings, getQuestionWait, saveQuestionWait } from '../chat/client'
+import type { SubscribeModelOAuth } from '../chat/state'
 import { loadLanguage, selectLanguage, useLanguage } from '../i18n'
 import type { CopyKey } from '../i18n/en'
 import { errorNotice, NoticeText, writeOutcomeUncertain, type Notice } from '../i18n/messages'
@@ -11,6 +12,8 @@ import { Button } from './ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
 import { InlineFeedback, RegionFeedback } from './ui/feedback'
 import { ComposioSettings } from './ComposioSettings'
+import { CustomProviderForm } from './CustomProviderForm'
+import { ModelOAuthDialog, useModelOAuth } from './ModelOAuthDialog'
 import { MemorySettings, useMemoryEdits } from './MemorySettings'
 import { PermissionPicker } from './PermissionPicker'
 import { Input } from './ui/input'
@@ -34,6 +37,7 @@ type Props = {
   modelReadError?: Notice | null
   onRetryModels?: () => Promise<ModelDiscovery | undefined>
   onChange: (discovery: ModelDiscovery) => void
+  subscribeModelOAuth?: SubscribeModelOAuth
   showQuestionWait?: boolean
   permissionSettings?: {
     mode: PermissionMode | null
@@ -56,9 +60,23 @@ const sections = [
   { id: 'web', Icon: GlobeIcon },
 ] as const
 type Section = typeof sections[number]['id']
-type Editor = { kind: 'add'; providerId?: string } | { kind: 'edit'; providerId: string }
+type Editor = { kind: 'add'; providerId?: string } | { kind: 'edit'; providerId: string } | { kind: 'custom'; providerId?: never }
 type Provider = ModelDiscovery['providers'][number]
-type DeleteTarget = { provider: Provider; trigger: HTMLButtonElement; fallback: HTMLButtonElement | null }
+const cloudAuthHelp: Partial<Record<string, CopyKey>> = {
+  'cloudflare-workers-ai': 'settings.cloudflareWorkersAuth',
+  'cloudflare-ai-gateway': 'settings.cloudflareGatewayAuth',
+  azure: 'settings.azureAuth',
+  'amazon-bedrock': 'settings.bedrockAuth',
+  'google-vertex': 'settings.vertexAuth',
+}
+type WebProvider = WebSettingsView['providers'][number]
+type DeleteTarget = {
+  provider: Provider | WebProvider
+  trigger: HTMLButtonElement
+  fallback: HTMLButtonElement | null
+  configVersion?: string
+  oauth?: boolean
+}
 
 export function SettingsButton(props: ComponentProps<typeof Button>) {
   const { t } = useTranslation()
@@ -68,7 +86,7 @@ export function SettingsButton(props: ComponentProps<typeof Button>) {
 }
 
 export function SettingsDialog({ open, onOpenChange, openComposio = false, onCloseAutoFocus, initialTarget, discovery, modelReadError, onRetryModels,
-  onChange, permissionSettings, showQuestionWait, webSettings, webSettingsError, onRetryWebSettings, onWebSettingsChange }: Props) {
+  onChange, subscribeModelOAuth, permissionSettings, showQuestionWait, webSettings, webSettingsError, onRetryWebSettings, onWebSettingsChange }: Props) {
   const { t } = useTranslation()
   const { language, status: languageStatus, detail: languageDetail } = useLanguage()
   const memoryEdits = useMemoryEdits()
@@ -85,15 +103,26 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<Notice>()
   const [checkDelete, setCheckDelete] = useState<() => void>()
+  const [providerQuery, setProviderQuery] = useState('')
+  const [confirmKey, setConfirmKey] = useState(false)
+  const [requiresOAuthReplace, setRequiresOAuthReplace] = useState(false)
+  const [configPath, setConfigPath] = useState<string>()
+  const [openError, setOpenError] = useState<Notice>()
+  const [openingConfig, setOpeningConfig] = useState(false)
+  const oauth = useModelOAuth(subscribeModelOAuth, () => { void onRetryModels?.() })
   const generation = useRef(0)
+  const editorGeneration = generation.current
   const pending = useRef(false)
   const editorButton = useRef<HTMLButtonElement>(null)
+  const oauthButton = useRef<HTMLButtonElement>(null)
   const modelTab = useRef<HTMLButtonElement>(null)
   const webTab = useRef<HTMLButtonElement>(null)
   const formRef = useRef<HTMLFormElement>(null)
-  const configured = discovery?.providers.filter(provider => provider.status.state === 'configured') ?? []
-  const addable = discovery?.providers.filter(provider => provider.status.state !== 'configured') ?? []
+  const configured = discovery?.providers.filter(provider => provider.kind === 'custom' || provider.status.state !== 'missing') ?? []
+  const addable = discovery?.providers.filter(provider => provider.kind === 'builtin'
+    && `${provider.name} ${provider.id}`.toLowerCase().includes(providerQuery.trim().toLowerCase())) ?? []
   const modelProvider = discovery?.providers.find(provider => provider.id === editor?.providerId)
+  const customEditor = section === 'models' && (editor?.kind === 'custom' || editor?.kind === 'edit' && (modelProvider?.kind === 'custom' || !modelProvider))
   const webProvider = webSettings?.providers.find(provider => provider.id === editor?.providerId)
   const busy = form.status !== 'idle'
   const checkingWrite = !!form.check || !!(deleteTarget && checkDelete)
@@ -104,7 +133,7 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
     if (open && initialTarget) {
       const provider = discovery?.providers.find(item => item.id === initialTarget.providerId)
       setSection(initialTarget.section)
-      setEditor(provider ? { kind: provider.status.state === 'configured' ? 'edit' : 'add', providerId: provider.id } : null)
+      setEditor(provider ? { kind: provider.kind === 'custom' || provider.status.state === 'configured' ? 'edit' : 'add', providerId: provider.id } : null)
     }
   }
 
@@ -113,6 +142,9 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
     pending.current = false
     setEditor(next)
     setForm({ apiKey: '', status: 'idle' })
+    setConfirmKey(false)
+    setRequiresOAuthReplace(false)
+    if (next?.kind !== 'add' || !next.providerId) setProviderQuery('')
     setNotice(undefined)
   }
 
@@ -148,6 +180,11 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
     } catch (error) {
       if (current !== generation.current) return
       const errorMessage = errorNotice('settings.updateFailed', error)
+      if (errorMessage.key === 'settings.error.oauth_replace_required') {
+        setRequiresOAuthReplace(true)
+        setConfirmKey(false)
+        void onRetryModels?.().catch(() => undefined)
+      }
       if (!writeOutcomeUncertain(errorMessage)) {
         setForm(previous => ({ ...previous, status: 'idle', errorMessage }))
         return
@@ -176,7 +213,7 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
         const settings = await saveWebApiKey(webProvider.id, form.apiKey)
         onWebSettingsChange?.(settings)
       } else if (section === 'models' && modelProvider) {
-        onChange(await saveApiKey(modelProvider.id, form.apiKey))
+        onChange(await saveApiKey(modelProvider.id, form.apiKey, confirmKey))
       }
     }, 'settings.saved', 'key', async () => {
       const provider = section === 'web' ? webProvider : modelProvider
@@ -208,6 +245,7 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
       if (!uncertain) {
         try {
           if (section === 'web') onWebSettingsChange?.(await deleteWebApiKey(id))
+          else if (deleteTarget.configVersion !== undefined) onChange(await deleteCustomProvider(id, deleteTarget.configVersion))
           else onChange(await deleteApiKey(id))
         } catch (error) {
           const notice = errorNotice('settings.updateFailed', error)
@@ -218,8 +256,12 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
       if (uncertain) {
         setCheckDelete(() => () => { void confirmDelete(uncertain) })
         const result = section === 'web' ? await onRetryWebSettings?.() : await onRetryModels?.()
+        if (deleteTarget.configVersion !== undefined && result && 'configError' in result && result.configError) {
+          setDeleteError({ key: 'settings.deleteConfigUnconfirmed' })
+          return
+        }
         const status = result?.providers.find(provider => provider.id === id)?.status.state
-        if (status !== 'missing') {
+        if (deleteTarget.configVersion !== undefined ? !result || status !== undefined : status !== 'missing') {
           setDeleteError(uncertain)
           if (status === 'configured') setCheckDelete(undefined)
           return
@@ -234,6 +276,33 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
     } finally {
       setDeleting(false)
     }
+  }
+
+  async function refreshDelete() {
+    if (!deleteTarget || deleting) return
+    setDeleting(true)
+    try {
+      const result = await onRetryModels?.()
+      if (!result) return
+      if (result.configError) setDeleteError({ key: 'settings.configRepair' })
+      else if (!result.providers.some(provider => provider.id === deleteTarget.provider.id)) setDeleteTarget(null)
+      else {
+        setDeleteTarget({ ...deleteTarget, configVersion: result.configVersion })
+        setDeleteError(undefined)
+      }
+    } finally { setDeleting(false) }
+  }
+
+  async function openConfig() {
+    setOpeningConfig(true)
+    setConfigPath(undefined)
+    setOpenError(undefined)
+    try {
+      const result = await openModelsConfig()
+      if (!result.opened) setConfigPath(result.path)
+      await onRetryModels?.()
+    } catch (error) { setOpenError(errorNotice('settings.openConfigFailed', error)) }
+    finally { setOpeningConfig(false) }
   }
 
   function updateSelection(field: 'searchProvider' | 'fetchProvider', value: string) {
@@ -258,14 +327,18 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
 
   function save(event: FormEvent) {
     event.preventDefault()
+    if (section === 'models' && (requiresOAuthReplace || modelProvider?.authType === 'oauth') && !confirmKey) return
     if (form.apiKey.trim()) updateKey()
   }
 
   function keyForm(hasKey: boolean) {
+    const replacingOAuth = section === 'models' && (requiresOAuthReplace || modelProvider?.authType === 'oauth')
     return <form className="provider-form" ref={formRef} onSubmit={save}>
       <label htmlFor="provider-key">API Key</label>
       <div className="provider-key-field"><Input id="provider-key" type="password" value={form.apiKey} autoComplete="off" spellCheck={false} disabled={busy} placeholder={t(hasKey ? 'settings.replaceKey' : 'settings.enterKey')} onChange={event => setForm(previous => ({ ...previous, apiKey: event.target.value, errorMessage: undefined, check: undefined }))} /></div>
       <p className="settings-help">{t('settings.keyHelp')}</p>
+      {replacingOAuth && <label className="provider-confirm-key"><input type="checkbox" checked={confirmKey}
+        disabled={busy} onChange={event => setConfirmKey(event.target.checked)} />{t('settings.replaceOAuth')}</label>}
       {formFeedback('key')}
       <div className="provider-actions">
         <Button type="button" variant="secondary" disabled={busy} onClick={() => {
@@ -273,41 +346,73 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
           trigger?.focus()
           changeEditor(null)
         }}>{t('common.cancel')}</Button>
-        <Button type="submit" disabled={busy || !!form.check || !form.apiKey.trim()}>{t(form.status === 'saving' ? 'common.saving' : 'common.save')}</Button>
+        <Button type="submit" disabled={busy || !!form.check || !form.apiKey.trim() || replacingOAuth && !confirmKey}>{t(form.status === 'saving' ? 'common.saving' : 'common.save')}</Button>
       </div>
     </form>
   }
 
-  function providerCard(provider: Provider) {
+  function builtinForm(provider: Provider) {
+    const setup = cloudAuthHelp[provider.id] ?? (!provider.authMethods.length ? 'settings.cloudEnvironment' : undefined)
+    return <>
+      {setup && <p className="settings-help">{t(setup)}</p>}
+      {provider.authMethods.includes('api_key') && keyForm(provider.authSource === 'file' && provider.authType === 'api_key')}
+      {provider.authMethods.includes('oauth') && <div className="provider-auth-actions">
+        <Button type="button" variant="outline" disabled={busy || oauth.open} onClick={event => {
+          oauthButton.current = event.currentTarget
+          void oauth.start(provider.id)
+        }}>
+          {t(provider.authType === 'oauth' ? 'modelOAuth.signInAgain' : 'modelOAuth.signIn')}
+        </Button>
+      </div>}
+      {provider.id === 'zai' && provider.status.state === 'needs-confirmation'
+        && <p className="settings-help">{t('settings.zaiReconfigure')}</p>}
+    </>
+  }
+
+  function providerCard(provider: Provider | WebProvider) {
     const web = section === 'web'
+    const model = 'kind' in provider ? provider : undefined
+    const custom = model?.kind === 'custom'
+    const blocked = custom && !!discovery?.configError
+    const localOAuth = model?.authSource === 'file' && model.authType === 'oauth'
+    const deletable = web ? provider.status.state === 'configured'
+      : custom || model?.authSource === 'file' || provider.status.state === 'error'
     const expanded = editor?.kind === 'edit' && editor.providerId === provider.id
     const status = t(`settings.${provider.status.state}`)
     return <article className="provider-row" key={provider.id} aria-label={provider.name}>
       <div className="provider-row-heading">
-        <span>{provider.name} <span className="provider-status" data-status={provider.status.state} role="img" aria-label={status} title={status} /></span>
+        <span>{provider.name} <span className="provider-status" data-status={provider.status.state} role="img" aria-label={status} title={status} />
+          {model?.authSource && <small className="provider-auth-source">{t(model.authSource === 'file'
+            ? localOAuth ? 'settings.authOAuth' : 'settings.authKey' : model.authSource === 'environment' ? 'settings.authEnvironment' : 'settings.authLocal')}</small>}</span>
         <div className="provider-row-actions">
-          <Button variant="secondary" size="sm" disabled={web && busy} aria-expanded={expanded}
+          <Button variant="secondary" size="sm" disabled={busy || blocked} aria-expanded={expanded}
             aria-label={web ? t('settings.editProvider', { name: provider.name }) : undefined} onClick={event => {
               editorButton.current = event.currentTarget
               changeEditor(expanded ? null : { kind: 'edit', providerId: provider.id })
             }}>{t('common.edit')}</Button>
-          {provider.status.state === 'configured' && <Button variant="destructive" size="sm" disabled={busy} onClick={event => {
+          {deletable && <Button variant="destructive" size="sm" disabled={busy || blocked} onClick={event => {
             if (pending.current) return
             setDeleteError(undefined)
             setCheckDelete(undefined)
             setDeleteTarget({
               provider, trigger: event.currentTarget,
+              ...(custom && { configVersion: discovery?.configVersion }),
+              oauth: localOAuth,
               fallback: web ? event.currentTarget.parentElement?.querySelector('button[aria-expanded]') ?? webTab.current : modelTab.current,
             })
-          }}>{t('common.delete')}</Button>}
+          }}>{t(localOAuth ? 'modelOAuth.signOut' : 'common.delete')}</Button>}
         </div>
       </div>
-      {provider.status.state === 'error' && <InlineFeedback role="alert">{provider.status.message}</InlineFeedback>}
-      {expanded && keyForm(provider.status.state === 'configured')}
+      {provider.status.state === 'error' && <InlineFeedback role="alert">{web ? provider.status.message : t('settings.error.credentials')}</InlineFeedback>}
+      {provider.status.state === 'needs-confirmation' && <InlineFeedback tone="warning" role="status">
+        {t(provider.id === 'zai' ? 'settings.zaiReconfigure' : 'settings.confirmEndpointKey')}
+      </InlineFeedback>}
+      {model?.authSource === 'environment' && !model.authMethods.length && <p className="settings-help">{t('settings.cloudEnvironment')}</p>}
+      {expanded && (web ? keyForm(provider.status.state === 'configured') : model && !custom && builtinForm(model))}
     </article>
   }
 
-  return <Dialog open={open} onOpenChange={changeOpen}>
+  return <><Dialog open={open} onOpenChange={changeOpen}>
     <DialogContent className="settings-dialog" onCloseAutoFocus={onCloseAutoFocus} onOpenAutoFocus={event => {
       const target = initialTarget ? formRef.current?.querySelector('input') ?? modelTab.current
         : openComposio ? composioKeyInput.current : null
@@ -315,7 +420,7 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
       event.preventDefault()
       target.focus()
     }} onEscapeKeyDown={event => {
-      if (!deleteTarget) return
+      if (!deleteTarget || oauth.open) return
       event.preventDefault()
       if (!deleting) setDeleteTarget(null)
     }}>
@@ -404,19 +509,32 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
           <ComposioSettings initiallyExpanded={openComposio && !selectedSection} inputRef={composioKeyInput} />
         </> : <>
           <p className="settings-help">{t('settings.modelHelp')}</p>
-          {modelReadError && !checkingWrite && <RegionFeedback notice={modelReadError} populated={!!discovery?.providers.length} onRetry={() => { void onRetryModels?.() }} />}
-          <div className="provider-list">
-            {configured.map(providerCard)}
-            {addable.map(provider => provider.status.state === 'error' && <article className="provider-row" key={provider.id} aria-label={provider.name}>
-              <div className="provider-row-heading"><span>{provider.name}</span></div>
-              <InlineFeedback role="alert"><NoticeText notice={{ key: 'settings.error', detail: provider.status.message }} /></InlineFeedback>
-            </article>)}
+          <div className="provider-config-actions">
+            <Button type="button" size="sm" variant="outline" disabled={openingConfig} onClick={() => void openConfig()}>{t('settings.openModelsConfig')}</Button>
+            <p className="settings-help">{t('settings.advancedModelsConfig')}</p>
           </div>
-          <Button className="provider-add" variant="outline" aria-expanded={editor?.kind === 'add'} disabled={!addable.length && editor?.kind !== 'add'} onClick={event => {
-            editorButton.current = event.currentTarget
-            changeEditor(editor?.kind === 'add' ? null : { kind: 'add' })
-          }}><PlusIcon aria-hidden="true" />{t('settings.addProvider')}</Button>
+          {configPath && <InlineFeedback role="status" tone="warning">{t('settings.openConfigFailed')} <code>{configPath}</code></InlineFeedback>}
+          {openError && <InlineFeedback role="alert"><NoticeText notice={openError} /></InlineFeedback>}
+          {discovery?.configError && <InlineFeedback role="alert" tone="warning">
+            {t('settings.configRepair')}
+          </InlineFeedback>}
+          {discovery?.credentialFileError && <InlineFeedback role="alert">{t('settings.credentialFileUnreadable')}</InlineFeedback>}
+          {modelReadError && !checkingWrite && <RegionFeedback notice={modelReadError} populated={!!discovery?.providers.length} onRetry={() => { void onRetryModels?.() }} />}
+          <div className="provider-list">{configured.map(providerCard)}</div>
+          <div className="provider-add-actions">
+            <Button className="provider-add" variant="outline" aria-expanded={editor?.kind === 'add'} disabled={busy || !discovery} onClick={event => {
+              editorButton.current = event.currentTarget
+              changeEditor(editor?.kind === 'add' ? null : { kind: 'add' })
+            }}><PlusIcon aria-hidden="true" />{t('settings.addProvider')}</Button>
+            <Button className="provider-add" variant="outline" aria-expanded={editor?.kind === 'custom'}
+              disabled={busy || openingConfig || !discovery || !!discovery.configError} onClick={event => {
+                editorButton.current = event.currentTarget
+                changeEditor(editor?.kind === 'custom' ? null : { kind: 'custom' })
+              }}><PlusIcon aria-hidden="true" />{t('settings.addCustomProvider')}</Button>
+          </div>
           {editor?.kind === 'add' && <div className="provider-row provider-add-card">
+            <label className="provider-search">{t('settings.searchProvider')}<Input type="search" value={providerQuery}
+              onChange={event => setProviderQuery(event.target.value)} disabled={busy} /></label>
             <div className="settings-field">
               <label htmlFor="model-provider">{t('settings.provider')}</label>
               <Select value={editor.providerId ?? ''} disabled={busy || !addable.length} onValueChange={providerId => changeEditor({ kind: 'add', providerId })}>
@@ -426,8 +544,21 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
                 </SelectContent>
               </Select>
             </div>
-            {modelProvider && keyForm(modelProvider.status.state === 'configured')}
+            {!addable.length && <p className="settings-help">{t('settings.noProviders')}</p>}
+            {modelProvider && builtinForm(modelProvider)}
           </div>}
+          {discovery && customEditor && <CustomProviderForm key={editor?.providerId ?? 'create'}
+            provider={modelProvider} editingId={editor?.providerId} discovery={discovery} onRefresh={onRetryModels}
+            onCancel={() => { editorButton.current?.focus(); changeEditor(null) }}
+            onChange={result => {
+              onChange(result)
+              if (editorGeneration !== generation.current) return
+              const trigger = editorButton.current
+              if (trigger?.isConnected) trigger.focus()
+              else modelTab.current?.focus()
+              changeEditor(null)
+              setNotice('settings.customSaved')
+            }} />}
         </>}
         <div role="status" aria-live="polite">{notice && <p className="configuration-success">{t(notice)}</p>}</div>
       </section>
@@ -441,20 +572,40 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
             const focusTarget = trigger.isConnected ? trigger : fallback
             focusTarget?.focus()
           }}>
-          <DialogTitle>{t('settings.deleteTitle', { name: deleteTarget.provider.name })}</DialogTitle>
-          <DialogDescription>{t(section === 'web' ? 'settings.deleteWebDescription' : 'settings.deleteModelDescription', { name: deleteTarget.provider.name })}</DialogDescription>
+          <DialogTitle>{t(deleteTarget.oauth ? 'modelOAuth.signOutTitle' : 'settings.deleteTitle', { name: deleteTarget.provider.name })}</DialogTitle>
+          <DialogDescription>{t(section === 'web' ? 'settings.deleteWebDescription' : deleteTarget.configVersion !== undefined
+            ? 'settings.deleteCustomDescription' : 'settings.deleteModelDescription', { name: deleteTarget.provider.name })}</DialogDescription>
           {checkDelete ? <div className="feedback-with-action">
-            <InlineFeedback tone="warning" role="status">{t('settings.writeUnconfirmed')}</InlineFeedback>
+            <InlineFeedback tone="warning" role="status">{t(deleteError?.key === 'settings.deleteConfigUnconfirmed'
+              ? deleteError.key : 'settings.writeUnconfirmed')}</InlineFeedback>
             <Button variant="outline" size="sm" disabled={deleting} onClick={checkDelete}>{t('schedule.checkAgain')}</Button>
+          </div> : deleteError?.status === 409 && deleteTarget.configVersion !== undefined ? <div className="feedback-with-action">
+            <InlineFeedback tone="warning" role="alert">{t('settings.configConflict')}</InlineFeedback>
+            <Button variant="outline" size="sm" disabled={deleting} onClick={() => void refreshDelete()}>{t('settings.reloadConfig')}</Button>
           </div> : deleteError && <InlineFeedback role="alert"><NoticeText notice={deleteError} /></InlineFeedback>}
           <div className="provider-actions">
             <Button variant="secondary" disabled={deleting} onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
-            <Button variant="destructive" disabled={deleting || !!checkDelete} onClick={() => void confirmDelete()}>{t(deleting ? 'common.deleting' : 'common.delete')}</Button>
+            <Button variant="destructive" disabled={deleting || !!checkDelete || deleteTarget.configVersion !== undefined
+              && (!!discovery?.configError || deleteError?.status === 409)} onClick={() => void confirmDelete()}>
+              {t(deleting ? 'common.deleting' : deleteTarget.oauth ? 'modelOAuth.signOut' : 'common.delete')}
+            </Button>
           </div>
         </DialogContent>
       </Dialog>}
     </DialogContent>
-  </Dialog>
+  </Dialog><ModelOAuthDialog login={oauth} providerName={discovery?.providers.find(provider => provider.id === oauth.provider)?.name ?? oauth.provider}
+    onCloseAutoFocus={event => {
+      if (!open) { onCloseAutoFocus(event); return }
+      event.preventDefault()
+      if (oauthButton.current?.isConnected && !oauthButton.current.disabled) oauthButton.current.focus()
+      else modelTab.current?.focus()
+    }}
+    onPickProvider={() => {
+      oauth.close()
+      navigate('models')
+      changeEditor({ kind: 'add' })
+      onOpenChange(true)
+    }} /></>
 }
 
 function QuestionWaitSetting() {

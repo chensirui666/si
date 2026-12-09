@@ -700,3 +700,43 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 @media (pointer: coarse) {
   .background-task-row button { min-width: 44px; min-height: 44px; }
 }
+
+.provider-add-actions, .provider-config-actions, .provider-auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-block: 10px;
+}
+.provider-config-actions .settings-help { margin: 0; }
+.provider-auth-source { display: block; margin-top: 3px; color: var(--muted-text); font-weight: 400; }
+.provider-status[data-status="needs-confirmation"] { background: var(--feedback-warning-ink); }
+.provider-search, .custom-provider-form label, .model-oauth-prompt label { display: grid; gap: 5px; min-width: 0; }
+.provider-search { margin-bottom: 10px; }
+.provider-confirm-key { display: flex; gap: 8px; align-items: baseline; }
+.custom-provider-form fieldset { display: grid; gap: 10px; min-width: 0; }
+.custom-provider-form h4 { margin: 0; }
+.custom-provider-form .settings-help { margin: 0; }
+.custom-provider-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.custom-provider-form select, .model-oauth-prompt select {
+  padding: 7px 10px;
+  width: 100%;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--foreground);
+}
+.custom-provider-models { display: grid; gap: 8px; }
+.custom-provider-models > div { padding: 10px; border: 1px solid var(--border); border-radius: 10px; }
+.custom-provider-models button, .custom-provider-form fieldset > button { justify-self: start; }
+.custom-provider-results { display: grid; gap: 6px; max-height: 210px; overflow: auto; padding: 8px; }
+.custom-provider-results label { display: flex; gap: 8px; align-items: baseline; }
+.custom-provider-results span { min-width: 0; overflow-wrap: anywhere; }
+.custom-provider-results small { display: block; color: var(--muted-text); }
+.custom-provider-results button { justify-self: start; }
+.model-oauth-notice, .model-oauth-prompt { display: grid; gap: 8px; margin-top: 12px; }
+.model-oauth-notice a, .model-oauth-prompt button { justify-self: start; }
+.model-oauth-dialog code { overflow-wrap: anywhere; }
+@media (max-width: 520px) {
+  .custom-provider-fields { grid-template-columns: minmax(0, 1fr); }
+}

@@ -1,11 +1,25 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ScheduleRunRecords } from './ScheduleRunRecords'
+import { i18n } from '../i18n/copy'
 
 afterEach(() => vi.restoreAllMocks())
 
 const schedule = { id: 'schedule-1', timezone: 'Asia/Shanghai', sessionId: 'original' }
 const stored = { scheduleId: schedule.id, scheduledAt: 1, claimedAt: 2 }
+
+it('shows the model failure code in English instead of the server detail', async () => {
+  try {
+    await act(() => i18n.changeLanguage('en'))
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ runs: [
+      { ...stored, id: 'failed', status: 'failed', errorCode: 'schedule_model_invalid', reason: '定时任务的模型不可用' },
+    ] }))
+    render(<ScheduleRunRecords schedule={schedule} revision={0} onOpenSession={vi.fn()} />)
+    fireEvent.click(screen.getByText('Run history'))
+    expect(await screen.findByText(/scheduled task has no usable model/)).toBeVisible()
+    expect(screen.queryByText('定时任务的模型不可用')).not.toBeInTheDocument()
+  } finally { await act(() => i18n.changeLanguage('zh-CN')) }
+})
 const runs = [
   { ...stored, id: 'skipped', status: 'skipped', reason: '上一轮尚未结束' },
   { ...stored, id: 'unknown', status: 'unknown', reason: '服务重启时未能确认' },

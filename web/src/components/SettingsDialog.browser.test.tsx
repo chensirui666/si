@@ -482,3 +482,83 @@ test('个人摘要保存未确认，关闭再打开仍可核对原草稿', async
   await expect(editor).toHaveValue('本次编辑的内容')
   expect(writes).toBe(1)
 })
+
+test('09/16 自定义表单保留探测失败与版本冲突前的草稿，刷新版本后可以保存', async ({ mount, page }) => {
+  const provider = { id: 'lab', name: 'Lab', kind: 'custom', authMethods: ['api_key'], authSource: 'file', authType: 'api_key',
+    status: { state: 'configured' }, definition: { baseUrl: 'http://localhost:9000/v1', api: 'openai-completions',
+      models: [{ id: 'old-model', contextWindow: 128000, maxTokens: 16384 }] } }
+  let version = 'first'
+  const saves: unknown[] = []
+  await page.route('**/api/models', route => route.fulfill({ json: { configVersion: version, models: [], providers: [provider] } }))
+  await page.route('**/api/providers/discover-models', route => {
+    expect(route.request().postDataJSON()).toEqual({ baseUrl: 'http://localhost:9000/v1', api: 'openai-completions', reuseCredentialFor: 'lab' })
+    return route.fulfill({ status: 502, json: { error: 'Endpoint does not provide a model list.' } })
+  })
+  await page.route('**/api/custom-providers/lab', route => {
+    const input = route.request().postDataJSON()
+    saves.push(input)
+    if (input.configVersion !== version) return route.fulfill({ status: 409, json: { error: 'Conflict' } })
+    return route.fulfill({ json: { configVersion: version, models: [], providers: [provider] } })
+  })
+  await mount(<ChatPageHarness useModelApi />)
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('button', { name: '模型', exact: true }).click()
+  await page.getByRole('article', { name: 'Lab' }).getByRole('button', { name: '编辑' }).click()
+  const form = page.getByRole('form', { name: '编辑自定义提供方' })
+  const protocolContrast = await form.getByLabel('协议', { exact: true }).evaluate(select => {
+    const style = getComputedStyle(select)
+    const luminance = (color: string) => color.match(/[\d.]+/g)!.slice(0, 3).map(Number)
+      .map(value => value / 255).map(channel => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
+      .reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0)
+    const [first, second] = [luminance(style.borderTopColor), luminance(style.backgroundColor)].sort((a, b) => b - a)
+    return (first + 0.05) / (second + 0.05)
+  })
+  expect(protocolContrast).toBeGreaterThanOrEqual(3)
+  await expect(form.getByLabel('提供方 ID')).toHaveAttribute('readonly', '')
+  await expect(form.getByLabel('API Key', { exact: true })).toHaveCount(0)
+  await form.getByLabel('模型 ID', { exact: true }).fill('manual-model')
+  await form.getByLabel('API 地址').fill('http://LOCALHOST:9000/v1/')
+  await form.getByRole('button', { name: '获取可用模型' }).click()
+  await expect(form.getByRole('alert')).toContainText('Endpoint does not provide a model list.')
+  await expect(form.getByLabel('模型 ID', { exact: true })).toHaveValue('manual-model')
+  version = 'external'
+  const save = form.getByRole('button', { name: '保存', exact: true })
+  await save.click()
+  await expect(form.getByRole('alert').filter({ hasText: '当前草稿会保留' })).toBeVisible()
+  await expect(save).toBeDisabled()
+  await form.getByRole('button', { name: '读取最新配置版本' }).click()
+  await expect(form.getByLabel('模型 ID', { exact: true })).toHaveValue('manual-model')
+  await save.click()
+  await expect(page.getByText('自定义提供方已保存。')).toBeVisible()
+  expect(saves).toEqual(['first', 'external'].map(configVersion => ({
+    mode: 'edit', configVersion, key: { action: 'keep' },
+    definition: { baseUrl: 'http://localhost:9000/v1', api: 'openai-completions',
+      models: [{ id: 'manual-model', contextWindow: 128000, maxTokens: 16384 }] },
+  })))
+})
+
+test('11 配置损坏时保留内置认证入口，系统打开失败显示固定文件路径', async ({ mount, page }) => {
+  await page.route('**/api/models', route => route.fulfill({ json: {
+    configVersion: 'invalid', configError: 'models.json contains invalid JSON.', models: [],
+    providers: [{ id: 'openai', name: 'OpenAI', kind: 'builtin', authMethods: ['api_key'], status: { state: 'missing' } }],
+  } }))
+  await page.route('**/api/models-config/open', route => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().postData()).toBeNull()
+    return route.fulfill({ json: { opened: false, path: '/tmp/fixture/models.json' } })
+  })
+  await mount(<ChatPageHarness useModelApi />)
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: '设置' })
+  await settings.getByRole('button', { name: '模型', exact: true }).click()
+  await expect(settings.getByRole('alert')).toContainText('请先修复 models.json')
+  await expect(settings.getByRole('button', { name: '添加自定义提供方' })).toBeDisabled()
+  await settings.getByRole('button', { name: '打开 models.json' }).click()
+  await expect(settings.getByText('/tmp/fixture/models.json', { exact: true })).toBeVisible()
+  await settings.getByRole('button', { name: '添加提供方', exact: true }).click()
+  await settings.getByRole('searchbox', { name: '搜索内置提供方' }).fill('openai')
+  await settings.getByRole('combobox', { name: '提供方', exact: true }).click()
+  await page.getByRole('option', { name: 'OpenAI', exact: true }).click()
+  await expect(settings.getByLabel('API Key', { exact: true })).toBeVisible()
+  await expect(settings.getByRole('button', { name: '通过 OAuth 登录' })).toHaveCount(0)
+})

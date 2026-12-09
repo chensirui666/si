@@ -58,12 +58,13 @@ export function ScheduleRunRecords({ schedule: { id, timezone, sessionId }, revi
         {runs.map(run => {
           const status = run.runStatus ?? run.status
           const title = t(runLabels[status])
+          const reason = run.errorCode === 'schedule_model_invalid' ? t('schedule.modelInvalid') : run.reason
           const deliverySession = run.sessionId
           return <li key={run.id}>
             <time dateTime={new Date(run.scheduledAt).toISOString()}>{format.format(run.scheduledAt)}</time>
             {status === 'failed'
-              ? <TaskFailure title={title}>{run.reason ?? t('schedule.runSeeConversation')}</TaskFailure>
-              : <p><strong>{title}</strong>{run.reason && <> · <span>{run.reason}</span></>}</p>}
+              ? <TaskFailure title={title}>{reason ?? t('schedule.runSeeConversation')}</TaskFailure>
+              : <p><strong>{title}</strong>{reason && <> · <span>{reason}</span></>}</p>}
             {deliverySession && deliverySession !== sessionId && onOpenSession && <Button type="button" size="xs" variant="secondary"
               onClick={() => onOpenSession(deliverySession)}>{t('schedule.runOpen')}</Button>}
           </li>

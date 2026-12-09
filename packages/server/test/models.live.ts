@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { parseEnv } from 'node:util'
 import { WebSocket } from 'ws'
 import { expect, test, vi } from 'vitest'
+import { Credentials } from '@agent-learning/credentials'
 import { defaultSelection, discoverModels, type AssistantMessage, type ModelInfo, type ModelSelection } from '@agent-learning/model'
 import { WebServer } from '../src/webserver/index.js'
 import type { ConversationUpdate, ServerFrame } from '../src/webserver/protocol.js'
@@ -15,19 +16,28 @@ const path = process.env.MODEL_LIVE_KEY_FILE
 const env = path ? parseEnv(await readFile(path, 'utf8')) : {}
 const variables: Record<string, string[]> = {
   openai: ['OPENAI_API_KEY'], anthropic: ['ANTHROPIC_API_KEY'], mistral: ['MISTRAL_API_KEY'],
-  google: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'gemini(Google AI Studio)'],
-  'moonshotai-cn': ['MOONSHOT_API_KEY', 'MOONSHOTAI_CN_API_KEY', 'KIMI（moonshoot）'],
-  qwen: ['DASHSCOPE_API_KEY', 'Qwen（阿里云百炼）'],
-  'minimax-cn': ['MINIMAX_CN_API_KEY', 'MINIMAX_API_KEY', 'Minimax'],
-  deepseek: ['DEEPSEEK_API_KEY', 'DEEPSEEK'], zai: ['ZAI_API_KEY', 'GLM'],
+  google: ['GEMINI_API_KEY'], 'moonshotai-cn': ['MOONSHOT_API_KEY'],
+  'qwen-token-plan-cn': ['QWEN_TOKEN_PLAN_TEAM_CN_API_KEY', 'QWEN_TOKEN_PLAN_CN_API_KEY'],
+  'minimax-cn': ['MINIMAX_CN_API_KEY'],
+  deepseek: ['DEEPSEEK_API_KEY'], zai: ['ZAI_GLOBAL_API_KEY'],
+  'zai-coding-cn': ['ZAI_CODING_CN_API_KEY'],
 }
 const keys = new Map(Object.entries(variables).flatMap(([provider, names]) => {
   const key = names.map(name => env[name]?.trim()).find(Boolean)
   return key ? [[provider, key] as const] : []
 }))
-const directory = await discoverModels({ readStatus: async provider => ({ state: keys.has(provider) ? 'configured' : 'missing' }) })
+async function configuredModels(): Promise<ModelInfo[]> {
+  if (!keys.size) return []
+  const directory = await mkdtemp(join(tmpdir(), 'si-model-live-directory-'))
+  try {
+    const credentials = new Credentials(join(directory, 'auth.json'))
+    for (const [provider, key] of keys) await credentials.saveApiKey(provider, key)
+    return (await discoverModels(credentials)).models.filter(model => keys.has(model.provider))
+  } finally { await rm(directory, { recursive: true, force: true }) }
+}
+const models = await configuredModels()
 
-if (!directory.models.length) test.skip('逐型号真实验收需要 MODEL_LIVE_KEY_FILE 中的测试凭据', () => {})
+if (!models.length) test.skip('逐型号真实验收需要 MODEL_LIVE_KEY_FILE 中的测试凭据', () => {})
 
 function textOf(message: AssistantMessage | undefined) {
   return message?.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('') ?? ''
@@ -171,7 +181,9 @@ async function setup(temporary: string, capture: boolean) {
 
 const readBoth = '只使用 read 工具。先单独读取 index.txt 获取下一份文件路径，再根据工具返回的路径单独读取目标文件。最后原样给出目标文件中的验收编号。'
 
-function verifyRead(run: Awaited<ReturnType<Awaited<ReturnType<typeof setup>>['submit']>['finish']>, selection: ModelSelection, marker: string) {
+type LiveSubmission = Awaited<ReturnType<Awaited<ReturnType<typeof setup>>['submit']>>
+
+function verifyRead(run: Awaited<ReturnType<LiveSubmission['finish']>>, selection: ModelSelection, marker: string) {
   const last = run.assistants.at(-1)
   expect(run.terminal.status, last?.errorMessage).toBe('completed')
   expect(run.terminal).toMatchObject(selection)
@@ -186,7 +198,7 @@ function verifyRead(run: Awaited<ReturnType<Awaited<ReturnType<typeof setup>>['s
   expect(textOf(last)).toContain(marker)
 }
 
-for (const model of directory.models) test.concurrent(`真实验收 ${model.provider}/${model.id}`, async () => {
+for (const model of models) test.concurrent(`真实验收 ${model.provider}/${model.id}`, async () => {
   await fixture(async api => {
     const name = `${model.provider}/${model.id}`
     const apiKey = keys.get(model.provider)!
@@ -242,10 +254,11 @@ for (const model of directory.models) test.concurrent(`真实验收 ${model.prov
   }, model.api !== 'google-generative-ai')
 }, 360_000)
 
-const flash = directory.models.find(model => model.provider === 'deepseek' && model.id === 'deepseek-flash')
+const flash = models.find(model => model.provider === 'deepseek' && model.id === 'deepseek-flash')
 for (const modelId of ['gemini-4-hydrogen', 'gemini-3.7-flash']) {
-  const gemini = directory.models.find(model => model.provider === 'google' && model.id === modelId)
-  test.concurrent.skipIf(!flash || !gemini)(`20 真实跨协议续做 DeepSeek → ${modelId} → DeepSeek`, async () => {
+  const gemini = models.find(model => model.provider === 'google' && model.id === modelId)
+  const scenario = flash && gemini ? test.concurrent : test.skip
+  scenario(`20 真实跨协议续做 DeepSeek → ${modelId} → DeepSeek`, async () => {
     await fixture(async api => {
       await api.key('deepseek', keys.get('deepseek')!)
       await api.key('google', keys.get('google')!)
@@ -267,8 +280,9 @@ for (const modelId of ['gemini-4-hydrogen', 'gemini-3.7-flash']) {
 }
 
 for (const provider of Object.keys(variables)) {
-  const model = directory.models.find(item => item.provider === provider)
-  test.concurrent.skipIf(!model)(`模型请求恢复正常调用 ${provider}/${model?.id ?? '缺少测试凭据'}`, async () => {
+  const model = models.find(item => item.provider === provider)
+  const scenario = model ? test.concurrent : test.skip
+  scenario(`模型请求恢复正常调用 ${provider}/${model?.id ?? '缺少测试凭据'}`, async () => {
     await fixture(async api => {
       await api.key(provider, keys.get(provider)!)
       const selection = await api.select(model!)

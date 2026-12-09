@@ -35,6 +35,7 @@ export type ScheduledRun = {
   claimedAt: number
   status: 'pending' | 'submitting' | 'accepted' | 'skipped' | 'failed' | 'unknown'
   reason?: string
+  errorCode?: 'schedule_model_invalid'
   submission?: ScheduledSubmission
   sessionId?: string
   runId?: string
@@ -81,10 +82,12 @@ function readPlan(row: Row): ScheduledPlan {
 }
 
 function readRun(row: Row): ScheduledRunView {
+  const modelInvalid = row.reason === 'schedule_model_invalid' || row.reason === '定时任务的模型或推理强度已不可用，请重新选择。'
+    || row.reason === '没有可用模型，请先配置模型' || row.reason === '定时任务缺少模型选择'
   return {
     id: String(row.id), scheduleId: String(row.schedule_id), scheduledAt: Number(row.scheduled_at), claimedAt: Number(row.claimed_at),
     status: row.status as ScheduledRun['status'],
-    ...(typeof row.reason === 'string' && { reason: row.reason }),
+    ...(modelInvalid ? { errorCode: 'schedule_model_invalid' } : typeof row.reason === 'string' ? { reason: row.reason } : {}),
     ...(typeof row.submission === 'string' && { submission: JSON.parse(row.submission) }),
     ...(typeof row.session_id === 'string' && { sessionId: row.session_id }),
     ...(typeof row.run_id === 'string' && { runId: row.run_id }),

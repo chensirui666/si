@@ -189,11 +189,11 @@ describe('loadOrCreateBrowserSecret', () => {
     expect(await fs.readFile(filename, 'utf8')).toBe(fileContent());
   });
 
-  it('still removes its lock when closing the lock handle reports a failure', async () => {
+  it('removes the unpublished lock candidate if its handle fails to close', async () => {
     const open = fs.open;
     vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
       const file = await open(...args);
-      if (String(args[0]).endsWith('.lock')) {
+      if (String(args[0]).includes('.lock.') && String(args[0]).endsWith('.tmp')) {
         const close = file.close.bind(file);
         vi.spyOn(file, 'close').mockImplementationOnce(async () => {
           await close();
@@ -205,14 +205,14 @@ describe('loadOrCreateBrowserSecret', () => {
     const failure = await loadOrCreateBrowserSecret(filename).then(() => undefined, error => error);
     expect(String(failure)).toMatch(/lock/i);
     expect(String(failure)).not.toContain('do-not-print-me');
-    expect(await fs.readdir(dirname(filename))).toEqual(['browser-auth.json']);
+    expect(await fs.readdir(dirname(filename))).toEqual([]);
   });
 
   it('removes a partial temporary file when writing its contents fails', async () => {
     const open = fs.open;
     vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
       const file = await open(...args);
-      if (String(args[0]).endsWith('.tmp')) {
+      if (String(args[0]).endsWith('.tmp') && !String(args[0]).includes('.lock.')) {
         vi.spyOn(file, 'writeFile').mockRejectedValueOnce(new Error('do-not-print-me'));
       }
       return file;
@@ -247,6 +247,20 @@ describe('model credentials', () => {
     expect(await credentials.readStatus('deepseek')).toEqual({ state: 'missing' });
     await expect(credentials.readApiKey('deepseek')).rejects.toThrow(/not configured/i);
     expect(await fs.readdir(dirname(filename))).toEqual(['auth.json']);
+  });
+
+  it('keeps deployment env when replacing an API key and replaces an OAuth credential entirely', async () => {
+    const env = { CLOUDFLARE_ACCOUNT_ID: 'account-id', CLOUDFLARE_GATEWAY_ID: 'gateway-id' };
+    await credentials.modify('cloudflare-ai-gateway', () => ({ type: 'api_key', env }));
+    await credentials.saveApiKey('cloudflare-ai-gateway', 'first-key');
+    await credentials.saveApiKey('cloudflare-ai-gateway', 'replacement-key');
+    expect(await credentials.readStored('cloudflare-ai-gateway')).toEqual({ type: 'api_key', key: 'replacement-key', env });
+    const oauth = { type: 'oauth' as const, access: 'access', refresh: 'refresh', expires: 1 };
+    await credentials.modify('anthropic', () => oauth);
+    await expect(credentials.saveApiKey('anthropic', 'replacement-key')).rejects.toThrow(/confirm replacement/i);
+    expect(await credentials.readStored('anthropic')).toEqual(oauth);
+    await credentials.saveApiKey('anthropic', 'replacement-key', undefined, { replaceOAuth: true });
+    expect(await credentials.readStored('anthropic')).toEqual({ type: 'api_key', key: 'replacement-key' });
   });
 
   it.each(['', '   ', 'bad\nkey', 'bad\rkey', 'bad\0key', '模型密钥'])('rejects invalid Key %j without creating a file', async key => {
@@ -367,26 +381,26 @@ describe('model credentials', () => {
     const stop = credentials.watch(() => { changes++; });
     try {
       await vi.waitFor(() => expect(changes).toBeGreaterThan(0), { timeout: 3_000 });
-      async function changed(operation: () => Promise<unknown>, state: string) {
+      async function changed(operation: () => Promise<unknown>, state: string, operationName = state) {
         const before = changes;
         await operation();
-        await vi.waitFor(() => expect(changes).toBeGreaterThan(before), { timeout: 3_000 });
+        await vi.waitFor(() => expect(changes, operationName).toBeGreaterThan(before), { timeout: 3_000 });
         expect(await credentials.readStatus('deepseek')).toMatchObject({ state });
       }
       await changed(async () => {
         await fs.mkdir(dirname(filename), { mode: 0o700 });
         await fs.writeFile(filename, '{"deepseek":{"type":"api_key","key":"outside-key"}}', { mode: 0o600 });
-      }, 'configured');
+      }, 'configured', 'initial creation');
       await changed(async () => {
         const temporary = `${filename}.outside`;
         await fs.writeFile(temporary, '{"deepseek":{"type":"api_key","key":"replaced-key"}}', { mode: 0o600 });
         await fs.rename(temporary, filename);
-      }, 'configured');
+      }, 'configured', 'atomic replacement');
       expect(await credentials.readApiKey('deepseek')).toBe('replaced-key');
-      await changed(() => fs.chmod(dirname(filename), 0o755), 'error');
-      await changed(() => fs.chmod(dirname(filename), 0o700), 'configured');
-      await changed(() => fs.chmod(filename, 0o644), 'error');
-      await changed(() => fs.chmod(filename, 0o600), 'configured');
+      await changed(() => fs.chmod(dirname(filename), 0o755), 'error', 'directory permission change');
+      await changed(() => fs.chmod(dirname(filename), 0o700), 'configured', 'directory permission repair');
+      await changed(() => fs.chmod(filename, 0o644), 'error', 'file permission change');
+      await changed(() => fs.chmod(filename, 0o600), 'configured', 'file permission repair');
       await changed(() => fs.writeFile(filename, '{'), 'error');
       await changed(() => fs.writeFile(filename, '{}'), 'missing');
       await changed(() => fs.rm(filename), 'missing');
@@ -417,4 +431,169 @@ it('updates providers independently, including concurrent writes and a damaged u
   await expect(credentials.saveApiKey('tavily', 'replacement')).rejects.toThrow();
   expect(await fs.readFile(filename, 'utf8')).toBe(invalid);
   expect(await credentials.readApiKey('deepseek')).toBe('model-test-key');
+});
+
+describe('Pi credential store', () => {
+  let credentials: Credentials;
+  const oauth = { type: 'oauth' as const, access: 'old-access', refresh: 'old-refresh', expires: 42, accountId: 'native-account' };
+
+  beforeEach(() => {
+    filename = join(scratch, 'private', 'auth.json');
+    credentials = new Credentials(filename);
+  });
+
+  it('re-reads OAuth tokens under the lock, preserves extensions, and omits secrets from metadata', async () => {
+    await credentials.modify('openai-codex', () => oauth);
+    const refresh = vi.fn(async () => ({ ...oauth, access: 'new-access', refresh: 'rotated-refresh', expires: Date.now() + 60_000 }));
+    const updater = async (current: Awaited<ReturnType<Credentials['read']>>) =>
+      current?.type === 'oauth' && current.expires < Date.now() ? refresh() : undefined;
+    const second = new Credentials(filename);
+    const [first, next] = await Promise.all([credentials.modify('openai-codex', updater), second.modify('openai-codex', updater)]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(first).toEqual(next);
+    expect(await second.read('openai-codex')).toMatchObject({ access: 'new-access', refresh: 'rotated-refresh', accountId: 'native-account' });
+    expect(await second.modify('openai-codex', current => {
+      if (current?.type === 'oauth') current.access = 'mutation-without-return';
+      return undefined;
+    })).toEqual(first);
+    expect(await second.list()).toEqual([{ providerId: 'openai-codex', type: 'oauth' }]);
+    expect((await fs.stat(filename)).mode & 0o777).toBe(0o600);
+    await Promise.all([second.delete('openai-codex'), credentials.delete('openai-codex')]);
+    expect(await credentials.read('openai-codex')).toBeUndefined();
+  });
+
+  it('cancels a lock waiter and prevents a late cancelled updater from being written', async () => {
+    await credentials.modify('openai-codex', () => oauth);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const updating = new AbortController();
+    const active = credentials.modify('openai-codex', async () => {
+      entered.resolve();
+      await release.promise;
+      return { ...oauth, access: 'late-access' };
+    }, updating.signal);
+    await entered.promise;
+    const waiting = new AbortController();
+    const nextUpdate = vi.fn(() => undefined);
+    const next = credentials.modify('openai-codex', nextUpdate, waiting.signal);
+    waiting.abort();
+    await expect(next).rejects.toMatchObject({ name: 'AbortError' });
+    updating.abort();
+    await expect(active).rejects.toMatchObject({ name: 'AbortError' });
+    expect(await fs.stat(`${filename}.lock`)).toBeDefined();
+    release.resolve();
+    expect(await credentials.modify('openai-codex', () => undefined)).toEqual(oauth);
+    expect(nextUpdate).not.toHaveBeenCalled();
+  });
+
+  it('honors cancellation before rename and reports the committed result when rename has started', async () => {
+    await credentials.modify('openai-codex', () => oauth);
+    const preparing = new AbortController();
+    const open = fs.open;
+    const stub = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const file = await open(...args);
+      if (String(args[0]).endsWith('.tmp') && !String(args[0]).includes('.lock.')) {
+        const close = file.close.bind(file);
+        vi.spyOn(file, 'close').mockImplementationOnce(async () => { await close(); preparing.abort(); });
+      }
+      return file;
+    });
+    await expect(credentials.modify('openai-codex', () => ({ ...oauth, access: 'discarded' }), preparing.signal))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(await credentials.read('openai-codex')).toEqual(oauth);
+    expect(await fs.readdir(dirname(filename))).toEqual(['auth.json']);
+    stub.mockRestore();
+    const committing = new AbortController();
+    const rename = fs.rename;
+    vi.spyOn(fs, 'rename').mockImplementationOnce(async (...args) => { committing.abort(); await rename(...args); });
+    const newToken = { ...oauth, access: 'committed' };
+    await expect(credentials.modify('openai-codex', () => newToken, committing.signal)).resolves.toEqual(newToken);
+    expect(await credentials.read('openai-codex')).toEqual(newToken);
+  });
+
+  it('checks both binding fields before providing a standard credential and accepts unbound Pi keys', async () => {
+    const endpoint = { baseUrl: 'https://GATEWAY.test:443/api///', api: 'openai-completions' };
+    await credentials.saveApiKey('gateway', 'bound-key', endpoint);
+    const normalized = { ...endpoint, baseUrl: 'https://gateway.test/api' };
+    expect(await credentials.read('gateway', { endpoint: normalized })).toEqual({ type: 'api_key', key: 'bound-key' });
+    for (const mismatch of [{ ...normalized, baseUrl: normalized.baseUrl + '2' }, { ...normalized, api: 'openai-responses' }]) {
+      expect(await credentials.readStatus('gateway', { endpoint: mismatch })).toMatchObject({ state: 'needs-confirmation' });
+      await expect(credentials.read('gateway', { endpoint: mismatch })).rejects.toThrow(/confirm/i);
+    }
+    await expect(credentials.read('gateway')).rejects.toThrow(/confirm/i);
+    await fs.writeFile(filename, JSON.stringify({ gateway: { type: 'api_key', key: 'manual-key', env: { REGION: 'local' } }, malformed: { type: 'oauth' } }));
+    expect(await credentials.list()).toEqual([{ providerId: 'gateway', type: 'api_key' }]);
+    expect(await credentials.read('gateway', { endpoint })).toEqual({ type: 'api_key', key: 'manual-key', env: { REGION: 'local' } });
+    expect(await credentials.readStatus('malformed')).toMatchObject({ state: 'error' });
+    expect(await credentials.readStatus('missing')).toEqual({ state: 'missing' });
+    await credentials.delete('malformed');
+    expect(await credentials.read('gateway', { endpoint })).toMatchObject({ key: 'manual-key' });
+  });
+
+  it('backs up the exact old file before migrating, retries a failed write, and preserves new native Z.AI after restart', async () => {
+    const key = (value: string) => ({ type: 'api_key', key: value });
+    const original = JSON.stringify({ zai: key('old-glm'), qwen: key('old-bailian'), deepseek: { ...key('deepseek'), unrelated: true } });
+    await existing(original);
+    expect(await credentials.readStatus('zai')).toMatchObject({ state: 'needs-confirmation' });
+    const rename = fs.rename;
+    const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (to === filename) throw new Error('test write failure');
+      return rename(from, to);
+    });
+    await expect(credentials.migrateLegacyProviders()).rejects.toThrow(/write/);
+    expect(await fs.readFile(filename, 'utf8')).toBe(original);
+    const backup = `${filename}.before-native-providers-v1`;
+    expect(await fs.readFile(backup, 'utf8')).toBe(original);
+    expect((await fs.stat(backup)).mode & 0o777).toBe(0o600);
+    spy.mockRestore();
+    await Promise.all([credentials.migrateLegacyProviders(), new Credentials(filename).migrateLegacyProviders()]);
+    expect(JSON.parse(await fs.readFile(filename, 'utf8'))).toEqual({ deepseek: { ...key('deepseek'), unrelated: true } });
+    await credentials.saveApiKey('zai', 'native-glm');
+    const restarted = new Credentials(filename);
+    await restarted.migrateLegacyProviders();
+    expect(await restarted.read('zai')).toEqual(key('native-glm'));
+    expect(await fs.readFile(backup, 'utf8')).toBe(original);
+    await fs.writeFile(filename, original);
+    expect(await restarted.readStatus('zai')).toMatchObject({ state: 'needs-confirmation' });
+  });
+
+  it('replaces an ambiguous Z.AI entry only through reconfiguration', async () => {
+    await existing('{"zai":{"type":"api_key","key":"unknown-origin"}}');
+    expect(await credentials.readStatus('zai')).toMatchObject({ state: 'needs-confirmation' });
+    await credentials.saveApiKey('zai', 'confirmed-key');
+    expect(await new Credentials(filename).readApiKey('zai')).toBe('confirmed-key');
+  });
+
+  it('never removes endpoint-bound credentials when migrating old provider IDs', async () => {
+    const endpoint = { baseUrl: 'https://custom-model.test/v1', api: 'openai-completions' };
+    const qwen = { type: 'api_key', key: 'custom-qwen', endpoint };
+    const zai = { type: 'api_key', key: 'custom-zai', endpoint };
+    const original = JSON.stringify({ qwen, zai });
+    await existing(original);
+    await credentials.migrateLegacyProviders();
+    expect(await fs.readFile(filename, 'utf8')).toBe(original);
+    expect(await credentials.readApiKey('qwen', { endpoint })).toBe('custom-qwen');
+  });
+});
+
+it('recovers a dead owner with concurrent waiters and never takes an old live lock', async () => {
+  const directory = await fs.mkdtemp(join(tmpdir(), 'si-dead-lock-'));
+  try {
+    const filename = join(directory, 'auth.json');
+    const lock = filename + '.lock';
+    await fs.writeFile(lock, '2147483647 1\n', { mode: 0o600 });
+    const first = new Credentials(filename), second = new Credentials(filename);
+    await Promise.all([first.saveApiKey('deepseek', 'first-key'), second.saveApiKey('tavily', 'second-key')]);
+    expect(await first.readApiKey('deepseek')).toBe('first-key');
+    expect(await second.readApiKey('tavily')).toBe('second-key');
+    await fs.writeFile(lock, `${process.pid} 1\n`, { mode: 0o600 });
+    await expect(first.modify('deepseek', () => ({ type: 'api_key', key: 'unexpected' }), AbortSignal.timeout(80))).rejects.toThrow();
+    expect(await fs.readFile(lock, 'utf8')).toBe(`${process.pid} 1\n`);
+    expect(await first.readApiKey('deepseek')).toBe('first-key');
+    await fs.writeFile(lock, '');
+    const expired = new Date(Date.now() - 6 * 60_000);
+    await fs.utimes(lock, expired, expired);
+    await first.saveApiKey('deepseek', 'recovered-orphan');
+    expect(await first.readApiKey('deepseek')).toBe('recovered-orphan');
+  } finally { await fs.rm(directory, { recursive: true, force: true }); }
 });

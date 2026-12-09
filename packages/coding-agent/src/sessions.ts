@@ -1,4 +1,4 @@
-import { sameSelection, type ModelSelection } from '@agent-learning/model'
+import { sameSelection, type ModelRegistry, type ModelSelection } from '@agent-learning/model'
 import { randomUUID } from 'node:crypto'
 import { SessionSubmitError, AgentSession } from './agent-session.js'
 import { runSelection, submissionReceipt, type SessionPersistence, type SessionStore } from './session-store.js'
@@ -52,6 +52,7 @@ export class Sessions<T extends { freezeQueue?: () => void; close?: (reason?: 'i
     createSession(resolveDirectory: () => Promise<string>, persistence?: SessionPersistence, permissionMode?: PermissionMode, sessionId?: string): T
     getDefaultPermissionMode?(): Promise<PermissionMode>
     store?: SessionStore
+    modelRegistry?: ModelRegistry
     closeTools?(): Promise<void>
     releaseTools?(sessionId: string, session: T): Promise<void>
     hasBackgroundJobs?(sessionId: string): boolean
@@ -109,7 +110,7 @@ export class Sessions<T extends { freezeQueue?: () => void; close?: (reason?: 'i
       if (!session.selectModel) throw new SessionSubmitError('invalid', '当前会话不支持模型选择')
       const notification = session.selectModel(selection)
       if (notification) return notification.then(() => true)
-    } else this.options.store?.saveModelSelection(selection)
+    } else this.options.store?.saveModelSelection(this.options.modelRegistry ? { ...selection, directoryVersion: 1 } : selection)
     return true
   }
 
