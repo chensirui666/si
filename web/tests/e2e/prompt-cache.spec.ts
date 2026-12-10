@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test } from './chinese-fixture'
 import { eventStream, fixtureReply, fixtureRequest } from './model-wire'
-import { cacheMetric, cachePanel, cacheSummary, cacheTestServer, readCacheUsage, setupCacheChat, submitCacheChat } from './prompt-cache-utils'
+import { cacheSummary, cacheTestServer, readCacheUsage, setupCacheChat, submitCacheChat } from './prompt-cache-utils'
 import { openSession, ready, seedSession } from './test-utils'
 import type { RequestRow } from './prompt-cache-utils'
 
@@ -79,25 +79,16 @@ test('23/34/35/37/40/42/43 重试、工具续步、模型切换与重启连续�
       cacheWriteTokens: 4, cacheHitRate: 0.6, cacheCoverage: { requests: 2, inputTokens: 100 },
       cacheWriteCoverage: { requests: 2, inputTokens: 100 } })
     const verify = async () => {
-      if (!await cachePanel(page).isVisible()) await cacheSummary(page).click()
       await expect(cacheSummary(page)).toContainText('1 轮 · 2 步')
-      await expect(cacheMetric(page, '总输入 token')).toHaveText('150')
-      await expect(cacheMetric(page, '输出 token')).toHaveText('53')
-      await expect(cacheMetric(page, '缓存读取 token')).toHaveText('60')
-      await expect(cacheMetric(page, '缓存写入 token')).toHaveText('4')
-      await expect(cacheMetric(page, '缓存命中率')).toHaveText('60%')
-      await expect(cachePanel(page).getByText('缓存统计覆盖 100 / 150 输入 token')).toBeVisible()
-      await expect(cachePanel(page).getByText('缓存写入统计覆盖 100 / 150 输入 token')).toBeVisible()
+      await expect(cacheSummary(page)).toContainText('缓存命中 60%（部分覆盖） | 输入 150 tok · 输出 53 tok')
       expect(await readCacheUsage(observed, first)).toEqual(usage)
     }
     await verify()
     const second = await seedSession(page, observed, workspaceId)
     await submitCacheChat(page, observed, 'Second session')
     expect(await readCacheUsage(observed, second)).toMatchObject({ turns: 1, requests: 1 })
-    await expect(cachePanel(page)).toBeVisible()
     await expect(cacheSummary(page)).toContainText('1 轮 · 1 步')
-    await expect(cacheMetric(page, '总输入 token')).toHaveText('200')
-    await expect(cacheMetric(page, '缓存命中率')).toHaveText('0%')
+    await expect(cacheSummary(page)).toContainText('缓存命中 0% | 输入 200 tok · 输出 13 tok')
     await openSession(page, observed, first)
     await verify()
 
@@ -122,8 +113,7 @@ test('23/34/35/37/40/42/43 重试、工具续步、模型切换与重启连续�
     expect(selected.status()).toBe(200)
     await expect(page.getByRole('combobox', { name: '模型', exact: true })).toHaveText('DeepSeek V4 Pro')
     await submitCacheChat(page, observed, 'Resume the same conversation with a new model.')
-    await expect(cacheMetric(page, '总输入 token')).toHaveText('350')
-    await expect(cacheMetric(page, '输出 token')).toHaveText('66')
+    await expect(cacheSummary(page)).toContainText('输入 350 tok · 输出 66 tok')
     expect(await readCacheUsage(observed, first)).toMatchObject({ turns: 2, steps: 3, requests: 4, inputTokens: 350 })
     await app.stop()
     expect(app.requests(first).filter(row => row.purpose === 'main').map(row => [row.model, row.api])).toEqual([

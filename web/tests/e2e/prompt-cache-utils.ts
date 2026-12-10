@@ -88,6 +88,3 @@ export async function readCacheUsage(observed: ReturnType<typeof observe>, sessi
 }
 
 export const cacheSummary = (page: Page) => page.locator('.session-usage-summary')
-export const cachePanel = (page: Page) => page.getByRole('region', { name: '主对话累计用量' })
-export const cacheMetric = (page: Page, label: string) =>
-  cachePanel(page).locator('dl > div').filter({ has: page.getByText(label, { exact: true }) }).locator('dd')
