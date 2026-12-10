@@ -14,6 +14,10 @@ SI works in your browser with the model provider you choose. Point it at a proje
 
 Ask SI to explore an unfamiliar repository and write down how to run it, or to investigate a failing test, edit the code, and rerun the test. With the Browser control plugin installed, SI can reproduce a UI problem in Chromium and check the affected workflow after a fix. For work you repeat, such as summarizing the week's code changes, you can schedule it to run while SI's local server is running.
 
+## Gmail demo
+
+https://github.com/user-attachments/assets/03a7e877-3fa5-472f-a591-c32d248c30f3
+
 ## Evaluation
 
 **DeepSWE v1.1.** As of December 1, 2026, SI passed **25 of 50 graded tasks (50.0%)** using GLM-5.3-Flash at high reasoning effort. The remaining 63 of 113 tasks are pending. The chart uses the 49 tasks shared with Harness Leaderboard.
