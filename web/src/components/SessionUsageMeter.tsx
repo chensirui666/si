@@ -1,70 +1,67 @@
-import { ChevronDownIcon } from 'lucide-react'
 import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ConversationSnapshot } from '@agent-learning/server/protocol'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
 
 type SessionModelUsage = NonNullable<ConversationSnapshot['modelUsage']>
 
-const missing = '—'
+const compactTokens = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
+
+function formatDuration(ms: number): string {
+  const seconds = Math.round(ms / 100) / 10
+  if (seconds < 60) return `${seconds}s`
+  const whole = Math.round(seconds)
+  return `${Math.floor(whole / 60)}m${whole % 60}s`
+}
+
+function formatHitRate(rate: number, locale: string): string {
+  const format = (digits: number) => new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: digits })
+  const wholePercent = format(0)
+  const fullHit = wholePercent.format(1)
+  let reading = wholePercent.format(rate)
+  // Reserve 100% for a full hit, using the same rounding as the displayed value.
+  for (let digits = 1; rate < 1 && reading === fullHit; digits++) {
+    reading = format(digits).format(rate)
+  }
+  return reading
+}
 
 export const SessionUsageMeter = memo(function SessionUsageMeter({ usage }: { usage?: SessionModelUsage }) {
   const { t, i18n } = useTranslation()
-  const locale = i18n.resolvedLanguage ?? i18n.language
-  const numbers = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 })
-  const seconds = new Intl.NumberFormat(locale, { style: 'unit', unit: 'second', unitDisplay: 'short', maximumFractionDigits: 3 })
-  const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 2 })
-  const count = (value?: number | null) => value == null ? missing : numbers.format(value)
-  const duration = (ms?: number | null) => ms == null ? missing : seconds.format(ms / 1000)
-  const total = usage?.inputTokens ?? 0
-  const coveredInput = usage?.cacheCoverage.inputTokens ?? 0
-  const rate = usage?.cacheHitRate
-  let hitRate = missing
-  if (total > 0 && coveredInput > 0 && rate != null && Number.isFinite(rate) && rate >= 0 && rate <= 1) {
-    hitRate = rate > 0 && rate < 0.0001 ? t('modelUsage.lessThan', { value: percent.format(0.0001) }) : percent.format(rate)
-  }
-  const coverageText = (coverage: SessionModelUsage['cacheWriteCoverage'], type: 'read' | 'write') => {
-    if (!coverage?.requests || !usage) return
-    if (coverage.inputTokens < total) return t(type === 'write' ? 'modelUsage.writeInputCoverage' : 'modelUsage.inputCoverage',
-      { covered: count(coverage.inputTokens), total: count(total) })
-    if (coverage.requests < usage.requests) return t(type === 'write' ? 'modelUsage.writeRequestCoverage' : 'modelUsage.requestCoverage',
-      { covered: count(coverage.requests), total: count(usage.requests) })
-  }
-  const coverage = coverageText(usage?.cacheCoverage, 'read')
-  const writeCoverage = coverageText(usage?.cacheWriteCoverage, 'write')
-  const turns = count(usage?.turns)
-  const steps = count(usage?.steps)
-  const rows = [
-    [t('modelUsage.turns'), turns],
-    [t('modelUsage.steps'), steps],
-    [t('modelUsage.llmTime'), duration(usage?.llmMs)],
-    [t('modelUsage.firstOutput'), duration(usage?.averageFirstOutputMs)],
-    [t('modelUsage.generationSpeed'), usage?.outputTokensPerSecond == null
-      ? missing : t('modelUsage.tokensPerSecond', { value: count(usage.outputTokensPerSecond) })],
-    [t('modelUsage.input'), count(usage?.inputTokens)],
-    [t('modelUsage.output'), count(usage?.outputTokens)],
-    [t('modelUsage.cacheRead'), count(usage?.cacheReadTokens)],
-    [t('modelUsage.cacheWrite'), count(usage?.cacheWriteTokens)],
-    [t('modelUsage.cacheHitRate'), hitRate],
-  ]
+  if (!usage) return null
+  const { turns, steps, requests, llmMs, averageFirstOutputMs, outputTokensPerSecond, inputTokens, outputTokens, cacheHitRate, cacheCoverage } = usage
+  const groups: string[] = []
+  if (turns > 0 || steps > 0) groups.push(t('modelUsage.stepsSummary', { turns, steps }))
+  if (llmMs !== null) groups.push(t('modelUsage.llmTime', { duration: formatDuration(llmMs) }))
 
-  return <details className="session-usage-meter" onKeyDown={event => {
-    const meter = event.currentTarget
-    if (event.key !== 'Escape' || !meter.open) return
-    event.stopPropagation()
-    meter.open = false
-    meter.querySelector('summary')?.focus()
-  }}>
-    <summary className="session-usage-summary">
-      <span>{t('modelUsage.title')}</span>
-      <span>{t('modelUsage.stepsSummary', { turns, steps })}</span>
-      <span>{t(coverage ? 'modelUsage.partialCacheSummary' : 'modelUsage.cacheSummary', { rate: hitRate })}</span>
-      <ChevronDownIcon aria-hidden="true" />
-    </summary>
-    <section className="session-usage-panel" aria-label={t('modelUsage.details')}>
-      <h2>{t('modelUsage.details')}</h2>
-      <dl>{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-      {coverage && <p>{coverage}</p>}
-      {writeCoverage && <p>{writeCoverage}</p>}
-    </section>
-  </details>
+  const timing: string[] = []
+  if (averageFirstOutputMs !== null) timing.push(t('modelUsage.firstOutput', { duration: formatDuration(averageFirstOutputMs) }))
+  if (outputTokensPerSecond !== null) timing.push(t('modelUsage.tokensPerSecond', { value: Math.round(outputTokensPerSecond) }))
+  if (timing.length) groups.push(timing.join(' · '))
+
+  if (cacheHitRate !== null && cacheHitRate >= 0 && cacheHitRate <= 1 && cacheCoverage.inputTokens > 0) {
+    const partial = cacheCoverage.requests < requests || cacheCoverage.inputTokens < (inputTokens ?? 0)
+    const rate = formatHitRate(cacheHitRate, i18n.resolvedLanguage ?? i18n.language)
+    groups.push(t(partial ? 'modelUsage.partialCacheSummary' : 'modelUsage.cacheSummary', { rate }))
+  }
+
+  const tokens: string[] = []
+  if (inputTokens !== null) tokens.push(t('modelUsage.input', { value: compactTokens.format(inputTokens) }))
+  if (outputTokens !== null) tokens.push(t('modelUsage.output', { value: compactTokens.format(outputTokens) }))
+  if (tokens.length) groups.push(tokens.join(' · '))
+  if (!groups.length) return null
+  const reading = groups.join('  |  ')
+
+  return (
+    <TooltipProvider delayDuration={350}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <div className="session-usage-summary" tabIndex={0}>{reading}</div>
+        </TooltipTrigger>
+        <TooltipContent className="session-usage-tooltip" side="top" sideOffset={8} collisionPadding={8}>
+          {reading}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  )
 })

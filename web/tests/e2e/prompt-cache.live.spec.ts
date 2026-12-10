@@ -8,7 +8,7 @@ import { expect, test, type Page } from './chinese-fixture'
 import { readLiveKey } from './live-key'
 import { fixtureRequest } from './model-wire'
 import { mcpTools, openMcpSettings, registerMcpServer, returnToChat } from './mcp-test-utils'
-import { cacheMetric, cachePanel, cacheSummary, cacheTestServer, readCacheUsage, setupCacheChat, submitCacheChat, type RequestRow } from './prompt-cache-utils'
+import { cacheSummary, cacheTestServer, readCacheUsage, setupCacheChat, submitCacheChat, type RequestRow } from './prompt-cache-utils'
 import { seedSession } from './test-utils'
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
@@ -323,7 +323,6 @@ test('48 真实 MCP 链路逐笔复算 SQLite 和网页电表', async ({ page },
     await live.finishEvidence()
     const wire = cacheReading(live.trace)
     const usage = await readCacheUsage(live.observed, live.id)
-    await cacheSummary(page).click()
     await live.app.stop()
     const rows = live.app.requests(live.id)
     expect(rows).toHaveLength(wire.length)
@@ -356,22 +355,12 @@ test('48 真实 MCP 链路逐笔复算 SQLite 和网页电表', async ({ page },
       cacheWriteTokens: sum('cache_write_tokens'), cacheHitRate: hit, cacheCoverage: { inputTokens: cacheInput, requests: covered.length },
       cacheWriteCoverage: { inputTokens: sum('input_tokens', coveredWrites) ?? 0, requests: coveredWrites.length },
     })
-    const display = (value: number | null) => value === null ? '—' : value.toLocaleString('zh-CN')
-    const seconds = new Intl.NumberFormat('zh-CN', { style: 'unit', unit: 'second', unitDisplay: 'short', maximumFractionDigits: 3 })
-    await expect(cacheMetric(page, 'LLM 用时（不含重试等待）')).toHaveText(usage.llmMs === null ? '—' : seconds.format(usage.llmMs / 1000))
-    await expect(cacheMetric(page, '平均首 token 时间')).toHaveText(usage.averageFirstOutputMs === null ? '—' : seconds.format(usage.averageFirstOutputMs / 1000))
-    const speed = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
-    await expect(cacheMetric(page, '生成速度')).toHaveText(usage.outputTokensPerSecond === null ? '—' : speed.format(usage.outputTokensPerSecond) + ' tok/s')
-    await expect(cacheMetric(page, '总输入 token')).toHaveText(display(usage.inputTokens))
-    await expect(cacheMetric(page, '输出 token')).toHaveText(display(usage.outputTokens))
-    await expect(cacheMetric(page, '缓存读取 token')).toHaveText(display(usage.cacheReadTokens))
-    await expect(cacheMetric(page, '缓存写入 token')).toHaveText(display(usage.cacheWriteTokens))
-    const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 })
-    await expect(cacheMetric(page, '缓存命中率')).toHaveText(hit === null ? '—' : hit > 0 && hit < 0.0001 ? '<0.01%' : percent.format(hit))
-    await expect(cacheSummary(page)).toContainText(`${usage.turns} 轮 · ${usage.steps} 步`)
-    if (covered.length && usage.inputTokens !== null && cacheInput < usage.inputTokens) {
-      await expect(cachePanel(page).getByText(`缓存统计覆盖 ${display(cacheInput)} / ${display(usage.inputTokens)} 输入 token`)).toBeVisible()
-    }
+    const summary = cacheSummary(page)
+    await expect(summary).toContainText(`${usage.turns} 轮 · ${usage.steps} 步`)
+    const tokens = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
+    if (usage.inputTokens !== null) await expect(summary).toContainText(`输入 ${tokens.format(usage.inputTokens)} tok`)
+    if (usage.outputTokens !== null) await expect(summary).toContainText(`输出 ${tokens.format(usage.outputTokens)} tok`)
+    if (hit !== null) await expect(summary).toContainText('缓存命中')
     console.info(JSON.stringify({ wire, rows, usage }))
     await info.attach('cache-reconciliation', { body: JSON.stringify({ wire, rows, usage }), contentType: 'application/json' })
   })

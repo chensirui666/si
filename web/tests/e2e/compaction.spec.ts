@@ -40,7 +40,6 @@ test('44 手动压缩保留累计用量，容量重估并在刷新和服务重�
     const send = page.getByRole('button', { name: '发送', exact: true })
     const readUsage = () => readCacheUsage(observed, sessionId)
     const summary = page.locator('.session-usage-summary')
-    const detail = page.getByRole('region', { name: '主对话累计用量' })
     let beforeCompaction: Awaited<ReturnType<typeof readUsage>> | undefined
     let oldCapacity: number | undefined
     for (const [index, prompt] of ['过去的工作记录。'.repeat(300), '这是需要保留的近期工作。', '/compact'].entries()) {
@@ -66,8 +65,6 @@ test('44 手动压缩保留累计用量，容量重估并在刷新和服务重�
     expect(usage?.tokens).toBeGreaterThan(0)
     expect(usage?.tokens).toBeLessThan(oldCapacity!)
     expect(await readUsage()).toEqual(beforeCompaction)
-    await summary.click()
-    await expect(detail).toBeVisible()
     await expect(summary).toContainText('2 轮 · 2 步')
     expect(usage?.contextWindow).toBeGreaterThan(0)
     const { systemTokens, toolsTokens, messageTokens } = usage!.breakdown

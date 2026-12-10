@@ -312,21 +312,35 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
   bottom: 0;
   z-index: 1;
   padding-bottom: var(--chat-bottom-space);
-  background: linear-gradient(to top, var(--background) var(--chat-bottom-space), transparent var(--chat-bottom-space));
+  background: linear-gradient(to bottom, transparent, var(--background) 36px);
 }
 .chat-page:not([data-new-session]) .composer-stack > :not(.message-input, .message-queue, .chat-to-bottom) { background-color: var(--background); }
 .composer-stack > .chat-to-bottom { position: absolute; bottom: calc(100% + 12px); right: 16px; border-radius: 50%; }
-.session-usage-meter { position: relative; color: var(--secondary-text); font: var(--type-detail); font-variant-numeric: tabular-nums; }
-.session-usage-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; width: fit-content; min-height: 24px; padding: 2px 6px; border-radius: 6px; list-style: none; cursor: pointer; }
-.session-usage-summary::-webkit-details-marker { display: none; }
-.session-usage-summary:hover, .session-usage-meter[open] > summary { background: var(--interaction); color: var(--foreground); }
-.session-usage-summary svg { width: 12px; height: 12px; }
-.session-usage-meter[open] > summary svg { rotate: 180deg; }
-.session-usage-panel { position: absolute; z-index: 16; inset-inline-start: 0; bottom: calc(100% + 6px); width: min(328px, 100%); max-height: min(380px, 60dvh); overflow: auto; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--background); box-shadow: 0 5px 24px #00000012; }
-.session-usage-panel h2 { margin: 0 0 6px; color: var(--foreground); font: var(--type-support); font-weight: 600; }
-.session-usage-panel dl > div { display: flex; justify-content: space-between; gap: 12px; padding-block: 2px; }
-.session-usage-panel dd { color: var(--foreground); text-align: end; }
-.session-usage-panel p { margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--border); }
+.composer-stack:has(> .session-usage-summary) { --chat-bottom-space: 8px; }
+.composer-stack > .message-input:not([hidden]) + .session-usage-summary {
+  margin-block-start: calc(4px - var(--composer-stack-gap));
+}
+.session-usage-summary {
+  overflow: hidden;
+  padding-inline: 12px;
+  color: var(--muted-text);
+  font: var(--type-detail);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+.session-usage-tooltip {
+  z-index: 20;
+  max-width: calc(100vw - 16px);
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font: var(--type-detail);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
 .chat-page[data-new-session] .chat-main { padding-block: 24px; }
 .chat-page[data-new-session] .composer-stack { margin-block: auto; }
 .new-session-title { margin: 0 0 12px; text-align: center; font: 400 24px/32px var(--ui-font); }

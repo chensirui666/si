@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/experimental-ct-react'
 import type { Locator } from '@playwright/test'
+import sharp from 'sharp'
 import type { StartSessionRequest, SubmitMessageRequest } from '@agent-learning/server/protocol'
 import { ChatPageHarness } from '../test/ChatPageHarness'
 import { MessageInputHarness } from '../test/MessageInputHarness'
@@ -739,73 +740,58 @@ const workspace = { id: 'workspace-1', path: '/tmp/青禾', name: '青禾', avai
 const sessionA = { id: 'session-a', workspaceId: workspace.id, name: '会话 1', createdAt: '2026-11-09T08:00:00Z' }
 const sessionB = { ...sessionA, id: 'session-b', name: '会话 2' }
 
-test('会话累计电表在输入框下方，展开后切换会话同时更新摘要与详情', async ({ mount, page }) => {
-  const neverReported = { ...sessionA, id: 'legacy', name: '缓存未报' }
-  const zeroInput = { ...sessionA, id: 'zero-input', name: '零输入' }
+test('用量放在输入框底部，窄屏截断且悬停仍能看到完整一行', async ({ mount, page }) => {
   const usage = {
-    turns: 1, steps: 2, requests: 3, llmMs: 6400, averageFirstOutputMs: 1000, outputTokensPerSecond: 45,
-    inputTokens: 150, outputTokens: 53, cacheReadTokens: 60, cacheWriteTokens: 4, cacheHitRate: 0.6,
-    cacheCoverage: { requests: 2, inputTokens: 100 },
+    turns: 3, steps: 9, requests: 9, llmMs: 32600,
+    averageFirstOutputMs: 2800, outputTokensPerSecond: 223,
+    inputTokens: 103000, outputTokens: 1700, cacheReadTokens: 74160, cacheWriteTokens: null, cacheHitRate: 0.72,
+    cacheCoverage: { requests: 9, inputTokens: 103000 },
   }
-  const zeroCache = { ...usage, turns: 2, steps: 3, requests: 3, inputTokens: 120, cacheReadTokens: 0, cacheWriteTokens: 0,
-    cacheHitRate: 0, cacheCoverage: { requests: 3, inputTokens: 120 }, cacheWriteCoverage: { requests: 1, inputTokens: 80 } }
-  await mount(<ChatPageHarness modelConfigured sessions={[sessionA, sessionB, neverReported, zeroInput]} modelUsages={{
-    [sessionA.id]: usage, [sessionB.id]: zeroCache,
-    [neverReported.id]: { ...zeroCache, cacheReadTokens: null, cacheWriteTokens: null, cacheHitRate: null,
-      cacheCoverage: { requests: 0, inputTokens: 0 }, cacheWriteCoverage: { requests: 0, inputTokens: 0 } },
-    [zeroInput.id]: { ...zeroCache, inputTokens: 0, cacheHitRate: null, cacheCoverage: { requests: 3, inputTokens: 0 },
-      cacheWriteCoverage: { requests: 3, inputTokens: 0 } },
-  }} />)
-  const select = (name: string) => page.getByRole('button', { name, exact: true }).click()
-  await select(sessionA.name)
+  await mount(<ChatPageHarness modelConfigured modelUsages={{ [sessionA.id]: usage }} />)
+  const summary = page.locator('.session-usage-summary')
+  const reading = '3 轮 · 9 步 | LLM 32.6s | 首 token 平均 2.8s · 223 tok/s | 缓存命中 72% | 输入 103K tok · 输出 1.7K tok'
+  await expect(summary).toHaveText(reading)
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 800 })
+    const inputBox = (await page.locator('.message-input').boundingBox())!
+    const summaryBox = (await summary.boundingBox())!
+    expect(summaryBox.y - (inputBox.y + inputBox.height)).toBeCloseTo(4)
+  }
+  expect(await summary.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis')).toBe(true)
+
+  const tooltip = page.getByRole('tooltip')
+  await expect(tooltip).toBeHidden()
+  await summary.hover()
+  await expect(tooltip).toHaveText(reading)
+  const tooltipBounds = (await page.locator('.session-usage-tooltip').boundingBox())!
+  expect(tooltipBounds.x).toBeGreaterThanOrEqual(0)
+  expect(tooltipBounds.x + tooltipBounds.width).toBeLessThanOrEqual(390)
+  await page.keyboard.press('Escape')
+  await expect(tooltip).toBeHidden()
+})
+
+test('滚动历史时输入框下沿与统计行之间盖住对话内容', async ({ mount, page }) => {
+  const messages = Array.from({ length: 30 }, (_, i) => `历史消息 ${i}\n第二行\n第三行`)
+  await mount(<ChatPageHarness messages={messages} modelConfigured modelUsages={{ [sessionA.id]: {
+    turns: 1, steps: 1, requests: 1, llmMs: null, averageFirstOutputMs: null, outputTokensPerSecond: null,
+    inputTokens: 150, outputTokens: 20, cacheReadTokens: null, cacheWriteTokens: null, cacheHitRate: null,
+    cacheCoverage: { requests: 0, inputTokens: 0 },
+  } }} />)
 
   const summary = page.locator('.session-usage-summary')
-  const details = page.getByRole('region', { name: '主对话累计用量' })
-  const row = (label: string) => details.locator('dl > div').filter({ has: page.getByText(label, { exact: true }) }).locator('dd')
-  await expect(summary).toContainText('1 轮 · 2 步')
-  await expect(summary).toContainText('缓存命中 60%（部分覆盖）')
-  await expect(details).toBeHidden()
-  const inputBox = (await page.locator('.message-input').boundingBox())!
-  expect((await summary.boundingBox())!.y).toBeGreaterThanOrEqual(inputBox.y + inputBox.height)
-
-  await summary.click()
-  await expect(details).toBeVisible()
-  await expect(row('总输入 token')).toHaveText('150')
-  await expect(row('输出 token')).toHaveText('53')
-  await expect(row('缓存读取 token')).toHaveText('60')
-  await expect(row('缓存写入 token')).toHaveText('4')
-  await expect(details.getByText('缓存统计覆盖 100 / 150 输入 token')).toBeVisible()
-
-  await select(sessionB.name)
-  await expect(details).toBeVisible()
-  await expect(summary).toContainText('2 轮 · 3 步')
-  await expect(summary).toContainText('缓存命中 0%')
-  await expect(row('对话轮数')).toHaveText('2')
-  await expect(row('总输入 token')).toHaveText('120')
-  await expect(row('缓存读取 token')).toHaveText('0')
-  await expect(row('缓存写入 token')).toHaveText('0')
-  await expect(row('缓存命中率')).toHaveText('0%')
-  await expect(details.getByText(/缓存统计覆盖/)).toHaveCount(0)
-  await expect(details.getByText('缓存写入统计覆盖 80 / 120 输入 token')).toBeVisible()
-
-  await select(neverReported.name)
-  await expect(summary).toContainText('缓存命中 —')
-  await expect(row('缓存读取 token')).toHaveText('—')
-  await expect(row('缓存写入 token')).toHaveText('—')
-  await expect(row('缓存命中率')).toHaveText('—')
-  await expect(details.getByText(/缓存写入统计覆盖/)).toHaveCount(0)
-
-  await select(zeroInput.name)
-  await expect(row('总输入 token')).toHaveText('0')
-  await expect(row('缓存读取 token')).toHaveText('0')
-  await expect(row('缓存命中率')).toHaveText('—')
-  await expect(details).not.toContainText(/NaN|Infinity/)
-  await summary.press('Escape')
-  await expect(details).toBeHidden()
-  await summary.press('Enter')
-  await expect(details).toBeVisible()
-  await summary.click()
-  await expect(details).toBeHidden()
+  await expect(summary).toBeVisible()
+  await page.locator('.chat-main').evaluate(el => { el.scrollTop = 350 })
+  // 用深色底片代替偶然滚到缝里的文字，直接检查浏览器合成出的像素。
+  await page.addStyleTag({ content: '.message-list { background: black; }' })
+  const input = (await page.locator('.message-input').boundingBox())!
+  const reading = (await summary.boundingBox())!
+  const x = Math.floor(input.x + input.width / 2)
+  const y = Math.floor((input.y + input.height + reading.y) / 2)
+  const transcript = (await page.getByRole('region', { name: '消息列表' }).boundingBox())!
+  expect(transcript.y + transcript.height).toBeGreaterThan(reading.y)
+  const pixel = await page.screenshot({ clip: { x, y, width: 1, height: 1 } })
+  const [red] = await sharp(pixel).removeAlpha().raw().toBuffer()
+  expect(red).toBeGreaterThan(240)
 })
 
 test('压缩后容量下降，断连与快照恢复期间展示同一份累计用量', async ({ mount, page }) => {
@@ -830,20 +816,18 @@ test('压缩后容量下降，断连与快照恢复期间展示同一份累计�
   await update('ready', 80)
   await expect(page.getByRole('button', { name: '对话容量 80%' })).toBeVisible()
   const summary = page.locator('.session-usage-summary')
-  await summary.click()
-  const details = page.getByRole('region', { name: '主对话累计用量' })
-  await expect(details.getByText('1,800', { exact: true })).toBeVisible()
-  const values = await details.locator('dd').allTextContents()
+  await expect(summary).toContainText('输入 1.8K tok · 输出 53 tok')
+  const reading = await summary.innerText()
 
   await update('ready', 30)
   await expect(page.getByRole('button', { name: '对话容量 30%' })).toBeVisible()
-  await expect(details.locator('dd')).toHaveText(values)
+  await expect(summary).toHaveText(reading)
   await update('disconnected')
-  await expect(details.locator('dd')).toHaveText(values)
+  await expect(summary).toHaveText(reading)
   await update('ready', 30)
   await expect(page.getByRole('button', { name: '对话容量 30%' })).toBeVisible()
   await expect(summary).toContainText('缓存命中 50%')
-  await expect(details.locator('dd')).toHaveText(values)
+  await expect(summary).toHaveText(reading)
 })
 
 test('侧栏的首页、定时任务和插件同级，切换语言与页面后保留会话', async ({ mount, page }) => {
