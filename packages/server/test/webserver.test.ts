@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { request } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
-import { connect as connectTcp } from 'node:net'
+import { connect as connectTcp, createServer as createTcpServer } from 'node:net'
 import { once } from 'node:events'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { Type } from 'typebox'
@@ -88,6 +88,40 @@ const emptyWithSubagents = { ...empty, subagents: [], delegationOutputs: [], mod
   cacheCoverage: { requests: 0, inputTokens: 0 },
   cacheWriteCoverage: { requests: 0, inputTokens: 0 },
 } }
+
+describe('回环端口', () => {
+  async function occupy(port: number) {
+    const listener = createTcpServer()
+    try {
+      const listening = once(listener, 'listening')
+      listener.listen(port, '127.0.0.1')
+      await listening
+      cleanups.push(() => new Promise<void>(resolve => listener.close(() => resolve())))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
+    }
+  }
+
+  it('默认端口被占时顺延，使用实际端口授权', async () => {
+    await occupy(3000)
+    const app = await setup({ port: undefined })
+    expect(Number(new URL(app.url).port)).toBeGreaterThan(3000)
+    expect(Number(new URL(app.url).port)).toBeLessThanOrEqual(3019)
+    expect((await http(app.url, { Cookie: await cookie(app.authUrl) })).status).toBe(200)
+  })
+
+  it('顺延上限耗尽后释放会话库，允许换端口重试', async () => {
+    const app = await setup()
+    await app.server.close()
+    for (let port = 3000; port <= 3019; port++) await occupy(port)
+    const server = new WebServer({ ...app.config, port: undefined })
+    await expect(server.start()).rejects.toThrow('3000–3019 的端口均已被占用')
+    const recovered = new WebServer({ ...app.config, port: 0 })
+    cleanups.push(() => recovered.close())
+    const started = await recovered.start()
+    expect((await http(started.url, { Cookie: await cookie(started.authUrl) })).status).toBe(200)
+  })
+})
 
 describe('会话导出', () => {
   it('从压缩前后已保存的消息生成三种内容一致的文件', async () => {
@@ -312,9 +346,8 @@ describe('MCP 设置入口', () => {
     finally { reopened.close() }
   })
 
-  it('开发页授权使用真实后端回调地址，OAuth 参数只交给管理器', async () => {
-    const devOrigin = 'http://127.0.0.1:5173'
-    const app = await setup({ devOrigin })
+  it('OAuth 使用当前服务的回调地址，回调参数只交给管理器', async () => {
+    const app = await setup()
     const callbackPath = '/api/mcp/oauth/callback/test-service'
     const start = vi.spyOn(McpManager.prototype, 'startOAuth').mockResolvedValue({
       attemptId: 'attempt', authorizationUrl: 'https://mcp.example.invalid/authorize?state=private-state',
@@ -323,17 +356,13 @@ describe('MCP 设置入口', () => {
       path === callbackPath && params.get('state') === 'private-state' && params.get('code') === 'private-code')
     const endpoint = app.url + '/api/mcp/servers/test-service/oauth'
     expect((await http(endpoint, {}, 'POST')).status).toBe(401)
-    const devHost = { Host: new URL(devOrigin).host }
-    const authUrl = new URL(app.devAuthUrl!)
-    const credential = await http(app.url + authUrl.search, devHost)
-    const cookie = credential.headers['set-cookie']![0].split(';')[0]
-    const started = await http(endpoint, { ...devHost, Cookie: cookie, Origin: devOrigin }, 'POST')
+    const started = await http(endpoint, { Cookie: await cookie(app.authUrl), Origin: app.url }, 'POST')
     expect(started.status).toBe(200)
     expect(started.headers['cache-control']).toBe('no-store')
     expect(JSON.parse(started.text)).toEqual({ attemptId: 'attempt', authorizationUrl: 'https://mcp.example.invalid/authorize?state=private-state' })
     expect(start).toHaveBeenCalledExactlyOnceWith('test-service', app.url + '/api/mcp/oauth/callback')
     const callback = app.url + callbackPath + '?state=private-state&code=private-code'
-    expect((await http(callback, devHost)).status).toBe(403)
+    expect((await http(callback, { Host: '127.0.0.1:1' })).status).toBe(403)
     const response = await http(callback, { 'Sec-Fetch-Site': 'cross-site' })
     expect(response.status).toBe(200)
     expect(response.text).not.toMatch(/private-state|private-code/)
@@ -1041,25 +1070,15 @@ describe('目标来源拒绝与握手授权', () => {
   it('Host/Origin/显式跨站同样保护 HTTP 和 WS，Origin 缺失不免授权', async () => {
     const app = await setup()
     const credentials = await cookie(app.authUrl)
-    for (const headers of [{ Host: 'attacker.test' }, { Host: '127.0.0.1:1' }, { Origin: 'null' }, { Origin: 'https://attacker.test' }, { Origin: app.url + '/bad' }, { 'Sec-Fetch-Site': 'cross-site' }]) {
+    for (const headers of [{ Host: 'attacker.test' }, { Host: '127.0.0.1:1' }, { Origin: 'null' }, { Origin: 'https://attacker.test' }, { Origin: 'http://127.0.0.1:1' }, { Origin: app.url + '/bad' }, { 'Sec-Fetch-Site': 'cross-site' }]) {
       expect((await http(app.url, { Cookie: credentials, ...headers })).status).toBe(403)
       expect(await rejectedHandshake(app.url, { Cookie: credentials, ...headers })).toBe(403)
     }
+    expect((await http(app.url)).status).toBe(401)
     expect(await rejectedHandshake(app.url, {})).toBe(401)
     const socket = await connect(app.url, credentials, { Origin: app.url })
     expect(socket.readyState).toBe(WebSocket.OPEN)
     expect((await http(app.url, { Cookie: credentials, 'X-Forwarded-Host': 'attacker.test', 'X-Forwarded-Proto': 'https' })).status).toBe(200)
-  })
-  it('开发授权依据保留的 Vite Host/Origin，拒绝不一致来源', async () => {
-    const app = await setup({ devOrigin: 'http://127.0.0.1:5173' })
-    const response = await http(app.authUrl, { Host: '127.0.0.1:5173' })
-    expect(response.status).toBe(303)
-    const credentials = response.headers['set-cookie']![0]!.split(';')[0]!
-    const headers = { Host: '127.0.0.1:5173', Origin: 'http://127.0.0.1:5173', Cookie: credentials }
-    const socket = await connect(app.url, credentials, headers)
-    expect(socket.readyState).toBe(WebSocket.OPEN)
-    expect(await rejectedHandshake(app.url, { ...headers, Origin: app.url })).toBe(403)
-    expect((await http(app.url, { Cookie: credentials })).status).toBe(401)
   })
   it('路径穿越不能读取页面目录以外内容，缺失页面不伪装成功', async () => {
     const app = await setup()
@@ -1316,7 +1335,7 @@ describe('会话订阅转发与清理', () => {
   it('端口冲突启动失败、签名初始化失败均安全清理', async () => {
     const app = await setup()
     const conflict = new WebServer({ ...app.config, port: Number(new URL(app.url).port), sessionPath: app.config.sessionPath + '.other' })
-    await expect(conflict.start()).rejects.toThrow(/启动|占用|listen|EADDRINUSE/)
+    await expect(conflict.start()).rejects.toThrow(`${new URL(app.url).host} 已被占用`)
     await conflict.close()
     const old = await readFile(app.config.browserSecretPath)
     await writeFile(app.config.browserSecretPath, 'bad-json')

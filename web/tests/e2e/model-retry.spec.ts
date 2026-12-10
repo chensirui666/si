@@ -33,7 +33,7 @@ async function setup(page: Page) {
     await rm(dir, { recursive: true, force: true })
   }
   try {
-    backend = await startBackend(secret, 0, provider.baseURL, undefined, true)
+    backend = await startBackend(secret, 0, provider.baseURL, true)
     await authorize(page, backend.result.authUrl)
     const sessionId = await seedSession(page, observed, await addWorkspace(page))
     await saveKey(page, 'controlled-stage3-key')
@@ -58,7 +58,7 @@ async function setup(page: Page) {
       async restart() {
         const port = Number(new URL(backend!.result.url).port)
         await stop(backend!.child, 'SIGKILL')
-        backend = await startBackend(secret, port, provider.baseURL, undefined, true)
+        backend = await startBackend(secret, port, provider.baseURL, true)
         observed = observe(page)
         await page.reload()
         await ready(page, observed, 0, false)

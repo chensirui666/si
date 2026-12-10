@@ -37,10 +37,10 @@ git clone https://github.com/chensirui666/si.git
 cd si
 npm ci
 npm run build
-npm --prefix packages/server start
+npm start
 ```
 
-1. Open the full authorization link printed in your terminal. The server runs at `127.0.0.1:3000` by default.
+1. Open the full authorization link printed in your terminal. The server tries `127.0.0.1:3000` first and moves through port 3019 if needed. Set `AGENT_LEARNING_SERVER_PORT` to require a specific port.
 2. In the sidebar, go to **Settings → Models → Add provider**, choose your provider, and save your API key.
 3. Select **New chat**, choose a workspace and a model above the message box, and send a task. Adding a workspace opens the macOS folder picker. Try “Read this project’s README and tell me how to run it.”
 
@@ -85,7 +85,7 @@ Sessions, workspace settings, and API keys are stored in `~/.agent-learning/` by
 
 ## Development
 
-From the repository root, run `npm run dev:server` and `npm --prefix web run dev` in separate terminals. Open the development link printed by the backend.
+Run `npm run dev` from the repository root and open the authorization link printed in the terminal. The command builds both sides, reloads the server on backend edits, and rebuilds the web assets on frontend edits. Refresh the page to see frontend changes. The chosen port stays fixed throughout the development run. Plugins with a fixed callback at `127.0.0.1:3000`, such as GitHub MCP App, are unavailable on fallback ports.
 
 ```sh
 npx playwright install chromium

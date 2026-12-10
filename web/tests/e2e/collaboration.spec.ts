@@ -24,7 +24,7 @@ async function controlled(page: Page, run: (provider: Awaited<ReturnType<typeof 
   const secret = join(directory, 'browser-auth.json')
   let backend: TestServer | undefined
   try {
-    backend = await startBackend(secret, 0, provider.baseURL, undefined, clock)
+    backend = await startBackend(secret, 0, provider.baseURL, clock)
     const observed = observe(page)
     await authorize(page, backend.result.authUrl)
     await seedSession(page, observed, await addWorkspace(page))
@@ -33,7 +33,7 @@ async function controlled(page: Page, run: (provider: Awaited<ReturnType<typeof 
       async restart() {
         const port = Number(new URL(backend!.result.url).port)
         await stop(backend!.child)
-        backend = await startBackend(secret, port, provider.baseURL, undefined, clock)
+        backend = await startBackend(secret, port, provider.baseURL, clock)
         const beforeReload = observed.snapshots.length
         await page.reload()
         await ready(page, observed, beforeReload, false)

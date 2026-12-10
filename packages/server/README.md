@@ -2,25 +2,26 @@
 
 阅读顺序：本文件 → `src/main.ts` → 公开入口 `src/webserver/index.ts` → `browser-auth.ts` / `protocol.ts` → `test/`。
 
-`WebServer.start()` 安全加载签名文件，取得 SQLite 会话库的独占接管权，监听 `127.0.0.1:3000` 并返回 `{url,authUrl}`；开发模式额外返回 Vite `/auth` 授权链接。`close()` 停止接入、心跳、凭据文件监听和所属订阅，取消各会话的模型和工具任务，等待收尾并删除服务临时文件，最后释放会话库和网络连接。会话记录默认写入 `~/.agent-learning/sessions.sqlite`。
+`WebServer.start()` 安全加载签名文件，取得 SQLite 会话库的独占接管权，监听本机回环地址并返回 `{url,authUrl}`。`close()` 停止接入、心跳、凭据文件监听和所属订阅，取消各会话的模型和工具任务，等待收尾并删除服务临时文件，最后释放会话库和网络连接。会话记录默认写入 `~/.agent-learning/sessions.sqlite`。
 
 `@agent-learning/server` 导出 WebServer；`@agent-learning/server/protocol` 是独立的公开网络类型入口。网页从协议入口共享类型和轻量校验函数。Server 仅通过 Credentials、Model、Coding Agent 的公开入口使用它们。
 
 ```sh
 # 在仓库根安装并构建后
-npm --prefix packages/server start
-# 开发：根 npm run dev:server，另一终端 npm --prefix web run dev
+npm start
+# 开发时运行
+npm run dev
 # 单独检查
 npm --prefix packages/server test
 ```
 
 打开终端打印的完整授权链接。启动令牌只在本次进程生效，可重复交换；浏览器收到 303 后跳到干净地址。Cookie 固定 30 天，不因访问续期，HMAC-SHA256 签名，按地址和端口命名与校验，使用 HttpOnly、SameSite=Strict、Path=/。本服务只监听本机 HTTP，不信任代理传入的 HTTPS 声明。保留签名文件、同地址重启可继续使用旧 Cookie；换签名文件并重启后旧 Cookie 失效。
 
-只接受当前 Node 地址；`--dev` 另外接受固定 `http://127.0.0.1:5173`。Host、Origin、显式 cross-site 在授权前检查；无 Origin 也必须有 Cookie。无效授权 401，不可信目标或来源 403；不提供泛化 CORS。启动令牌响应和页面禁止缓存及 Referer 传播，日志不输出签名密钥或 Cookie。启动链接本身属于访问凭据，不要分享给别人。
+只接受服务当前监听的本机地址。Host、Origin、显式 cross-site 在授权前检查；无 Origin 也必须有 Cookie。无效授权 401，不可信目标或来源 403；不提供泛化 CORS。启动令牌响应和页面禁止缓存及 Referer 传播，日志不输出签名密钥或 Cookie。启动链接本身属于访问凭据，不要分享给别人。
 
 连接成功后尚未订阅。`subscribe` 指定 `sessionId` 和 `subscriptionId`，快照和更新同时返回这两个编号。替换订阅先释放旧观察者。找不到会话或无法完整读取时返回带编号的 `subscription_error`，原连接可继续订阅。非法帧关闭所属连接（1008），源错误关闭所属连接（1011）。同一连接等待一帧发送回调完成，再发送下一帧，避免正常大快照被紧随的更新误判为慢连接；配置通知按种类合并，同一连接最多按变更种类各保留一条通知。发送失败则清理；每 2 秒检查超过 1MiB 的积压和心跳：前两轮无 Pong 时发送 Ping，第三轮仍未响应则清理，收到 Pong 清零。清理页面连接不取消后台任务。已有 WS 不会仅因 Cookie 到期被强制关闭。
 
-`AGENT_LEARNING_SERVER_PORT` 可指定监听端口（1–65535）。`AGENT_LEARNING_BROWSER_AUTH_FILE`、`AGENT_LEARNING_MODEL_AUTH_FILE` 仅供自动校验隔离签名与模型文件路径；不设置时仍固定使用 `~/.agent-learning/browser-auth.json`、`~/.agent-learning/auth.json`。内置提供方可按原生认证规则读取服务进程的环境凭据。开发入口测试通过 `AGENT_LEARNING_SESSION_FILE` 指向临时会话库。进程内 WebServerOptions 的 `browserSecretPath/modelAuthPath` 可注入临时路径，另可注入临时端口、受控时钟和会话工厂，以测试真实 HTTP/WS；测试不会访问默认用户文件。
+默认从 `127.0.0.1:3000` 尝试至 3019，顺延时提示实际端口和固定回调插件限制。显式设置 `AGENT_LEARNING_SERVER_PORT`（1–65535）时只绑定该端口。开发启动选定的端口会用于之后的所有自动重启。`AGENT_LEARNING_BROWSER_AUTH_FILE`、`AGENT_LEARNING_MODEL_AUTH_FILE` 仅供自动校验隔离签名与模型文件路径；不设置时仍固定使用 `~/.agent-learning/browser-auth.json`、`~/.agent-learning/auth.json`。内置提供方可按原生认证规则读取服务进程的环境凭据。开发入口测试通过 `AGENT_LEARNING_SESSION_FILE` 指向临时会话库。进程内 WebServerOptions 的 `browserSecretPath/modelAuthPath` 可注入临时路径，另可注入临时端口、受控时钟和会话工厂，以测试真实 HTTP/WS；测试不会访问默认用户文件。
 
 模型设置使用 `GET /api/models` 查询脱敏目录，`PUT/DELETE /api/providers/:id` 管理内置凭据。保存 Key 使用 `{apiKey, replaceOAuth?}`，当前凭据为 OAuth 时须提交 `replaceOAuth: true`。自定义提供方使用 `PUT/DELETE /api/custom-providers/:id`，提交当前配置版本。模型设置错误响应提供稳定的 `errorCode`，版本冲突和待确认的 OAuth 替换返回 409。
 

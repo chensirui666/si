@@ -9,7 +9,6 @@ const options = {
   globalContextDirectory: join(dirname(process.argv[3]), 'global-context'),
   sessionPath: join(dirname(process.argv[3]), 'sessions.sqlite'),
   modelAuthPath: join(dirname(process.argv[3]), 'auth.json'),
-  ...(process.argv[4] ? { devOrigin: 'http://127.0.0.1:' + process.argv[4] } : {}),
   workspacePath: join(dirname(process.argv[3]), 'workspaces.json'),
   webSettingsPath: join(dirname(process.argv[3]), 'settings.json'),
   directoryPicker: async () => dirname(process.argv[3]),

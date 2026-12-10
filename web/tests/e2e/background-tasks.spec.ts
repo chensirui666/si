@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, test } from './chinese-fixture'
 import type { BashJobsView, StartSessionAccepted } from '@agent-learning/server/protocol'
 import { startModelServer } from './model-server'
-import { addWorkspace, authorize, freeVitePort, saveKey, startBackend, startVite, stop } from './test-utils'
+import { addWorkspace, authorize, saveKey, startBackend, stop } from './test-utils'
 
 function gate() {
   let resolve!: () => void
@@ -12,22 +12,19 @@ function gate() {
   return { promise, resolve }
 }
 
-for (const mode of ['node', 'vite'] as const) test(`${mode} 后台任务卡片跟随会话，等待停止回执后保留空卡片`, async ({ page }) => {
+test('后台任务卡片跟随会话，等待停止回执后保留空卡片', async ({ page }) => {
   page.setDefaultTimeout(8000)
   const temporary = await mkdtemp(join(tmpdir(), 'agent-background-e2e-'))
   const provider = await startModelServer()
   let backend: Awaited<ReturnType<typeof startBackend>> | undefined
-  let vite: Awaited<ReturnType<typeof startVite>> | undefined
   const lateList = gate(), releaseList = gate(), listReturned = gate()
   const stopped = gate(), releaseStop = gate()
   const natural = 'while [[ ! -f finish-a ]]; do sleep 0.03; done # NATURAL_A'
   const manual = 'echo "$$" > stop-a.pid; exec sleep 60 # STOP_A'
   const other = 'echo "$$" > keep-b.pid; exec sleep 60 # KEEP_B'
   try {
-    const vitePort = mode === 'vite' ? await freeVitePort() : undefined
-    backend = await startBackend(join(temporary, 'browser-auth.json'), 0, provider.baseURL, vitePort)
-    if (vitePort) vite = await startVite(Number(new URL(backend.result.url).port), vitePort)
-    await authorize(page, mode === 'node' ? backend.result.authUrl : backend.result.devAuthUrl)
+    backend = await startBackend(join(temporary, 'browser-auth.json'), 0, provider.baseURL)
+    await authorize(page, backend.result.authUrl)
     await addWorkspace(page)
     await saveKey(page, 'controlled-stage3-key')
     const start = async (label: string, commands: string[]) => {
@@ -143,7 +140,6 @@ for (const mode of ['node', 'vite'] as const) test(`${mode} 后台任务卡片�
   } finally {
     releaseList.resolve()
     releaseStop.resolve()
-    await stop(vite)
     await Promise.allSettled([stop(backend?.child), provider.close()])
     await rm(temporary, { recursive: true, force: true })
   }

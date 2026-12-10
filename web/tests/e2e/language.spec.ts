@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
-import { authorize, freeVitePort, observe, startBackend, startVite, stop } from './test-utils'
+import { authorize, observe, startBackend, stop } from './test-utils'
 import { startModelServer } from './model-server'
 
 test.use({ locale: 'zh-CN' })
@@ -15,88 +15,82 @@ function pauseResponse() {
   return { promise, release }
 }
 
-for (const mode of ['node', 'vite'] as const) {
-  test(`${mode}: defaults to English and restores a saved language across restarts`, async ({ page, browser }) => {
-    const directory = await mkdtemp(join(tmpdir(), 'agent-language-'))
-    const secret = join(directory, 'browser-auth.json')
-    const filename = join(directory, 'settings.json')
-    const old = { web: { searchProvider: 'tavily', fetchProvider: 'tavily' } }
-    const vitePort = mode === 'vite' ? await freeVitePort() : undefined
-    let backend: Awaited<ReturnType<typeof startBackend>> | undefined
-    let vite: Awaited<ReturnType<typeof startVite>> | undefined
-    let other: Awaited<ReturnType<typeof browser.newContext>> | undefined
-    try {
-      await writeFile(filename, JSON.stringify(old), { mode: 0o600 })
-      backend = await startBackend(secret, 0, '', vitePort)
-      const port = Number(new URL(backend.result.url).port)
-      if (vitePort) vite = await startVite(port, vitePort)
-      await authorize(page, vitePort ? backend.result.devAuthUrl : backend.result.authUrl)
-      await expect(page).toHaveTitle(appTitle)
-      const favicon = page.locator('link[rel="icon"]')
-      await expect(favicon).toHaveAttribute('href', '/si-mark.svg')
-      const iconResponse = await page.request.get(new URL('/si-mark.svg', page.url()).href)
-      await expect(iconResponse).toBeOK()
-      expect(iconResponse.headers()['content-type']).toContain('image/svg+xml')
-      await expect(page.locator('html')).toHaveAttribute('lang', 'en')
-      const welcome = page.getByRole('heading', { name: 'What are we working on today?', exact: true })
-      await expect(welcome).toHaveCSS('font-family', /^"?EB Garamond/)
-      await expect(welcome).toHaveCSS('font-size', '24px')
-      expect(await readFile(filename, 'utf8')).toBe(JSON.stringify(old))
-      await page.getByRole('button', { name: 'Settings', exact: true }).click()
-      await expect(page.getByRole('button', { name: 'General', exact: true })).toHaveAttribute('aria-current', 'true')
-      const select = page.getByRole('combobox', { name: 'Language' })
-      await expect(select).toHaveText('English')
-      await select.press('Enter')
-      await expect(page.getByRole('option')).toHaveCount(2)
-      await expect(page.getByRole('option', { name: 'English' })).toBeFocused()
-      await page.keyboard.press('ArrowDown')
-      await expect(page.getByRole('option', { name: '简体中文' })).toBeFocused()
-      const saved = page.waitForResponse(response => response.url().endsWith('/api/settings/language') && response.request().method() === 'PUT', { timeout: 5000 })
-      await page.keyboard.press('Enter')
-      expect((await saved).status()).toBe(200)
-      await expect(page.getByRole('dialog', { name: '设置' })).toBeVisible()
-      await expect(page.getByRole('combobox', { name: '语言' })).toHaveText('简体中文')
-      await expect(page.getByRole('combobox', { name: '语言' })).toBeFocused()
-      expect(JSON.parse(await readFile(filename, 'utf8'))).toEqual({ ...old, locale: { preference: 'zh-CN' } })
-      await page.reload()
-      await expect(page).toHaveTitle(appTitle)
-      await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
-      await expect(page.getByRole('heading', { name: '今天想做什么？', exact: true })).toBeVisible()
+test('defaults to English and restores a saved language across restarts', async ({ page, browser }) => {
+  const directory = await mkdtemp(join(tmpdir(), 'agent-language-'))
+  const secret = join(directory, 'browser-auth.json')
+  const filename = join(directory, 'settings.json')
+  const old = { web: { searchProvider: 'tavily', fetchProvider: 'tavily' } }
+  let backend: Awaited<ReturnType<typeof startBackend>> | undefined
+  let other: Awaited<ReturnType<typeof browser.newContext>> | undefined
+  try {
+    await writeFile(filename, JSON.stringify(old), { mode: 0o600 })
+    backend = await startBackend(secret)
+    const port = Number(new URL(backend.result.url).port)
+    await authorize(page, backend.result.authUrl)
+    await expect(page).toHaveTitle(appTitle)
+    const favicon = page.locator('link[rel="icon"]')
+    await expect(favicon).toHaveAttribute('href', '/si-mark.svg')
+    const iconResponse = await page.request.get(new URL('/si-mark.svg', page.url()).href)
+    await expect(iconResponse).toBeOK()
+    expect(iconResponse.headers()['content-type']).toContain('image/svg+xml')
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+    const welcome = page.getByRole('heading', { name: 'What are we working on today?', exact: true })
+    await expect(welcome).toHaveCSS('font-family', /^"?EB Garamond/)
+    await expect(welcome).toHaveCSS('font-size', '24px')
+    expect(await readFile(filename, 'utf8')).toBe(JSON.stringify(old))
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'General', exact: true })).toHaveAttribute('aria-current', 'true')
+    const select = page.getByRole('combobox', { name: 'Language' })
+    await expect(select).toHaveText('English')
+    await select.press('Enter')
+    await expect(page.getByRole('option')).toHaveCount(2)
+    await expect(page.getByRole('option', { name: 'English' })).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(page.getByRole('option', { name: '简体中文' })).toBeFocused()
+    const saved = page.waitForResponse(response => response.url().endsWith('/api/settings/language') && response.request().method() === 'PUT', { timeout: 5000 })
+    await page.keyboard.press('Enter')
+    expect((await saved).status()).toBe(200)
+    await expect(page.getByRole('dialog', { name: '设置' })).toBeVisible()
+    await expect(page.getByRole('combobox', { name: '语言' })).toHaveText('简体中文')
+    await expect(page.getByRole('combobox', { name: '语言' })).toBeFocused()
+    expect(JSON.parse(await readFile(filename, 'utf8'))).toEqual({ ...old, locale: { preference: 'zh-CN' } })
+    await page.reload()
+    await expect(page).toHaveTitle(appTitle)
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
+    await expect(page.getByRole('heading', { name: '今天想做什么？', exact: true })).toBeVisible()
 
-      await stop(backend.child)
-      backend = await startBackend(secret, port, '', vitePort)
-      other = await browser.newContext({ locale: 'en-US', viewport: { width: 360, height: 700 } })
-      const second = await other.newPage()
-      await second.addInitScript(() => {
-        const observer = new MutationObserver(() => {
-          if (!document.querySelector('.chat-page')) return
-          document.documentElement.dataset.firstChatLanguage = document.documentElement.lang
-          observer.disconnect()
-        })
-        observer.observe(document, { childList: true, subtree: true })
+    await stop(backend.child)
+    backend = await startBackend(secret, port)
+    other = await browser.newContext({ locale: 'en-US', viewport: { width: 360, height: 700 } })
+    const second = await other.newPage()
+    await second.addInitScript(() => {
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('.chat-page')) return
+        document.documentElement.dataset.firstChatLanguage = document.documentElement.lang
+        observer.disconnect()
       })
-      await authorize(second, vitePort ? backend.result.devAuthUrl : backend.result.authUrl)
-      await expect(second.locator('html')).toHaveAttribute('data-first-chat-language', 'zh-CN')
-      await second.getByRole('button', { name: '展开侧边栏' }).click()
-      await second.getByRole('button', { name: '设置', exact: true }).click()
-      await second.getByRole('combobox', { name: '语言' }).click()
-      await second.getByRole('option', { name: 'English' }).click()
-      await expect(second.getByRole('combobox', { name: 'Language' })).toBeEnabled()
-      await expect(second).toHaveTitle(appTitle)
-      await expect(second.locator('html')).toHaveAttribute('lang', 'en')
-      await second.getByRole('button', { name: 'Configuration', exact: true }).click()
-      await expect(second.getByRole('combobox', { name: 'Web search' })).toBeInViewport({ ratio: 1 })
-      await second.getByRole('button', { name: 'Models', exact: true }).click()
-      await expect(second.getByRole('button', { name: 'Add provider' })).toBeInViewport({ ratio: 1 })
-      expect(JSON.parse(await readFile(filename, 'utf8'))).toEqual({ ...old, locale: { preference: 'en' } })
-    } finally {
-      await other?.close()
-      await stop(vite)
-      await stop(backend?.child)
-      await rm(directory, { recursive: true, force: true })
-    }
-  })
-}
+      observer.observe(document, { childList: true, subtree: true })
+    })
+    await authorize(second, backend.result.authUrl)
+    await expect(second.locator('html')).toHaveAttribute('data-first-chat-language', 'zh-CN')
+    await second.getByRole('button', { name: '展开侧边栏' }).click()
+    await second.getByRole('button', { name: '设置', exact: true }).click()
+    await second.getByRole('combobox', { name: '语言' }).click()
+    await second.getByRole('option', { name: 'English' }).click()
+    await expect(second.getByRole('combobox', { name: 'Language' })).toBeEnabled()
+    await expect(second).toHaveTitle(appTitle)
+    await expect(second.locator('html')).toHaveAttribute('lang', 'en')
+    await second.getByRole('button', { name: 'Configuration', exact: true }).click()
+    await expect(second.getByRole('combobox', { name: 'Web search' })).toBeInViewport({ ratio: 1 })
+    await second.getByRole('button', { name: 'Models', exact: true }).click()
+    await expect(second.getByRole('button', { name: 'Add provider' })).toBeInViewport({ ratio: 1 })
+    expect(JSON.parse(await readFile(filename, 'utf8'))).toEqual({ ...old, locale: { preference: 'en' } })
+  } finally {
+    await other?.close()
+    await stop(backend?.child)
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 test('a slow language read opens in English and can be retried in settings', async ({ page }) => {
   const directory = await mkdtemp(join(tmpdir(), 'agent-language-timeout-'))

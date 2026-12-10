@@ -37,10 +37,10 @@ git clone https://github.com/chensirui666/si.git
 cd si
 npm ci
 npm run build
-npm --prefix packages/server start
+npm start
 ```
 
-1. 打开终端打印的完整授权链接。服务默认运行在 `127.0.0.1:3000`。
+1. 打开终端打印的完整授权链接。服务默认从 `127.0.0.1:3000` 开始尝试，端口被占用时顺延至 3019。可用 `AGENT_LEARNING_SERVER_PORT` 指定必须使用的端口。
 2. 在网页侧栏打开 **设置 → 模型 → 添加提供方**，选择提供方并保存 API Key。
 3. 点 **新会话**，在输入框上方选择工作区和模型，再发送任务。添加工作区时会打开 macOS 的文件夹选择器。可以先试一句「读一下这个项目的 README，告诉我怎么运行它。」
 
@@ -85,7 +85,7 @@ npm --prefix packages/server start
 
 ## 开发
 
-在仓库根目录打开两个终端，分别运行 `npm run dev:server` 和 `npm --prefix web run dev`，然后打开后端打印的开发入口链接。
+在仓库根目录运行 `npm run dev`，打开终端打印的授权链接。命令先完整构建前后端，再监听两边的源码。后端改动后会在同一端口重启，前端重打包后手动刷新页面即可。依赖固定 `127.0.0.1:3000` 回调地址的插件（如 GitHub MCP App）在顺延端口下不可用。
 
 ```sh
 npx playwright install chromium

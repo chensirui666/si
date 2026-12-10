@@ -1,5 +1,7 @@
 # Feature2 阶段一实施计划
 
+本文的双端口命令用于记录当时的方案，当前启动方式见[开发指南](../../../docs/development.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 完成授权打开、真实空快照订阅、重连与清理；允许草稿编辑，始终禁止聊天发送。

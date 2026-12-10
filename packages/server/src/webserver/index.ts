@@ -1,6 +1,5 @@
 import { isModelId, isModelProviderId, type ModelInteractionErrorCode } from '@agent-learning/model/selection'
 import { createServer, validateHeaderValue, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { existsSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -25,6 +24,7 @@ import { WebSettings } from '../web-settings.js'
 import { isSettingsObject, readSettingsFile, updateSettingsFile } from '../settings-file.js'
 import { createTavilyProvider } from '../web-providers.js'
 import { BrowserAuth, trustedRequest } from './browser-auth.js'
+import { listenOnLoopback } from './listen.js'
 import { finishMcpOAuth, handleMcpSettings, isMcpOAuthCallback, isMcpSettingsPath, mcpClientMetadataDocuments } from './mcp.js'
 import { handlePluginSettings, isPluginSettingsPath } from './plugins.js'
 import { handleAppConnections, isAppConnectionPath } from './app-connections.js'
@@ -113,7 +113,6 @@ export type WebServerOptions = {
   migrateLegacyModelProviders?: boolean
   modelRegistry?: ModelRegistry
   modelDiscoveryFetch?: typeof fetch
-  devOrigin?: `http://127.0.0.1:${number}`
   workspacePath?: string
   sessionPath?: string
   webSettingsPath?: string
@@ -231,7 +230,6 @@ export class WebServer {
   private server?: Server
   private ws?: WebSocketServer
   private heartbeat?: ReturnType<typeof setInterval>
-  private origins = new Set<string>()
   private listenOrigin?: string
   private auth?: BrowserAuth
   private readonly disposers = new Map<WebSocket, () => void>()
@@ -331,7 +329,7 @@ export class WebServer {
     await this.modelSettings.initialize(legacy)
   }
 
-  async start(): Promise<{ url: string; authUrl: string; devAuthUrl?: string }> {
+  async start(): Promise<{ url: string; authUrl: string }> {
     if (this.closing) await this.closing
     if (this.server) throw new Error('服务已经启动')
     const secret = await loadOrCreateBrowserSecret(this.options.browserSecretPath)
@@ -377,13 +375,9 @@ export class WebServer {
       ws.handleUpgrade(req, socket, head, client => this.connect(client))
     })
     try {
-      await new Promise<void>((done, reject) => {
-        const onError = (error: Error) => reject(error)
-        server.once('error', onError)
-        server.listen(this.options.port ?? 3000, '127.0.0.1', () => { server.off('error', onError); done() })
-      })
+      const port = await listenOnLoopback(server, this.options.port)
       if (this.server !== server) throw new Error('服务启动已取消')
-      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+      const url = `http://127.0.0.1:${port}`
       const { mcpConfigDirectory, modelAuthPath } = this.options
       const configDirectory = mcpConfigDirectory ?? (modelAuthPath ? dirname(resolve(modelAuthPath)) : join(homedir(), '.agent-learning'))
       const mcp = this.mcp = new McpManager(configDirectory, mcpClientMetadataDocuments(this.options.mcpClientMetadataBaseUrl), this.options.appConnections?.fetch)
@@ -414,8 +408,6 @@ export class WebServer {
         catch { console.error('无法清理已移除的 MCP 工具引用。') }
       }
       this.listenOrigin = url
-      this.origins = new Set([url])
-      if (this.options.devOrigin) this.origins.add(this.options.devOrigin)
       this.stopWatching = await this.modelSettings.start(() => this.notify('web_settings_changed'))
       this.heartbeat = setInterval(() => {
         for (const client of ws.clients) {
@@ -447,10 +439,10 @@ export class WebServer {
         await this.scheduleRunner.start()
       }
       if (this.server !== server) throw new Error('服务启动已取消')
-      return { url, authUrl: this.auth.authenticatedUrl(url), ...(this.options.devOrigin ? { devAuthUrl: this.auth.authenticatedUrl(this.options.devOrigin + '/auth') } : {}) }
+      return { url, authUrl: this.auth.authenticatedUrl(url) }
     } catch (error) {
       if (this.server === server) await this.close()
-      throw new Error('服务启动失败：请检查端口是否被占用', { cause: error })
+      throw error
     }
   }
   scanScheduledTasks(): Promise<void> {
@@ -505,7 +497,7 @@ export class WebServer {
   }
 
   private admit(req: IncomingMessage): number {
-    if (!trustedRequest(req.headers, this.origins)) return 403
+    if (!trustedRequest(req.headers, this.listenOrigin)) return 403
     return this.auth!.authenticated(req.headers.host!, req.headers.cookie) ? 200 : 401
   }
   private respond(res: ServerResponse, status: number, text: string | Buffer, headers: Record<string, string> = {}) {
@@ -520,7 +512,7 @@ export class WebServer {
       this.respond(res, ok ? 200 : 400, ok ? 'MCP 授权成功。请返回插件页查看连接状态。' : 'MCP 授权未完成。请返回插件页重新登录。')
       return
     }
-    if (!trustedRequest(req.headers, this.origins)) { this.respond(res, 403, '访问地址或来源不可信'); return }
+    if (!trustedRequest(req.headers, this.listenOrigin)) { this.respond(res, 403, '访问地址或来源不可信'); return }
     const url = new URL(target, 'http://local.invalid')
     const tokens = url.searchParams.getAll('token')
     if (url.pathname === '/' && req.method === 'GET' && tokens.length) {
@@ -1359,7 +1351,6 @@ export class WebServer {
       this.stopWatching = undefined
       this.stopWatchingMcp?.()
       this.stopWatchingMcp = undefined
-      this.listenOrigin = undefined
       for (const cleanup of this.disposers.values()) cleanup()
       for (const client of this.ws?.clients ?? []) client.terminate()
       this.missedPongs.clear()
@@ -1383,6 +1374,7 @@ export class WebServer {
         this.store?.close()
         this.store = undefined
         if (ws) await new Promise<void>(done => ws.close(() => done()))
+        this.listenOrigin = undefined
         if (server?.listening) await new Promise<void>((done, reject) => { server.close(error => error ? reject(error) : done()); server.closeAllConnections() })
       }
     })()

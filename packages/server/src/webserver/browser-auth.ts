@@ -12,12 +12,11 @@ function decode(value: string): Buffer | undefined {
   if (bytes.toString('base64url') === value) return bytes
 }
 
-export function trustedRequest(headers: IncomingHttpHeaders, origins: ReadonlySet<string>, secure = false): boolean {
-  const host = headers.host
-  if (!host || !origins.has(`${secure ? 'https' : 'http'}://${host}`)) return false
+export function trustedRequest(headers: IncomingHttpHeaders, listenOrigin: string | undefined): boolean {
+  if (!headers.host || listenOrigin !== `http://${headers.host}`) return false
   if (headers['sec-fetch-site'] === 'cross-site') return false
   const origin = headers.origin
-  return origin === undefined || origin === `${secure ? 'https' : 'http'}://${host}`
+  return origin === undefined || origin === listenOrigin
 }
 
 export class BrowserAuth {

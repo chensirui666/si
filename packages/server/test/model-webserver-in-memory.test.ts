@@ -50,7 +50,7 @@ async function fixture(login?: (prompt: (request: { type: 'manual_code'; message
     sessionPath: join(dir, 'sessions.sqlite'), globalContextDirectory: dir, memoryDirectory: join(dir, 'memory'), skillHome: dir,
     browserSecretPath: join(dir, 'browser-auth.json'), plugins: { refreshOnStart: false } })
   const internal = web as unknown as {
-    origins: Set<string>; auth: BrowserAuth; ws: { clients: Set<Socket> } | undefined
+    listenOrigin: string; auth: BrowserAuth; ws: { clients: Set<Socket> } | undefined
     connect(socket: Socket): void; handleHttp(req: IncomingMessage, res: ServerResponse, onRelease: (release: () => void) => void): Promise<void>
     initializeModelDirectory(): Promise<void>
     modelSettings: Pick<ModelSettings, 'changeBuiltin' | 'start'>
@@ -62,7 +62,7 @@ async function fixture(login?: (prompt: (request: { type: 'manual_code'; message
   }
   const host = '127.0.0.1:37111'
   internal.auth = new BrowserAuth(Buffer.alloc(32, 7))
-  internal.origins = new Set([`http://${host}`])
+  internal.listenOrigin = `http://${host}`
   const sockets = new Set<Socket>()
   const socket = () => {
     const client = new Socket()
@@ -108,8 +108,8 @@ it('starts WebServer with a corrupt auth file, serves existing sessions and retr
   } finally { initial.close() }
   await writeFile(f.credentials.filename, 'private-corrupt-credential-contents', { mode: 0o600 })
   // Exercise startup, HTTP routing and disk repair without requiring the sandbox to bind a socket.
-  const listen = vi.spyOn(HttpServer.prototype, 'listen').mockImplementationOnce(function (this: HttpServer, ...args: unknown[]) {
-    queueMicrotask(args.at(-1) as () => void)
+  const listen = vi.spyOn(HttpServer.prototype, 'listen').mockImplementationOnce(function (this: HttpServer) {
+    queueMicrotask(() => this.emit('listening'))
     return this
   })
   const address = vi.spyOn(HttpServer.prototype, 'address').mockReturnValueOnce({ address: '127.0.0.1', family: 'IPv4', port: 37111 })
