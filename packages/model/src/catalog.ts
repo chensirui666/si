@@ -313,14 +313,6 @@ export class ModelRegistry {
     return refreshed
   }
 
-  async ensureConfigFile(): Promise<void> {
-    await this.enqueue(() => withCredentialFileLock(this.filename, async () => {
-      if (await readCredentialFile(this.filename, { ownerOnly: false }) === undefined) {
-        await writeModelsConfig(this.filename, { providers: {} })
-      }
-    }))
-  }
-
   async updateConfig(update: ModelConfigUpdate, effects?: {
     beforeWrite?(config: ModelsConfig): Promise<(() => Promise<void>) | void>
     afterWrite?(): Promise<void>

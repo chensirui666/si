@@ -1,4 +1,5 @@
 import { defaultContextWindow as contextDefault, defaultMaxTokens as outputDefault, endpointApis, isModelId, isModelProviderId } from '@agent-learning/model/selection'
+import { PlusIcon } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { CustomProviderDefinition, EditableModel, EndpointApi, EndpointModel, ModelDiscovery } from '@agent-learning/model'
@@ -10,6 +11,8 @@ import { errorNotice, NoticeText, type Notice } from '../i18n/messages'
 import { Button } from './ui/button'
 import { InlineFeedback } from './ui/feedback'
 import { Input } from './ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select'
+import { DiscoveredModelsDialog } from './DiscoveredModelsDialog'
 
 type Provider = ModelDiscovery['providers'][number]
 type Row = { rowId: number; id: string; name: string; contextWindow: string; maxTokens: string }
@@ -19,13 +22,14 @@ const row = (rowId: number, model?: EditableModel): Row => ({
 })
 const limit = (value: string, fallback: number) => value === '' ? fallback : /^\d+$/.test(value) ? Number(value) : NaN
 
-export function CustomProviderForm({ provider, editingId, discovery, onChange, onCancel, onRefresh = getModels }: {
+export function CustomProviderForm({ provider, editingId, discovery, onChange, onCancel, onRefresh = getModels, embedded = false }: {
   provider?: Provider
   editingId?: string
   discovery: ModelDiscovery
   onChange(view: ModelDiscovery): void
   onCancel(): void
   onRefresh?: () => Promise<ModelDiscovery | undefined>
+  embedded?: boolean
 }) {
   const { t } = useTranslation()
   const field = useId()
@@ -37,15 +41,15 @@ export function CustomProviderForm({ provider, editingId, discovery, onChange, o
   const [api, setApi] = useState<EndpointApi>(definition?.api ?? endpointApis[0])
   const [action, setAction] = useState<CustomProviderSaveRequest['key']['action']>('keep')
   const [apiKey, setApiKey] = useState('')
-  const [rows, setRows] = useState(() => definition?.models.map((model, index) => row(index, model)) ?? [row(0)])
+  const [rows, setRows] = useState(() => definition?.models.map((model, index) => row(index, model)) ?? [])
   const nextRow = useRef(rows.length)
   const [busy, setBusy] = useState(false)
   const [conflict, setConflict] = useState(false)
   const [saveError, setSaveError] = useState<Notice>()
   const [probeError, setProbeError] = useState<Notice>()
   const [found, setFound] = useState<EndpointModel[]>()
-  const [checked, setChecked] = useState<string[]>([])
   const [probing, setProbing] = useState(false)
+  const probeButton = useRef<HTMLButtonElement>(null)
   const probeRequest = useRef<AbortController | null>(null)
   useEffect(() => () => probeRequest.current?.abort(), [])
 
@@ -61,7 +65,6 @@ export function CustomProviderForm({ provider, editingId, discovery, onChange, o
   function resetProbe() {
     probeRequest.current?.abort()
     setFound(undefined)
-    setChecked([])
     setProbeError(undefined)
     setProbing(false)
   }
@@ -97,13 +100,17 @@ export function CustomProviderForm({ provider, editingId, discovery, onChange, o
     }
   }
 
-  function importModels() {
-    const selected = found?.filter(item => checked.includes(item.id) && !rows.some(draft => draft.id === item.id)) ?? []
-    const imported = selected.map(item => row(nextRow.current++, {
+  function importModels(selected: ReadonlySet<string>) {
+    if (!found) return
+    const listed = new Set(found.map(item => item.id))
+    const kept = rows.filter(item => selected.has(item.id) || !listed.has(item.id))
+    const keptIds = new Set(kept.map(item => item.id))
+    const imported = found.filter(item => selected.has(item.id) && !keptIds.has(item.id)).map(item => row(nextRow.current++, {
       ...item, contextWindow: item.contextWindow ?? contextDefault, maxTokens: item.maxTokens ?? outputDefault,
     }))
-    setRows(previous => [...previous.filter(item => item.id.trim() || item.name || item.contextWindow || item.maxTokens), ...imported])
-    setChecked([])
+    setRows([...kept, ...imported])
+    setFound(undefined)
+    setSaveError(undefined)
   }
 
   async function refresh() {
@@ -126,6 +133,7 @@ export function CustomProviderForm({ provider, editingId, discovery, onChange, o
     event.preventDefault()
     if (busy || conflict || configBlocked) return
     const reject = (key: CopyKey) => setSaveError({ key })
+    if (!rows.length) return reject('settings.modelRequired')
     const providerId = id
     if (!isModelProviderId(providerId)) return reject('settings.providerIdInvalid')
     if (discovery.reservedProviderIds?.includes(providerId)) return reject('settings.providerIdReserved')
@@ -138,12 +146,13 @@ export function CustomProviderForm({ provider, editingId, discovery, onChange, o
       id: item.id, ...(item.name.trim() && { name: item.name.trim() }),
       contextWindow: limit(item.contextWindow, contextDefault), maxTokens: limit(item.maxTokens, outputDefault),
     }))
-    if (!models.length || models.some(item => !isModelId(item.id)) || new Set(models.map(item => item.id)).size !== models.length) return reject('settings.modelIdsInvalid')
+    if (models.some(item => !isModelId(item.id)) || new Set(models.map(item => item.id)).size !== models.length) return reject('settings.modelIdsInvalid')
     if (models.some(item => !Number.isSafeInteger(item.contextWindow) || item.contextWindow < 1
       || !Number.isSafeInteger(item.maxTokens) || item.maxTokens < 1 || item.maxTokens > item.contextWindow)) return reject('settings.modelLimitsInvalid')
     const key: CustomProviderSaveRequest['key'] = replacement ? { action: 'replace', apiKey: replacement }
       : { action: editingId ? action === 'clear' ? 'clear' : 'keep' : 'clear' }
     const input: CustomProviderDefinition = { baseUrl: address, api, models, ...(name.trim() && { name: name.trim() }) }
+    resetProbe()
     setBusy(true)
     setSaveError(undefined)
     try {
@@ -158,59 +167,64 @@ export function CustomProviderForm({ provider, editingId, discovery, onChange, o
   const updateRow = (rowId: number, key: Exclude<keyof Row, 'rowId'>, value: string) =>
     setRows(previous => previous.map(item => item.rowId === rowId ? { ...item, [key]: value } : item))
 
-  return <form className="provider-form custom-provider-form" aria-label={t(editingId ? 'settings.editCustomProvider' : 'settings.addCustomProvider')} onSubmit={save}>
+  return <form className={embedded ? 'custom-provider-form' : 'model-editor custom-provider-form'}
+    aria-label={t(editingId ? 'settings.editCustomProvider' : 'settings.addCustomProvider')} onSubmit={save}>
     <fieldset disabled={busy}>
       <div className="custom-provider-fields">
         <label>{t('settings.providerId')}<Input value={id} autoFocus={!editingId} readOnly={!!editingId} onChange={event => setId(event.target.value)} spellCheck={false} /></label>
         <label>{t('settings.displayName')}<Input value={name} autoFocus={!!editingId} onChange={event => setName(event.target.value)} /></label>
         <label>{t('settings.endpoint')}<Input value={baseUrl} onChange={event => changeEndpoint(event.target.value, api)} inputMode="url" spellCheck={false} placeholder="https://example.com/v1" /></label>
-        <label>{t('settings.protocol')}<select value={api} onChange={event => changeEndpoint(baseUrl, event.target.value as EndpointApi)}>
-          {endpointApis.map(item => <option key={item}>{item}</option>)}
-        </select></label>
+        <div className="model-select-field">
+          <label htmlFor={field + '-protocol'}>{t('settings.protocol')}</label>
+          <Select value={api} disabled={busy} onValueChange={value => changeEndpoint(baseUrl, value as EndpointApi)}>
+            <SelectTrigger id={field + '-protocol'}><SelectValue /></SelectTrigger>
+            <SelectContent>{endpointApis.map(item => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent>
+          </Select>
+        </div>
       </div>
-      {editingId && <label>{t('settings.keyAction')}<select value={action} onChange={event => {
-        resetProbe()
-        setAction(event.target.value as typeof action)
-        setApiKey('')
-      }}>
-        <option value="keep">{t('settings.keyKeep')}</option>
-        <option value="replace">{t('settings.keyReplace')}</option>
-        {!gemini && <option value="clear">{t('settings.keyClear')}</option>}
-      </select></label>}
-      {(!editingId || action === 'replace') && <label>API Key<Input type="password" value={apiKey} autoComplete="off" spellCheck={false}
+      {editingId && <div className="model-select-field">
+        <label htmlFor={field + '-key-action'}>{t('settings.keyAction')}</label>
+        <Select value={action} disabled={busy} onValueChange={value => {
+          resetProbe()
+          setAction(value as typeof action)
+          setApiKey('')
+        }}>
+          <SelectTrigger id={field + '-key-action'}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="keep">{t('settings.keyKeep')}</SelectItem>
+            <SelectItem value="replace">{t('settings.keyReplace')}</SelectItem>
+            {!gemini && <SelectItem value="clear">{t('settings.keyClear')}</SelectItem>}
+          </SelectContent>
+        </Select>
+      </div>}
+      {(!editingId || action === 'replace') && <label>{t('settings.modelKeyLabel')}<Input type="password" value={apiKey} autoComplete="off" spellCheck={false}
         onChange={event => { resetProbe(); setApiKey(event.target.value) }} /></label>}
       {!gemini && <p className="settings-help">{t('settings.optionalEndpointKey')}</p>}
       {editingId && action === 'keep' && reconfirm && <InlineFeedback role="status" tone="warning">{t('settings.confirmEndpointKey')}</InlineFeedback>}
-      <div className="provider-actions">
-        <Button type="button" variant="outline" disabled={probing} onClick={() => void probe()}>{t(probing ? 'settings.probing' : 'settings.probe')}</Button>
+      <div className="custom-model-heading">
+        <h4 id={field}>{t('settings.modelRows')}</h4>
+        <Button ref={probeButton} type="button" variant="outline" disabled={probing} onClick={() => void probe()}>{t(probing ? 'settings.probing' : 'settings.probe')}</Button>
       </div>
       {probeError && <>
         <InlineFeedback role="alert"><NoticeText notice={probeError} /></InlineFeedback>
         <p className="settings-help">{t('settings.probeManual')}</p>
       </>}
-      {found && (found.length ? <div className="custom-provider-results">
-        {found.map(item => <label key={item.id}><input type="checkbox" checked={checked.includes(item.id)}
-          disabled={rows.some(draft => draft.id === item.id)} onChange={event => setChecked(previous =>
-            event.target.checked ? [...previous, item.id] : previous.filter(value => value !== item.id))} />
-          <span>{item.name}{item.name !== item.id && <small>{item.id}</small>}</span></label>)}
-        <Button type="button" size="sm" variant="secondary" disabled={!checked.length} onClick={importModels}>{t('settings.importModels')}</Button>
-      </div> : <p className="settings-help" role="status">{t('settings.probeEmpty')}</p>)}
-      <h4 id={field}>{t('settings.modelRows')}</h4>
-      <p className="settings-help">{t('settings.modelLimitsHelp')}</p>
-      <div className="custom-provider-models" aria-labelledby={field}>
+      {rows.length ? <><p className="settings-help">{t('settings.modelLimitsHelp')}</p>
+      <div className="custom-provider-models" role="group" aria-labelledby={field}>
         {rows.map((item, index) => <div className="custom-provider-fields" key={item.rowId} role="group" aria-label={t('settings.modelRow', { number: index + 1 })}>
           <label>{t('settings.modelId')}<Input value={item.id} onChange={event => updateRow(item.rowId, 'id', event.target.value)} spellCheck={false} /></label>
           <label>{t('settings.displayName')}<Input value={item.name} onChange={event => updateRow(item.rowId, 'name', event.target.value)} /></label>
           <label>{t('settings.contextWindow')}<Input inputMode="numeric" placeholder={String(contextDefault)} value={item.contextWindow} onChange={event => updateRow(item.rowId, 'contextWindow', event.target.value)} /></label>
           <label>{t('settings.maxOutput')}<Input inputMode="numeric" placeholder={String(outputDefault)} value={item.maxTokens} onChange={event => updateRow(item.rowId, 'maxTokens', event.target.value)} /></label>
           <Button type="button" size="sm" variant="destructive" aria-label={t('settings.removeModel', { number: index + 1 })}
-            disabled={rows.length === 1} onClick={() => setRows(previous => previous.filter(draft => draft.rowId !== item.rowId))}>{t('common.delete')}</Button>
+            onClick={() => setRows(previous => previous.filter(draft => draft.rowId !== item.rowId))}>{t('common.delete')}</Button>
         </div>)}
-      </div>
+      </div></> : <p className="custom-model-empty">{t('settings.modelRowsEmpty')}</p>}
       <Button type="button" variant="outline" size="sm" onClick={() => {
         const added = row(nextRow.current++)
         setRows(previous => [...previous, added])
-      }}>{t('settings.addModel')}</Button>
+        if (saveError?.key === 'settings.modelRequired') setSaveError(undefined)
+      }}><PlusIcon aria-hidden="true" />{t('settings.addModel')}</Button>
     </fieldset>
     {configBlocked && <InlineFeedback role="alert">{t(discovery.configError ? 'settings.configRepair' : 'settings.providerRemoved')}</InlineFeedback>}
     {saveError && <InlineFeedback role="alert"><NoticeText notice={saveError} /></InlineFeedback>}
@@ -222,5 +236,7 @@ export function CustomProviderForm({ provider, editingId, discovery, onChange, o
       <Button type="button" variant="secondary" disabled={busy} onClick={onCancel}>{t('common.cancel')}</Button>
       <Button type="submit" disabled={busy || conflict || configBlocked}>{t(busy ? 'common.saving' : 'common.save')}</Button>
     </div>
+    {found && <DiscoveredModelsDialog candidates={found} configured={new Set(rows.map(item => item.id))}
+      onApply={importModels} onClose={() => setFound(undefined)} restoreFocus={() => probeButton.current?.focus()} />}
   </form>
 }

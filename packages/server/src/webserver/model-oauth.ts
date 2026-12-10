@@ -48,6 +48,9 @@ function failureCode(error: unknown): ModelOAuthErrorCode {
 
 const codexAttempt = new AsyncLocalStorage<Attempt>()
 const listenErrors = channel('tracing:net.server.listen:error')
+const headlessLoginMethod = new Map([
+  ['openai-codex', 'device_code'], ['anthropic', 'copy_code'], ['radius', 'device-code'],
+])
 
 export class ModelOAuthError extends Error {
   constructor(message: string, readonly code: Extract<ModelOAuthErrorCode, 'provider_busy' | 'closed' | 'unsupported' | 'expired' | 'invalid'> = 'invalid') {
@@ -113,7 +116,14 @@ export class ModelOAuth {
       const login = () => models.login(providerId, 'oauth', {
         signal: controller.signal,
         notify: event => { if (!controller.signal.aborted) this.update(attempt, { notice: notice(event) }) },
-        prompt: prompt => {
+        prompt: async prompt => {
+          controller.signal.throwIfAborted()
+          prompt.signal?.throwIfAborted()
+          const headless = headlessLoginMethod.get(providerId)
+          if (headless && prompt.type === 'select' && prompt.options.length === 2
+            && prompt.options.some(option => option.id === 'browser') && prompt.options.some(option => option.id === headless)) {
+            return 'browser'
+          }
           // Pi swallows the callback bind error and issues the usual manual prompt.
           if (prompt.type === 'manual_code' && portBusy && !controller.signal.aborted) {
             this.update(attempt, { noticeCode: 'port_busy_manual' })
@@ -147,9 +157,13 @@ export class ModelOAuth {
     const interrupted = prompt.signal ? AbortSignal.any([attempt.controller.signal, prompt.signal]) : attempt.controller.signal
     interrupted.throwIfAborted()
     const promptId = randomUUID()
+    // Pi accepts a blank Copilot domain as github.com without marking the prompt optional.
+    const allowEmpty = attempt.state.providerId === 'github-copilot' && prompt.type === 'text'
+      && prompt.message === 'GitHub Enterprise URL/domain (blank for github.com)'
     const view: ModelLoginPrompt = { promptId, type: prompt.type, message: prompt.message,
       ...('placeholder' in prompt && { placeholder: prompt.placeholder }),
       ...('options' in prompt && { options: prompt.options.map(({ id, label, description }) => ({ id, label, description })) }),
+      ...(allowEmpty && { allowEmpty }),
     }
     return new Promise((resolve, reject) => {
       const clear = () => {

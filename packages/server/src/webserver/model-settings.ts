@@ -1,7 +1,4 @@
-import { execFile } from 'node:child_process'
 import { validateHeaderValue } from 'node:http'
-import { resolve } from 'node:path'
-import { promisify } from 'node:util'
 import { CredentialReconfirmationError, Credentials, credentialEndpointsMatch, normalizeCredentialBaseUrl, watchFileChanges } from '@agent-learning/credentials'
 import type { CredentialEndpoint, StoredCredential } from '@agent-learning/credentials'
 import {
@@ -14,7 +11,6 @@ import { isAvailableModelSelection } from '@agent-learning/model'
 import { isModelProviderId } from '@agent-learning/model/selection'
 import type { CustomProviderSaveRequest, DiscoverProviderModelsRequest } from './protocol.js'
 
-const execute = promisify(execFile)
 const changed = () => new ModelsConfigError('配置或凭据已变化，请刷新后重试。', 'conflict')
 const invalid = (message: string) => new ModelsConfigError(message)
 const credentialIdTaken = () => new ModelsConfigError('此提供方编号已被其他凭据使用，请使用不同的编号。', 'reserved')
@@ -285,18 +281,6 @@ export class ModelSettings {
       })
     }
     return discoverEndpointModels({ ...draft, apiKey: key, signal }, fetcher)
-  }
-
-  open(openPath: (path: string) => Promise<unknown> = path => execute(process.platform === 'darwin' ? 'open' : 'xdg-open', [path], { timeout: 5000 })) {
-    return this.serialize(async () => {
-      const path = resolve(this.registry.filename)
-      try {
-        await this.registry.ensureConfigFile()
-        await openPath(path)
-        return { opened: true, path }
-      }
-      catch { return { opened: false, path } }
-    })
   }
 
   async close() { await this.pending }

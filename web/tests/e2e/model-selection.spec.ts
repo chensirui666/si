@@ -36,21 +36,21 @@ test('Feature 1 配置两家提供方、运行中预选、跨页同步、过期�
     await settings.getByRole('button', { name: '模型', exact: true }).click()
     await settings.getByRole('button', { name: '添加提供方' }).click()
     await settings.getByRole('combobox', { name: '提供方', exact: true }).click()
-    await expect(page.getByRole('option', { name: 'DeepSeek', exact: true })).toBeVisible()
+    await expect(page.getByRole('option', { name: 'DeepSeek', exact: true })).toHaveCount(0)
     await page.getByRole('option', { name: 'Moonshot AI CN', exact: true }).click()
-    const key = settings.getByLabel('API Key', { exact: true })
+    const key = settings.getByLabel('API 密钥', { exact: true })
     const save = settings.getByRole('button', { name: '保存', exact: true })
     await key.fill('controlled-moonshot-key')
     const originalAuth = await readFile(join(directory, 'auth.json'), 'utf8')
     await chmod(directory, 0o500)
     try {
       await save.click()
-      await expect(settings.getByRole('alert')).toContainText('Credential directory')
+      await expect(settings.getByRole('alert')).toContainText('请检查本机配置文件及其权限')
       await expect(key).toHaveValue('controlled-moonshot-key')
       expect(await readFile(join(directory, 'auth.json'), 'utf8')).toBe(originalAuth)
     } finally { await chmod(directory, 0o700) }
     await save.click()
-    await expect(settings).toContainText('已保存在本机')
+    await expect(page.locator('.feedback-toast')).toContainText('已保存在本机')
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: '设置', exact: true }).click()
     await settings.getByRole('button', { name: '模型', exact: true }).click()
@@ -288,20 +288,20 @@ test('Feature 1 小模型容量不足后，从同一网页用大模型压缩，�
   }
 })
 
-test('06/11/12/16 自定义模型保存到两份文件，另一页热同步，删除后原会话可重选继续', async ({ page, context }) => {
+test('06/12/16 自定义模型保存到两份文件，另一页热同步，删除后原会话可重选继续', async ({ page, context }) => {
   const { WebServer } = await import('@agent-learning/server')
   const dir = await mkdtemp(join(tmpdir(), 'si-model-browser-'))
   const configPath = join(dir, 'models.json')
   const model = await startModelServer()
-  const opened: string[] = []
+  let probes = 0
   const server = new WebServer({
     port: 0, directoryPicker: async () => dir,
     browserSecretPath: join(dir, 'browser-auth.json'), workspacePath: join(dir, 'workspaces.json'),
     sessionPath: join(dir, 'sessions.sqlite'), modelAuthPath: join(dir, 'auth.json'), modelsConfigPath: configPath,
     skillHome: join(dir, 'skills'), globalContextDirectory: join(dir, 'global'),
     webSettingsPath: join(dir, 'settings.json'), modelOptions: { baseURL: model.baseURL },
-    openModelsConfig: async path => { opened.push(path); throw new Error('No desktop opener in the fixture') },
-    modelDiscoveryFetch: async () => new Response('not found', { status: 404 }),
+    modelDiscoveryFetch: async () => ++probes === 1 ? new Response('not found', { status: 404 })
+      : Response.json({ data: [{ id: 'fixture-model' }] }),
   })
   try {
     const { url, authUrl } = await server.start()
@@ -316,24 +316,29 @@ test('06/11/12/16 自定义模型保存到两份文件，另一页热同步，�
     await page.getByRole('button', { name: '设置', exact: true }).click()
     const settings = page.getByRole('dialog', { name: '设置' })
     await settings.getByRole('button', { name: '模型', exact: true }).click()
-    await settings.getByRole('button', { name: '打开 models.json' }).click()
-    await expect(settings.getByText(configPath, { exact: true })).toBeVisible()
-    expect(opened).toEqual([configPath])
-    expect(JSON.parse(await readFile(configPath, 'utf8'))).toEqual({ providers: {} })
     await settings.getByRole('button', { name: '添加自定义提供方' }).click()
     const form = settings.getByRole('form', { name: '添加自定义提供方' })
     await form.getByLabel('提供方 ID').fill('fixture-gateway')
     await form.getByLabel('API 地址').fill(model.baseURL)
-    await form.getByLabel('API Key', { exact: true }).fill('controlled-custom-key')
-    await form.getByLabel('模型 ID', { exact: true }).fill('fixture-model')
+    await form.getByLabel('API 密钥', { exact: true }).fill('controlled-custom-key')
+    await expect(form.getByLabel('模型 ID', { exact: true })).toHaveCount(0)
+    await form.getByRole('button', { name: '添加模型', exact: true }).click()
+    await form.getByLabel('模型 ID', { exact: true }).fill('manual-draft')
     await form.getByRole('button', { name: '获取可用模型' }).click()
-    await expect(form.getByRole('alert')).toBeVisible()
+    await expect(form.getByRole('alert')).toContainText('HTTP 404')
+    await expect(form.getByLabel('模型 ID', { exact: true })).toHaveValue('manual-draft')
+    await form.getByRole('button', { name: '删除模型 1', exact: true }).click()
+    await form.getByRole('button', { name: '获取可用模型' }).click()
+    const chooser = page.getByRole('dialog', { name: '选择模型' })
+    await chooser.getByRole('checkbox', { name: 'fixture-model' }).check()
+    await chooser.getByRole('button', { name: '加入所选 (1)' }).click()
     await expect(form.getByLabel('模型 ID', { exact: true })).toHaveValue('fixture-model')
     await form.getByRole('button', { name: '保存', exact: true }).click()
-    await expect(settings.getByText('自定义提供方已保存。')).toBeVisible()
+    await expect(page.locator('.feedback-toast')).toHaveText('自定义提供方已保存。')
+    await expect(settings.locator('.configuration-success')).toHaveCount(0)
     expect(JSON.parse(await readFile(configPath, 'utf8')).providers['fixture-gateway']).toEqual({
       baseUrl: model.baseURL, api: 'openai-completions',
-      models: [{ id: 'fixture-model', contextWindow: 128000, maxTokens: 16384 }],
+      models: [{ id: 'fixture-model', name: 'fixture-model', contextWindow: 128000, maxTokens: 16384 }],
     })
     expect(JSON.parse(await readFile(join(dir, 'auth.json'), 'utf8'))['fixture-gateway']).toEqual({
       type: 'api_key', key: 'controlled-custom-key', endpoint: { api: 'openai-completions', baseUrl: model.baseURL },
@@ -351,10 +356,11 @@ test('06/11/12/16 自定义模型保存到两份文件，另一页热同步，�
 
     const card = settings.getByRole('article', { name: 'fixture-gateway' })
     await card.getByRole('button', { name: '编辑', exact: true }).click()
-    const edit = settings.getByRole('form', { name: '编辑自定义提供方' })
-    await expect(edit.getByLabel('API Key', { exact: true })).toHaveCount(0)
-    await edit.getByLabel('API Key 操作').selectOption('replace')
-    await expect(edit.getByLabel('API Key', { exact: true })).toHaveValue('')
+    const edit = card.getByRole('form', { name: '编辑自定义提供方' })
+    await expect(edit.getByLabel('API 密钥', { exact: true })).toHaveCount(0)
+    await edit.getByRole('combobox', { name: 'API Key 操作' }).click()
+    await page.getByRole('option', { name: '替换 Key' }).click()
+    await expect(edit.getByLabel('API 密钥', { exact: true })).toHaveValue('')
     await page.keyboard.press('Escape')
 
     await choose(page, 'fixture-model')
@@ -416,7 +422,11 @@ test('18 OpenAI 只显示 Key，Codex OAuth 掉线及刷新后恢复提示，改
     auth: { ...provider.auth, oauth: {
       ...provider.auth.oauth!,
       async login(interaction: Parameters<NonNullable<NonNullable<typeof provider.auth.oauth>['login']>>[0]) {
-        interaction.notify({ type: 'device_code', verificationUri: 'https://provider.test/device', userCode: 'CONTROLLED-DEVICE' })
+        const method = await interaction.prompt({ type: 'select', message: 'Select OpenAI Codex login method:', options: [
+          { id: 'browser', label: 'Browser login (default)' }, { id: 'device_code', label: 'Device code login (headless)' },
+        ] })
+        if (method !== 'browser') throw new Error('Expected browser authorization')
+        interaction.notify({ type: 'auth_url', url: 'https://provider.test/authorize' })
         const answer = await interaction.prompt({ type: 'secret', message: 'Controlled authorization response' })
         if (answer !== 'controlled-answer') throw new Error('Unexpected controlled answer')
         return { type: 'oauth' as const, access, refresh: 'controlled-refresh', expires: Date.now() + 3_600_000 }
@@ -467,19 +477,20 @@ test('18 OpenAI 只显示 Key，Codex OAuth 掉线及刷新后恢复提示，改
     const settings = page.getByRole('dialog', { name: '设置' })
     await settings.getByRole('button', { name: '模型', exact: true }).click()
     await settings.getByRole('button', { name: '添加提供方', exact: true }).click()
-    await settings.getByRole('searchbox', { name: '搜索内置提供方' }).fill('openai')
+    await expect(settings.getByRole('searchbox')).toHaveCount(0)
     const provider = settings.getByRole('combobox', { name: '提供方', exact: true })
     await provider.click()
     await page.getByRole('option', { name: 'OpenAI', exact: true }).click()
-    await expect(settings.getByLabel('API Key', { exact: true })).toBeVisible()
-    await expect(settings.getByRole('button', { name: '通过 OAuth 登录' })).toHaveCount(0)
+    await expect(settings.getByLabel('API 密钥', { exact: true })).toBeVisible()
+    await expect(settings.getByRole('button', { name: '使用浏览器登录' })).toHaveCount(0)
     await provider.click()
     await page.getByRole('option', { name: 'OpenAI Codex', exact: true }).click()
-    await expect(settings.getByLabel('API Key', { exact: true })).toHaveCount(0)
-    await settings.getByRole('button', { name: '通过 OAuth 登录' }).click()
+    await expect(settings.getByLabel('API 密钥', { exact: true })).toHaveCount(0)
+    await expect(settings.getByText('将在浏览器打开提供方的官方授权页面。')).toBeVisible()
+    await settings.getByRole('button', { name: '使用浏览器登录' }).click()
     const dialog = page.getByRole('dialog', { name: /模型提供方授权/ })
-    await expect(dialog.getByText('CONTROLLED-DEVICE')).toBeVisible()
-    await expect(dialog.getByRole('link', { name: '打开授权页面' })).toHaveAttribute('href', 'https://provider.test/device')
+    await expect(dialog.getByRole('link', { name: '打开授权页面' })).toHaveAttribute('href', 'https://provider.test/authorize')
+    await expect(dialog.getByRole('combobox')).toHaveCount(0)
     const prompt = dialog.getByLabel('Controlled authorization response')
     await expect(prompt).toBeVisible()
     const reconnect = page.waitForEvent('websocket', socket => socket.url().endsWith('/api/events'))
@@ -492,10 +503,12 @@ test('18 OpenAI 只显示 Key，Codex OAuth 掉线及刷新后恢复提示，改
     await prompt.fill('controlled-answer')
     await dialog.getByRole('button', { name: '提交答复' }).click()
     await expect(dialog.getByText('登录成功。')).toBeVisible()
+    await expect(page.locator('.feedback-toast')).toHaveText('登录成功。')
+    await expect(page.locator('.feedback-toast')).toHaveCSS('z-index', '30')
     expect(await credentials.read('openai-codex')).toMatchObject({ type: 'oauth', access })
     const stored = await page.evaluate(() => Object.entries(sessionStorage))
     expect(stored).toContainEqual(['model-oauth-login-id', expect.stringMatching(/^[a-f\d-]{36}$/)])
-    expect(JSON.stringify(stored)).not.toMatch(/controlled-answer|controlled-refresh|CONTROLLED-DEVICE/)
+    expect(JSON.stringify(stored)).not.toMatch(/controlled-answer|controlled-refresh/)
     expect(JSON.stringify(stored)).not.toContain(access)
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)

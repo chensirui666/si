@@ -122,7 +122,7 @@ it('recovers an OAuth login before the chat socket opens and reconciles it after
     expect(sockets[1].sent).toContainEqual(frame)
     expect(reads()).toBe(3)
     await act(async () => sockets[1].frame({ type: 'model_oauth_state', loginId, state: { ...state, version: 2, status: 'done' } }))
-    expect(await screen.findByText('登录成功。')).toBeVisible()
+    expect(await within(screen.getByRole('dialog')).findByText('登录成功。')).toBeVisible()
   } finally {
     view.unmount()
     vi.unstubAllGlobals()
@@ -266,7 +266,7 @@ it('晚到的配置保存结果后重新查询当前文件，避免恢复旧模�
     fireEvent.click(screen.getByRole('button', { name: '添加提供方' }))
     fireEvent.keyDown(screen.getByRole('combobox', { name: '提供方' }), { key: 'Enter' })
     fireEvent.click(screen.getByRole('option', { name: 'DeepSeek' }))
-    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'delayed-save-key' } })
+    fireEvent.change(screen.getByLabelText('API 密钥'), { target: { value: 'delayed-save-key' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await act(async () => { resolveSave(configured) })
     expect(getModels).toHaveBeenCalledTimes(2)

@@ -297,6 +297,7 @@ function modelLoginState(value: unknown): value is ModelLoginState {
     && typeof notice.message === 'string' && optionalString(notice.url) && optionalString(notice.code))
     && (prompt === undefined || record(prompt) && ['text', 'secret', 'select', 'manual_code'].some(type => type === prompt.type)
       && typeof prompt.promptId === 'string' && typeof prompt.message === 'string' && optionalString(prompt.placeholder)
+      && (prompt.allowEmpty === undefined || prompt.type === 'text' && typeof prompt.allowEmpty === 'boolean')
       && (prompt.options === undefined || Array.isArray(prompt.options) && prompt.options.every(option => record(option)
         && typeof option.id === 'string' && typeof option.label === 'string' && optionalString(option.description))))
 }
@@ -477,9 +478,6 @@ export const discoverProviderModels = async (input: DiscoverProviderModelsReques
     (value): value is { models: EndpointModel[] } => record(value) && Array.isArray(value.models)
       && value.models.every(model => record(model) && typeof model.name === 'string' && editableModel(model)),
     { ...postJson(input), signal }, input.apiKey)).models
-export const openModelsConfig = () => requestView('/api/models-config/open', 'settings.openModelsConfig',
-  (value): value is { opened: boolean; path: string } => record(value) && typeof value.opened === 'boolean' && typeof value.path === 'string',
-  { method: 'POST' })
 
 const oauthPath = (id: string) => `/api/oauth/${encodeURIComponent(id)}`
 export const startModelOAuth = (provider: string) => requestView(`/api/providers/${encodeURIComponent(provider)}/oauth/start`,

@@ -2,23 +2,28 @@ import { useRef, useState, type ComponentProps } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ModelDiscovery } from '@agent-learning/model'
-import { deleteApiKey, deleteCustomProvider, openModelsConfig, saveApiKey } from '../chat/client'
+import type { WebSettingsView } from '@agent-learning/server/protocol'
+import { deleteApiKey, deleteCustomProvider, saveApiKey, saveCustomProvider, saveWebSettings } from '../chat/client'
 import { i18n } from '../i18n/copy'
 import { RequestError } from '../i18n/messages'
 import { SettingsButton, SettingsDialog } from './SettingsDialog'
+import { ToastProvider } from './ui/feedback'
 
 vi.mock('../chat/client', () => ({
-  saveApiKey: vi.fn(), deleteApiKey: vi.fn(), deleteCustomProvider: vi.fn(), openModelsConfig: vi.fn(),
+  saveApiKey: vi.fn(), deleteApiKey: vi.fn(), deleteCustomProvider: vi.fn(),
+  getModels: vi.fn(), saveCustomProvider: vi.fn(), saveWebSettings: vi.fn(),
   getComposioSettings: async () => ({ configured: false }),
 }))
 const missing: ModelDiscovery = { configVersion: 'test-version', models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', kind: 'builtin' as const, authMethods: ['api_key' as const], status: { state: 'missing' } }] }
 const configured: ModelDiscovery = { configVersion: 'test-version', models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 65_536 }], providers: [{ id: 'deepseek', name: 'DeepSeek', kind: 'builtin' as const, authMethods: ['api_key' as const], authType: 'api_key' as const, authSource: 'file' as const, status: { state: 'configured' } }], defaultSelection: { provider: 'deepseek', modelId: 'deepseek-flash' } }
 type SettingsTarget = ComponentProps<typeof SettingsDialog>['initialTarget']
 
-function Harness({ initial = missing, recoveryTarget, onRetryModels }: {
+function Harness({ initial = missing, recoveryTarget, onRetryModels, initialWebSettings }: {
   initial?: ModelDiscovery; recoveryTarget?: SettingsTarget; onRetryModels?: () => Promise<ModelDiscovery>
+  initialWebSettings?: WebSettingsView
 }) {
   const [discovery, setDiscovery] = useState(initial)
+  const [webSettings, setWebSettings] = useState(initialWebSettings)
   const [open, setOpen] = useState(false)
   const [initialTarget, setInitialTarget] = useState<SettingsTarget>()
   const trigger = useRef<HTMLButtonElement>(null)
@@ -27,14 +32,22 @@ function Harness({ initial = missing, recoveryTarget, onRetryModels }: {
     setInitialTarget(target)
     setOpen(true)
   }
-  return <>
+  return <ToastProvider>
     <SettingsButton onClick={event => showSettings(event.currentTarget)} />
     {recoveryTarget && <button onClick={event => showSettings(event.currentTarget, recoveryTarget)}>前往模型设置</button>}
-    <SettingsDialog initialTarget={initialTarget} discovery={discovery} onChange={setDiscovery} onRetryModels={onRetryModels} open={open} onOpenChange={setOpen} onCloseAutoFocus={event => {
+    <SettingsDialog initialTarget={initialTarget} discovery={discovery} onChange={setDiscovery} onRetryModels={onRetryModels}
+      webSettings={webSettings} onWebSettingsChange={setWebSettings} open={open} onOpenChange={setOpen} onCloseAutoFocus={event => {
       event.preventDefault()
       trigger.current?.focus()
     }} />
-  </>
+  </ToastProvider>
+}
+async function expectSuccessToast(message: string | RegExp) {
+  const text = await screen.findByText(message)
+  expect(text.closest('.feedback-toast')).toHaveAttribute('role', 'status')
+  expect(text.closest('[data-tone]')).toHaveAttribute('data-tone', 'success')
+  expect(screen.getByRole('dialog')).not.toContainElement(text)
+  expect(document.querySelector('.configuration-success')).toBeNull()
 }
 async function openEditor(configured = false) {
   fireEvent.click(screen.getByRole('button', { name: '设置' }))
@@ -46,7 +59,7 @@ async function openEditor(configured = false) {
     fireEvent.keyDown(screen.getByRole('combobox', { name: '提供方' }), { key: 'Enter' })
     fireEvent.click(screen.getByRole('option', { name: 'DeepSeek' }))
   }
-  return screen.getByLabelText('API Key')
+  return screen.getByLabelText('API 密钥')
 }
 beforeEach(() => vi.resetAllMocks())
 describe('SettingsDialog', () => {
@@ -59,21 +72,22 @@ describe('SettingsDialog', () => {
       const recovery = screen.getByRole('button', { name: '前往模型设置' })
       fireEvent.click(recovery)
       const dialog = within(await screen.findByRole('dialog', { name: '设置' }))
-      expect(dialog.getByRole('combobox', { name: '提供方' })).toHaveTextContent('DeepSeek')
-      expect(dialog.getByLabelText('API Key')).toHaveFocus()
+      if (initial === missing) expect(dialog.getByRole('combobox', { name: '提供方' })).toHaveTextContent('DeepSeek')
+      else expect(dialog.getByRole('article', { name: 'DeepSeek' }).querySelector('form')).toBeInTheDocument()
+      expect(dialog.getByLabelText('API 密钥')).toHaveFocus()
       fireEvent.click(dialog.getByRole('button', { name: '关闭设置' }))
       await waitFor(() => expect(recovery).toHaveFocus())
 
       fireEvent.click(screen.getByRole('button', { name: /^设置$/ }))
       expect(screen.getByRole('button', { name: '通用设置' })).toHaveAttribute('aria-current', 'true')
-      expect(screen.queryByLabelText('API Key')).not.toBeInTheDocument()
+      expect(screen.queryByLabelText('API 密钥')).not.toBeInTheDocument()
     },
   )
   it('从恢复入口展开已配置的目标卡片，取消编辑后聚焦模型分类', () => {
     render(<Harness initial={configured} recoveryTarget={{ section: 'models', providerId: 'deepseek' }} />)
     fireEvent.click(screen.getByRole('button', { name: '前往模型设置' }))
     const card = within(screen.getByRole('article', { name: 'DeepSeek' }))
-    expect(card.getByLabelText('API Key')).toHaveFocus()
+    expect(card.getByLabelText('API 密钥')).toHaveFocus()
     fireEvent.click(card.getByRole('button', { name: '取消' }))
     expect(screen.getByRole('button', { name: '模型' })).toHaveFocus()
   })
@@ -93,12 +107,12 @@ describe('SettingsDialog', () => {
     const edit = within(card).getByRole('button', { name: '编辑' })
     fireEvent.click(edit)
     expect(screen.getByRole('article', { name: 'Moonshot AI CN' })).toBeVisible()
-    fireEvent.change(within(card).getByLabelText('API Key'), { target: { value: 'discarded-key' } })
+    fireEvent.change(within(card).getByLabelText('API 密钥'), { target: { value: 'discarded-key' } })
     fireEvent.click(within(card).getByRole('button', { name: '取消' }))
     expect(edit).toHaveFocus()
-    expect(screen.queryByLabelText('API Key')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('API 密钥')).not.toBeInTheDocument()
     fireEvent.click(edit)
-    expect(within(card).getByLabelText('API Key')).toHaveValue('')
+    expect(within(card).getByLabelText('API 密钥')).toHaveValue('')
   })
   it('离开卡片后收到的保存结果仍更新列表，保留当前编辑内容', async () => {
     const discovery: ModelDiscovery = { ...configured, providers: [...configured.providers, {
@@ -111,16 +125,16 @@ describe('SettingsDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: '模型' }))
     const card = (name: string) => within(screen.getByRole('article', { name }))
     fireEvent.click(card('DeepSeek').getByRole('button', { name: '编辑' }))
-    fireEvent.change(card('DeepSeek').getByLabelText('API Key'), { target: { value: 'submitted-key' } })
+    fireEvent.change(card('DeepSeek').getByLabelText('API 密钥'), { target: { value: 'submitted-key' } })
     fireEvent.click(card('DeepSeek').getByRole('button', { name: '保存' }))
     fireEvent.click(screen.getByRole('button', { name: '配置' }))
     fireEvent.click(screen.getByRole('button', { name: '模型' }))
     fireEvent.click(card('Moonshot AI CN').getByRole('button', { name: '编辑' }))
-    fireEvent.change(card('Moonshot AI CN').getByLabelText('API Key'), { target: { value: 'current-key' } })
+    fireEvent.change(card('Moonshot AI CN').getByLabelText('API 密钥'), { target: { value: 'current-key' } })
     await act(async () => complete({ ...discovery, providers: discovery.providers.map(provider =>
       provider.id === 'deepseek' ? { ...provider, name: 'DeepSeek Updated' } : provider) }))
     expect(card('DeepSeek Updated').getByRole('button', { name: '编辑' })).toBeVisible()
-    expect(card('Moonshot AI CN').getByLabelText('API Key')).toHaveValue('current-key')
+    expect(card('Moonshot AI CN').getByLabelText('API 密钥')).toHaveValue('current-key')
     expect(screen.queryByText(/已保存在本机/)).not.toBeInTheDocument()
   })
   it('保存仅提交新 Key，清空输入并说明只保存在本机', async () => {
@@ -131,41 +145,45 @@ describe('SettingsDialog', () => {
     fireEvent.change(input, { target: { value: 'fake-private-key' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(saveApiKey).toHaveBeenCalledExactlyOnceWith('deepseek', 'fake-private-key', false))
-    expect(await screen.findByText(/已保存在本机/)).toBeVisible()
-    expect(screen.queryByLabelText('API Key')).not.toBeInTheDocument()
+    await expectSuccessToast(/已保存在本机/)
+    expect(screen.queryByLabelText('API 密钥')).not.toBeInTheDocument()
     expect(screen.queryByDisplayValue('fake-private-key')).not.toBeInTheDocument()
     expect(window.localStorage.length).toBe(0)
   })
-  it('已配置不回填 Key，支持替换与删除', async () => {
+  it('替换已配置的 Key 后可重新编辑，表单不回填 Key', async () => {
     vi.mocked(saveApiKey).mockResolvedValue(configured)
-    vi.mocked(deleteApiKey).mockRejectedValueOnce(new Error('无法删除凭据')).mockResolvedValueOnce(missing)
     render(<Harness initial={configured} />)
     const input = await openEditor(true)
     expect(input).toHaveValue('')
     fireEvent.change(input, { target: { value: 'replacement-key' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(screen.queryByLabelText('API Key')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByLabelText('API 密钥')).not.toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: '编辑' }))
-    expect(screen.getByLabelText('API Key')).toHaveValue('')
+    expect(screen.getByLabelText('API 密钥')).toHaveValue('')
+  })
+  it('仅在确认删除成功后显示提醒，取消删除时保留 Key 草稿', async () => {
+    vi.mocked(deleteApiKey).mockRejectedValueOnce(new Error('无法删除凭据')).mockResolvedValueOnce(missing)
+    render(<Harness initial={configured} />)
+    await openEditor(true)
     const card = within(screen.getByRole('article', { name: 'DeepSeek' }))
     expect(card.queryByText('已配置')).not.toBeInTheDocument()
     expect(card.getByRole('img', { name: '已配置' })).toBeInTheDocument()
-    expect(screen.getByLabelText('API Key').closest('form')).not.toContainElement(card.getByRole('button', { name: /^删除$/ }))
-    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'unsubmitted-key' } })
+    expect(screen.getByLabelText('API 密钥').closest('form')).not.toContainElement(card.getByRole('button', { name: /^删除$/ }))
+    fireEvent.change(screen.getByLabelText('API 密钥'), { target: { value: 'unsubmitted-key' } })
     fireEvent.click(card.getByRole('button', { name: /^删除$/ }))
     const confirm = within(await screen.findByRole('dialog', { name: '删除 DeepSeek？' }))
     expect(deleteApiKey).not.toHaveBeenCalled()
     expect(confirm.getByRole('button', { name: '取消' })).toHaveFocus()
     fireEvent.click(confirm.getByRole('button', { name: '取消' }))
     expect(deleteApiKey).not.toHaveBeenCalled()
-    expect(screen.getByLabelText('API Key')).toHaveValue('unsubmitted-key')
+    expect(screen.getByLabelText('API 密钥')).toHaveValue('unsubmitted-key')
     fireEvent.click(card.getByRole('button', { name: /^删除$/ }))
     const reopened = within(await screen.findByRole('dialog', { name: '删除 DeepSeek？' }))
     fireEvent.click(reopened.getByRole('button', { name: /^删除$/ }))
     expect(await reopened.findByRole('alert')).toHaveTextContent('无法删除凭据')
     expect(screen.queryByText('已删除本机配置')).not.toBeInTheDocument()
     fireEvent.click(reopened.getByRole('button', { name: /^删除$/ }))
-    expect(await screen.findByText('已删除本机配置')).toBeVisible()
+    await expectSuccessToast('已删除本机配置')
     expect(deleteApiKey).toHaveBeenNthCalledWith(1, 'deepseek')
     expect(deleteApiKey).toHaveBeenNthCalledWith(2, 'deepseek')
     expect(screen.queryByRole('article', { name: 'DeepSeek' })).not.toBeInTheDocument()
@@ -206,7 +224,7 @@ describe('SettingsDialog', () => {
       await act(() => i18n.changeLanguage('en'))
       expect(dialog.getByRole('status')).toHaveTextContent('Could not confirm deletion because models.json has an error.')
       fireEvent.click(dialog.getByRole('button', { name: 'Check again' }))
-      expect(await screen.findByText('Removed from local settings')).toBeVisible()
+      await expectSuccessToast('Removed from local settings')
       expect(deleteCustomProvider).toHaveBeenCalledExactlyOnceWith('gateway', initial.configVersion)
     } finally { await act(() => i18n.changeLanguage('zh-CN')) }
   })
@@ -218,9 +236,8 @@ describe('SettingsDialog', () => {
     expect(screen.getByRole('button', { name: '添加提供方' })).toBeVisible()
   })
 
-  it('配置损坏时禁用自定义保存入口，打开失败后显示固定路径', async () => {
-    vi.mocked(openModelsConfig).mockResolvedValue({ opened: false, path: '/tmp/fixed/models.json' })
-    render(<Harness initial={{ ...configured, configError: 'models.json contains invalid JSON.' }} />)
+  it('配置损坏时禁用自定义保存入口，保留内置认证入口', () => {
+    render(<Harness initial={{ ...missing, configError: 'models.json contains invalid JSON.' }} />)
     fireEvent.click(screen.getByRole('button', { name: '设置' }))
     const dialog = within(screen.getByRole('dialog'))
     fireEvent.click(dialog.getByRole('button', { name: '模型' }))
@@ -228,9 +245,6 @@ describe('SettingsDialog', () => {
     expect(dialog.getByRole('alert')).not.toHaveTextContent('contains invalid JSON')
     expect(dialog.getByRole('button', { name: '添加自定义提供方' })).toBeDisabled()
     expect(dialog.getByRole('button', { name: '添加提供方' })).toBeEnabled()
-    fireEvent.click(dialog.getByRole('button', { name: '打开 models.json' }))
-    expect(await dialog.findByText('/tmp/fixed/models.json')).toBeVisible()
-    expect(openModelsConfig).toHaveBeenCalledExactlyOnceWith()
   })
 
   it('显式确认后才能用 API Key 替换本机 OAuth', async () => {
@@ -239,16 +253,91 @@ describe('SettingsDialog', () => {
     const initial: ModelDiscovery = { ...configured, providers: [{ ...anthropic, authMethods: [...anthropic.authMethods] }] }
     vi.mocked(saveApiKey).mockResolvedValue(initial)
     render(<Harness initial={initial} />)
-    const input = await openEditor(true)
-    expect(screen.getByRole('button', { name: '重新通过 OAuth 登录' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(screen.getByRole('button', { name: '模型' }))
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    expect(screen.getByRole('button', { name: '重新登录' })).toBeEnabled()
+    expect(screen.getByText('重新授权以刷新此账号的连接。')).toBeVisible()
     expect(screen.getByRole('button', { name: '退出登录' })).toBeEnabled()
+    expect(screen.queryByLabelText('API 密钥')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '改用 API 密钥' }))
+    expect(screen.queryByRole('button', { name: '重新登录' })).not.toBeInTheDocument()
+    const input = screen.getByLabelText('API 密钥')
     fireEvent.change(input, { target: { value: 'replacement' } })
     const save = screen.getByRole('button', { name: '保存' })
     expect(save).toBeDisabled()
     expect(saveApiKey).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('checkbox', { name: /替换当前 OAuth/ }))
+    const replacement = screen.getByRole('checkbox', { name: /替换当前 OAuth/ })
+    expect(replacement).toHaveAttribute('data-slot', 'checkbox')
+    fireEvent.click(replacement.closest('label')!)
+    expect(replacement).toBeChecked()
     fireEvent.click(save)
     await waitFor(() => expect(saveApiKey).toHaveBeenCalledExactlyOnceWith('anthropic', 'replacement', true))
+  })
+
+  it('通过统一提醒确认自定义提供方保存', async () => {
+    vi.mocked(saveCustomProvider).mockResolvedValue(configured)
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(screen.getByRole('button', { name: '模型' }))
+    fireEvent.click(screen.getByRole('button', { name: '添加自定义提供方' }))
+    fireEvent.change(screen.getByLabelText('提供方 ID'), { target: { value: 'fixture' } })
+    fireEvent.change(screen.getByLabelText('API 地址'), { target: { value: 'http://localhost/v1' } })
+    fireEvent.click(screen.getByRole('button', { name: '添加模型' }))
+    fireEvent.change(screen.getByLabelText('模型 ID'), { target: { value: 'fixture/chat' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await expectSuccessToast('自定义提供方已保存。')
+    expect(saveCustomProvider).toHaveBeenCalledOnce()
+  })
+
+  it('在提供方行内编辑自定义模型，外部删除后仍保留草稿', () => {
+    const provider = { ...configured.providers[0], id: 'gateway', name: 'Gateway', kind: 'custom' as const,
+      definition: { baseUrl: 'http://localhost/v1', api: 'openai-completions' as const, models: [{ id: 'local' }] } }
+    const props = {
+      initialTarget: { section: 'models' as const, providerId: provider.id },
+      open: true, onOpenChange: vi.fn(), onCloseAutoFocus: vi.fn(), onChange: vi.fn(),
+    }
+    const page = (discovery: ModelDiscovery) => <ToastProvider><SettingsDialog {...props} discovery={discovery} /></ToastProvider>
+    const { rerender } = render(page({ ...configured, providers: [provider] }))
+    const card = screen.getByRole('article', { name: 'Gateway' })
+    const form = within(card).getByRole('form', { name: '编辑自定义提供方' })
+    expect(card).toHaveClass('model-editor')
+    expect(form).not.toHaveClass('model-editor')
+    fireEvent.change(within(form).getByLabelText('模型 ID'), { target: { value: 'edited/local' } })
+    rerender(page(missing))
+    expect(screen.getByLabelText('模型 ID')).toHaveValue('edited/local')
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+  })
+
+  it('通过统一提醒确认退出本机 OAuth', async () => {
+    const signedIn: ModelDiscovery = { ...configured, providers: [{
+      ...configured.providers[0], id: 'anthropic', name: 'Anthropic', authType: 'oauth', authMethods: ['oauth', 'api_key'],
+    }] }
+    vi.mocked(deleteApiKey).mockResolvedValue(missing)
+    render(<Harness initial={signedIn} />)
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(screen.getByRole('button', { name: '模型' }))
+    fireEvent.click(screen.getByRole('button', { name: '退出登录' }))
+    const confirm = within(screen.getByRole('dialog', { name: '退出 Anthropic 登录？' }))
+    fireEvent.click(confirm.getByRole('button', { name: '退出登录' }))
+    await expectSuccessToast('已删除本机配置')
+    expect(deleteApiKey).toHaveBeenCalledExactlyOnceWith('anthropic')
+  })
+
+  it('通过统一提醒确认网页工具服务商保存', async () => {
+    const initialWebSettings: WebSettingsView = { searchProvider: 'first', fetchProvider: 'first', providers: [
+      { id: 'first', name: 'First', capabilities: ['search', 'fetch'], status: { state: 'missing' } },
+      { id: 'second', name: 'Second', capabilities: ['search'], status: { state: 'missing' } },
+    ] }
+    const saved = { ...initialWebSettings, searchProvider: 'second' }
+    vi.mocked(saveWebSettings).mockResolvedValue(saved)
+    render(<Harness initialWebSettings={initialWebSettings} />)
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(screen.getByRole('button', { name: '配置' }))
+    fireEvent.keyDown(screen.getByRole('combobox', { name: '网页搜索' }), { key: 'Enter' })
+    fireEvent.click(screen.getByRole('option', { name: 'Second' }))
+    await expectSuccessToast('网页服务商选择已保存在本机')
+    expect(saveWebSettings).toHaveBeenCalledExactlyOnceWith({ searchProvider: 'second', fetchProvider: 'first' })
   })
 
   it('refreshes a stale tab and preserves the draft until the user confirms replacing OAuth', async () => {
@@ -281,27 +370,77 @@ describe('SettingsDialog', () => {
     } finally { await act(() => i18n.changeLanguage('zh-CN')) }
   })
 
-  it('按提供方 ID 搜索并分别展示 OpenAI Key 和 OpenAI Codex OAuth', async () => {
+  it('只列尚未配置的内置提供方，每次展示一种认证方式', async () => {
     const base = missing.providers[0]
     render(<Harness initial={{ ...missing, providers: [
-      base,
+      configured.providers[0],
       { ...base, id: 'openai', name: 'OpenAI' },
       { ...base, id: 'openai-codex', name: 'OpenAI Codex', authMethods: ['oauth'] },
+      { ...base, id: 'github-copilot', name: 'GitHub Copilot', authMethods: ['api_key', 'oauth'] },
+      { ...base, id: 'anthropic', name: 'Anthropic', authMethods: ['api_key', 'oauth'] },
     ] }} />)
     fireEvent.click(screen.getByRole('button', { name: '设置' }))
     fireEvent.click(screen.getByRole('button', { name: '模型' }))
     fireEvent.click(screen.getByRole('button', { name: '添加提供方' }))
-    fireEvent.change(screen.getByRole('searchbox', { name: '搜索内置提供方' }), { target: { value: 'openai' } })
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
     const select = screen.getByRole('combobox', { name: '提供方' })
+    expect(select).toHaveTextContent('OpenAI')
     fireEvent.keyDown(select, { key: 'Enter' })
     expect(screen.queryByRole('option', { name: 'DeepSeek' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('option', { name: 'OpenAI' }))
-    expect(screen.getByLabelText('API Key')).toBeVisible()
-    expect(screen.queryByRole('button', { name: '通过 OAuth 登录' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText('API 密钥')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '使用浏览器登录' })).not.toBeInTheDocument()
     fireEvent.keyDown(select, { key: 'Enter' })
     fireEvent.click(screen.getByRole('option', { name: 'OpenAI Codex' }))
-    expect(screen.queryByLabelText('API Key')).not.toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: '通过 OAuth 登录' })).toBeVisible()
+    expect(screen.queryByLabelText('API 密钥')).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: '使用浏览器登录' })).toBeVisible()
+    fireEvent.keyDown(select, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('option', { name: 'GitHub Copilot' }))
+    expect(screen.queryByLabelText('API 密钥')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '使用账号登录' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: '改用 API 密钥' })).not.toBeInTheDocument()
+    fireEvent.keyDown(select, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('option', { name: 'Anthropic' }))
+    expect(screen.getByLabelText('API 密钥')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '使用浏览器登录' })).not.toBeInTheDocument()
+    const switchMode = screen.getByRole('button', { name: '改用账号登录' })
+    expect(switchMode.parentElement).toContainElement(screen.getByText('API 密钥'))
+    fireEvent.click(switchMode)
+    expect(screen.queryByLabelText('API 密钥')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '使用浏览器登录' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '改用 API 密钥' }))
+    expect(screen.getByLabelText('API 密钥')).toBeVisible()
+  })
+
+  it.each([
+    ['openai-codex', '使用浏览器登录', '官方授权页面'],
+    ['github-copilot', '使用账号登录', '设备验证码'],
+  ])('%s 的账号连接提示与实际登录方式一致', (id, action, help) => {
+    render(<Harness initial={{ ...missing, providers: [{
+      ...missing.providers[0], id, authMethods: ['oauth'],
+    }] }} />)
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(screen.getByRole('button', { name: '模型' }))
+    fireEvent.click(screen.getByRole('button', { name: '添加提供方' }))
+    expect(screen.getByText('账号连接')).toBeVisible()
+    expect(screen.getByText(new RegExp(help))).toBeVisible()
+    expect(screen.getByRole('button', { name: action })).toHaveAttribute('data-variant', 'default')
+  })
+
+  it.each([
+    ['openrouter', '使用浏览器登录'], ['radius', '使用浏览器登录'], ['kimi-coding', '使用账号登录'],
+    ['xai', '使用账号登录'], ['meta', '使用账号登录'],
+  ])('%s 的双模入口默认展示 API 密钥，切换后展示对应的账号按钮', (id, action) => {
+    render(<Harness initial={{ ...missing, providers: [{
+      ...missing.providers[0], id, authMethods: ['api_key', 'oauth'],
+    }] }} />)
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(screen.getByRole('button', { name: '模型' }))
+    fireEvent.click(screen.getByRole('button', { name: '添加提供方' }))
+    expect(screen.getByLabelText('API 密钥')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '改用账号登录' }))
+    expect(screen.queryByLabelText('API 密钥')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: action })).toBeVisible()
   })
 })
 

@@ -112,7 +112,6 @@ export type WebServerOptions = {
   modelsConfigPath?: string
   migrateLegacyModelProviders?: boolean
   modelRegistry?: ModelRegistry
-  openModelsConfig?: (path: string) => Promise<unknown>
   modelDiscoveryFetch?: typeof fetch
   devOrigin?: `http://127.0.0.1:${number}`
   workspacePath?: string
@@ -918,9 +917,6 @@ export class WebServer {
           const models = await this.modelSettings.probe(await readJson(req), controller.signal, this.options.modelDiscoveryFetch)
           this.json(res, 200, { models })
         } finally { res.off('close', abort) }
-      } else if (path === '/api/models-config/open' && method === 'POST') {
-        req.resume()
-        this.json(res, 200, await this.modelSettings.open(this.options.openModelsConfig))
       } else return false
     } catch (error) {
       if (!res.destroyed) {

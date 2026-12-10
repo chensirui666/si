@@ -146,11 +146,11 @@ export async function saveKey(page: Page, key: string) {
     await dialog.getByRole('combobox', { name: '提供方', exact: true }).click()
     await page.getByRole('option', { name: 'DeepSeek', exact: true }).click()
   }
-  try { await dialog.getByLabel('API Key', { exact: true }).fill(key) }
+  try { await dialog.getByLabel('API 密钥', { exact: true }).fill(key) }
   catch { throw new Error('API Key 输入失败，内容已省略') }
   await dialog.getByRole('button', { name: '保存', exact: true }).click()
-  await expect(dialog).toContainText('已保存在本机')
-  await expect(dialog.getByLabel('API Key', { exact: true })).toHaveCount(0)
+  await expect(page.locator('.feedback-toast')).toContainText('已保存在本机')
+  await expect(dialog.getByLabel('API 密钥', { exact: true })).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(dialog).not.toBeVisible()
   await expect(page.getByRole('combobox', { name: '模型', exact: true })).toHaveText('DeepSeek V4.1 Flash')

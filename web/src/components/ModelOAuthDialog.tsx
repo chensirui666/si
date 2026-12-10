@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ModelLoginPrompt, ModelLoginState } from '@agent-learning/server/protocol'
 import { cancelModelOAuth, getModelOAuth, respondModelOAuth, startModelOAuth } from '../chat/client'
@@ -6,8 +6,9 @@ import type { SubscribeModelOAuth } from '../chat/state'
 import { errorNotice, NoticeText, type Notice } from '../i18n/messages'
 import { Button } from './ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
-import { InlineFeedback } from './ui/feedback'
+import { InlineFeedback, useToast } from './ui/feedback'
 import { Input } from './ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select'
 
 const storageKey = 'model-oauth-login-id'
 
@@ -23,6 +24,8 @@ function saveLoginId(loginId?: string) {
 }
 
 export function useModelOAuth(subscribe: SubscribeModelOAuth | undefined, onDone: (() => void) | undefined) {
+  const { t } = useTranslation()
+  const showToast = useToast()
   const [loginId, setLoginId] = useState(readLoginId)
   const [provider, setProvider] = useState<string>()
   const [state, setState] = useState<ModelLoginState>()
@@ -32,16 +35,20 @@ export function useModelOAuth(subscribe: SubscribeModelOAuth | undefined, onDone
   const active = useRef(loginId)
   const latest = useRef<ModelLoginState | undefined>(undefined)
   const pending = useRef(false)
-  const done = useRef(onDone)
-  done.current = onDone
+  const done = useRef<() => void>(() => {})
+  done.current = () => {
+    showToast(t('modelOAuth.done'), { tone: 'success' })
+    onDone?.()
+  }
 
   const receive = useCallback((next: ModelLoginState) => {
     if (active.current !== next.loginId || (latest.current?.version ?? -1) >= next.version) return
+    const firstDone = next.status === 'done' && latest.current?.status !== 'done'
     latest.current = next
     setState(next)
     setProvider(next.providerId)
     setError(undefined)
-    if (next.status === 'done') done.current?.()
+    if (firstDone) done.current()
   }, [])
 
   const expire = useCallback((id: string) => {
@@ -156,27 +163,32 @@ function authorizationUrl(value?: string) {
 
 function OAuthPrompt({ prompt, busy, onAnswer }: { prompt: ModelLoginPrompt; busy: boolean; onAnswer(answer: string): Promise<void> }) {
   const { t } = useTranslation()
+  const field = useId()
   const [answer, setAnswer] = useState('')
+  const canSubmit = !busy && (Boolean(answer.trim()) || prompt.type === 'text' && prompt.allowEmpty === true)
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (busy || !answer.trim()) return
+    if (!canSubmit) return
     void onAnswer(answer)
     setAnswer('')
   }
   return <form className="model-oauth-prompt" onSubmit={submit}>
-    <label>{prompt.message}
+    <div className="model-select-field">
+      <label htmlFor={field}>{prompt.message}</label>
       {prompt.type === 'select'
-        ? <select value={answer} disabled={busy} onChange={event => setAnswer(event.target.value)}>
-          <option value="">{t('modelOAuth.chooseOption')}</option>
-          {prompt.options?.map(option => <option key={option.id} value={option.id}>
-            {option.label}{option.description && ` · ${option.description}`}
-          </option>)}
-        </select>
-        : <Input type={prompt.type === 'secret' || prompt.type === 'manual_code' ? 'password' : 'text'}
+        ? <Select value={answer} disabled={busy} onValueChange={setAnswer}>
+          <SelectTrigger id={field}><SelectValue placeholder={t('modelOAuth.chooseOption')} /></SelectTrigger>
+          <SelectContent>
+            {prompt.options?.filter(option => option.id.trim()).map(option => <SelectItem key={option.id} value={option.id}>
+              {option.label}{option.description && ` · ${option.description}`}
+            </SelectItem>)}
+          </SelectContent>
+        </Select>
+        : <Input id={field} type={prompt.type === 'secret' || prompt.type === 'manual_code' ? 'password' : 'text'}
             value={answer} placeholder={prompt.placeholder} disabled={busy} autoComplete="off" spellCheck={false}
             onChange={event => setAnswer(event.target.value)} />}
-    </label>
-    <Button type="submit" disabled={busy || !answer.trim()}>{t('modelOAuth.respond')}</Button>
+    </div>
+    <Button type="submit" disabled={!canSubmit}>{t('modelOAuth.respond')}</Button>
   </form>
 }
 

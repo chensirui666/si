@@ -24,7 +24,7 @@ npm --prefix packages/server test
 
 模型设置使用 `GET /api/models` 查询脱敏目录，`PUT/DELETE /api/providers/:id` 管理内置凭据。保存 Key 使用 `{apiKey, replaceOAuth?}`，当前凭据为 OAuth 时须提交 `replaceOAuth: true`。自定义提供方使用 `PUT/DELETE /api/custom-providers/:id`，提交当前配置版本。模型设置错误响应提供稳定的 `errorCode`，版本冲突和待确认的 OAuth 替换返回 409。
 
-`auth.json` 或 `models.json` 变化后会刷新目录并按需发送 `models_changed`。配置损坏时降级到原生目录。OAuth 通过 `/api/providers/:id/oauth/start` 发起，`/api/oauth/:loginId` 查询或取消，`/respond` 提交答复。网页重连时重新订阅该登录并回读状态。
+`auth.json` 或 `models.json` 变化后会刷新目录并按需发送 `models_changed`。配置损坏时降级到原生目录。OAuth 通过 `/api/providers/:id/oauth/start` 发起，`/api/oauth/:loginId` 查询或取消，`/respond` 提交答复。OpenAI Codex、Anthropic 与 Radius 自动选择浏览器登录，其余提供方按 pi-ai 通知显示验证链接或设备码。网页重连时重新订阅该登录并回读状态。自定义模型探测通过 `POST /api/providers/discover-models` 返回候选，保存时才写入配置文件。
 
 `GET /api/sessions` 返回 `{sessions}`，`POST /api/sessions` 接收 `{workspaceId}` 并返回 201 和新的会话摘要。工作区无效或不可用时返回 409。成功新建后用 `sessions_changed` 通知连接的网页。
 

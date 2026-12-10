@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ModelDiscovery, ModelProviderInfo } from '@agent-learning/model'
 import { afterEach, expect, it, vi } from 'vitest'
 import { CustomProviderForm } from './CustomProviderForm'
@@ -10,6 +10,12 @@ const provider: ModelProviderInfo = { id: 'lab', name: 'Lab', kind: 'custom', au
 const view: ModelDiscovery = { configVersion: 'latest', providers: [provider], models: [] }
 const fill = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name, { exact: true }), { target: { value } })
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+function choose(name: string, option: string) {
+  const trigger = screen.getByRole('combobox', { name })
+  expect(trigger).toHaveAttribute('data-slot', 'select-trigger')
+  fireEvent.keyDown(trigger, { key: 'Enter' })
+  fireEvent.click(screen.getByRole('option', { name: option }))
+}
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -60,19 +66,62 @@ it('imports selected models with reference defaults and drops previous discovery
   const fetch = vi.fn(async () => Response.json({ models: [{ id: 'a', name: 'Discovered A' }, { id: 'b', name: 'Discovered B' }] }))
   vi.stubGlobal('fetch', fetch)
   render(<CustomProviderForm discovery={view} onCancel={vi.fn()} onChange={vi.fn()} />)
+  const form = screen.getByRole('form', { name: '添加自定义提供方' })
+  expect(form).toHaveClass('model-editor')
+  expect(form).not.toHaveClass('provider-form')
+  expect(within(form).getByLabelText('API 密钥')).toHaveAttribute('type', 'password')
+  expect(screen.queryByLabelText('模型 ID')).not.toBeInTheDocument()
+  fill('提供方 ID', 'new-lab')
   fill('API 地址', 'http://localhost:11434/v1')
+  click('保存')
+  expect(screen.getByRole('alert')).toHaveTextContent('请至少添加一个模型')
   click('获取可用模型')
   await screen.findByText('Discovered A')
-  fireEvent.click(screen.getByRole('checkbox', { name: /Discovered A/ }))
-  click('导入选中的模型')
+  expect(screen.getByRole('dialog', { name: '选择模型' })).toBeVisible()
+  const candidate = screen.getByRole('checkbox', { name: /Discovered A/ })
+  expect(candidate).toHaveAttribute('data-slot', 'checkbox')
+  fireEvent.click(candidate.closest('label')!)
+  expect(candidate).toBeChecked()
+  click('加入所选 (1)')
   expect(screen.getByLabelText('模型 ID')).toHaveValue('a')
   expect(screen.getByLabelText('上下文窗口')).toHaveValue('128000')
   expect(screen.getByLabelText('最大输出')).toHaveValue('16384')
-  fill('协议', 'anthropic-messages')
+  click('删除模型 1')
+  expect(screen.queryByLabelText('模型 ID')).not.toBeInTheDocument()
+  expect(screen.getByText(/尚未添加模型/)).toBeVisible()
+  click('添加模型')
+  fill('模型 ID', 'manual/chat')
+  choose('协议', 'anthropic-messages')
   expect(screen.queryByText('Discovered B')).not.toBeInTheDocument()
-  expect(screen.getByLabelText('模型 ID')).toHaveValue('a')
+  expect(screen.getByLabelText('模型 ID')).toHaveValue('manual/chat')
   expect(fetch).toHaveBeenCalledWith('/api/providers/discover-models', expect.objectContaining({ method: 'POST',
     body: JSON.stringify({ baseUrl: 'http://localhost:11434/v1', api: 'openai-completions' }) }))
+})
+
+it('filters and toggles only visible candidates, preserving existing capacity and rows outside discovery', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ models: [
+    { id: 'model', name: 'Edited model' }, { id: 'drop', name: 'Remove this' },
+    { id: 'new/a', name: 'First result' }, { id: 'new/b', name: 'Second result' },
+  ] })))
+  const definition = { ...provider.definition!, models: [
+    { id: 'model', contextWindow: 32000, maxTokens: 2000 }, { id: 'drop' }, { id: 'unlisted' },
+  ] }
+  render(<CustomProviderForm discovery={view} provider={{ ...provider, definition }} editingId={provider.id} onCancel={vi.fn()} onChange={vi.fn()} />)
+  click('获取可用模型')
+  const dialog = within(await screen.findByRole('dialog', { name: '选择模型' }))
+  expect(dialog.getByRole('checkbox', { name: /Edited model/ })).toBeChecked()
+  fireEvent.click(dialog.getByRole('checkbox', { name: /Remove this/ }))
+  fireEvent.change(dialog.getByRole('searchbox'), { target: { value: 'new/' } })
+  fireEvent.click(dialog.getByRole('button', { name: '全选可见模型' }))
+  expect(dialog.getByRole('button', { name: '加入所选 (3)' })).toBeEnabled()
+  fireEvent.change(dialog.getByRole('searchbox'), { target: { value: 'Second result' } })
+  fireEvent.click(dialog.getByRole('button', { name: '取消全选可见模型' }))
+  fireEvent.click(dialog.getByRole('button', { name: '加入所选 (2)' }))
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(screen.getAllByLabelText('模型 ID').map(input => (input as HTMLInputElement).value)).toEqual(['model', 'unlisted', 'new/a'])
+  const first = within(screen.getByRole('group', { name: '模型 1' }))
+  expect(first.getByLabelText('上下文窗口')).toHaveValue('32000')
+  expect(first.getByLabelText('最大输出')).toHaveValue('2000')
 })
 
 it('requires reconfirmation after changing address and never probes with the old bound key', async () => {
@@ -89,7 +138,8 @@ it('requires reconfirmation after changing address and never probes with the old
   expect(fetch).toHaveBeenCalledWith('/api/providers/discover-models', expect.objectContaining({
     body: JSON.stringify({ baseUrl: 'https://new.test/v1', api: 'openai-completions' }),
   }))
-  fill('API Key 操作', 'clear')
+  fireEvent.click(within(screen.getByRole('dialog', { name: '选择模型' })).getByRole('button', { name: '取消' }))
+  choose('API Key 操作', '清除 Key')
   fill('上下文窗口', '16383')
   click('保存')
   expect(screen.getByRole('alert')).toHaveTextContent('最大输出不能超过上下文窗口')
@@ -103,17 +153,39 @@ it('requires reconfirmation after changing address and never probes with the old
   }))
 })
 
+it('aborts pending discovery when saving so a late result cannot open the picker', async () => {
+  let resolveProbe!: (value: Response) => void
+  let resolveSave!: (value: Response) => void
+  const probe = new Promise<Response>(resolve => { resolveProbe = resolve })
+  const saving = new Promise<Response>(resolve => { resolveSave = resolve })
+  const fetch = vi.fn((url: string, _options: RequestInit) => url.endsWith('discover-models') ? probe : saving)
+  vi.stubGlobal('fetch', fetch)
+  const onChange = vi.fn()
+  render(<CustomProviderForm discovery={view} provider={provider} editingId={provider.id} onCancel={vi.fn()} onChange={onChange} />)
+  click('获取可用模型')
+  const signal = fetch.mock.calls[0][1].signal
+  click('保存')
+  expect(signal?.aborted).toBe(true)
+  await act(async () => resolveProbe(Response.json({ models: [{ id: 'late', name: 'Late model' }] })))
+  expect(screen.queryByRole('dialog', { name: '选择模型' })).not.toBeInTheDocument()
+  await act(async () => resolveSave(Response.json(view)))
+  expect(onChange).toHaveBeenCalledExactlyOnceWith(view)
+})
+
 it('requires a Key for Gemini discovery and save', async () => {
   const fetch = vi.fn()
   vi.stubGlobal('fetch', fetch)
   render(<CustomProviderForm discovery={view} onCancel={vi.fn()} onChange={vi.fn()} />)
   fill('提供方 ID', 'gemini-local')
   fill('API 地址', 'https://gemini.test/v1beta')
-  fill('协议', 'google-generative-ai')
+  choose('协议', 'google-generative-ai')
+  click('添加模型')
+  fill('模型 ID', 'gemini-test')
   click('获取可用模型')
   expect(screen.getByRole('alert')).toHaveTextContent('Gemini 需要')
   click('保存')
   expect(screen.getAllByRole('alert')).toHaveLength(2)
+  expect(screen.getAllByRole('alert').every(alert => alert.textContent?.includes('Gemini 需要'))).toBe(true)
   expect(fetch).not.toHaveBeenCalled()
 })
 
@@ -146,6 +218,7 @@ it('explains server-reserved provider IDs before saving custom credentials', asy
   render(<CustomProviderForm discovery={{ ...view, reservedProviderIds: ['tavily'] }} onCancel={vi.fn()} onChange={vi.fn()} />)
   fill('提供方 ID', 'tavily')
   fill('API 地址', 'https://example.test/v1')
+  click('添加模型')
   fill('模型 ID', 'model')
   click('保存')
   expect(screen.getByRole('alert')).toHaveTextContent('保留给网页工具或应用凭据')
@@ -174,6 +247,7 @@ it.each(['p'.repeat(129), 'provider '])('rejects a custom provider ID outside th
   render(<CustomProviderForm discovery={view} onCancel={vi.fn()} onChange={vi.fn()} />)
   fill('提供方 ID', id)
   fill('API 地址', 'https://lab.test/v1')
+  click('添加模型')
   fill('模型 ID', 'model')
   click('保存')
   expect(screen.getByRole('alert')).toHaveTextContent('1–128')

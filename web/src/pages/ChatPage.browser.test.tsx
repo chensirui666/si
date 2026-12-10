@@ -1212,7 +1212,7 @@ test('窄屏草稿仍可选择工作区和模型，发送按钮完整可见', as
   await settings.click()
   await settingsDialog.getByRole('button', { name: '模型', exact: true }).click()
   await settingsDialog.getByRole('button', { name: '编辑', exact: true }).click()
-  const key = settingsDialog.getByLabel('API Key')
+  const key = settingsDialog.getByLabel('API 密钥')
   await key.fill('unsaved-test-key')
   await page.setViewportSize({ width: 844, height: 390 })
   await expect(key).toHaveValue('unsaved-test-key')

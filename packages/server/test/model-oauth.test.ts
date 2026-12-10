@@ -127,32 +127,46 @@ it('19: cancellation waits for an already committed credential write to be ackno
 
 const bindBusy = () => Object.assign(new Error('internal callback address'), { code: 'EADDRINUSE' })
 
-it.each([['openai-codex', 'device_code'], ['anthropic', 'manual_code'], ['github-copilot', 'device_code']] as const)(
-  '19: %s can finish %s login while the browser callback port is unavailable', async (provider, method) => {
-    const bind = vi.fn(async () => { throw bindBusy() })
-    const f = await fixture(async interaction => {
-      const selected = await interaction.prompt({ type: 'select', message: 'Login method',
-        options: [{ id: 'browser', label: 'Browser callback' }, { id: method, label: method }] })
-      if (selected === 'browser') await bind()
-      if (selected === 'device_code') interaction.notify({
-        type: 'device_code', verificationUri: 'https://provider.test/device', userCode: 'TEST-DEVICE',
-      })
-      else expect(await interaction.prompt({ type: 'manual_code', message: 'Paste the code' })).toBe('manual-answer')
-      return token
-    }, undefined, provider)
-    const started = f.manager.start(provider)
-    const prompt = () => f.manager.state(started.loginId).prompt
-    await vi.waitFor(() => expect(prompt()?.type).toBe('select'))
-    f.manager.respond(started.loginId, prompt()!.promptId, method)
-    if (method === 'manual_code') {
-      await vi.waitFor(() => expect(prompt()?.type).toBe('manual_code'))
-      f.manager.respond(started.loginId, prompt()!.promptId, 'manual-answer')
-    }
-    await vi.waitFor(() => expect(f.manager.state(started.loginId).status).toBe('done'))
-    expect(bind).not.toHaveBeenCalled()
-    expect(await f.credentials.read(provider)).toEqual(token)
-  },
-)
+it('starts native GitHub Copilot device authorization on github.com when the domain is left blank', async () => {
+  const provider = builtinProviders().find(item => item.id === 'github-copilot')!
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    expect(url).toBe('https://github.com/login/device/code')
+    expect(init?.method).toBe('POST')
+    return Response.json({
+      device_code: 'fixture-device', user_code: 'FIXTURE-CODE', verification_uri: 'https://github.com/login/device',
+      interval: 60, expires_in: 900,
+    })
+  })
+  const f = await fixture(provider.auth.oauth!.login!, undefined, provider.id)
+  const { loginId } = f.manager.start(provider.id)
+  await vi.waitFor(() => expect(f.manager.state(loginId).prompt?.type).toBe('text'))
+  const prompt = f.manager.state(loginId).prompt!
+  expect(prompt).toMatchObject({ type: 'text', allowEmpty: true })
+  expect(fetcher).not.toHaveBeenCalled()
+  f.manager.respond(loginId, prompt.promptId, '')
+  await vi.waitFor(() => expect(f.manager.state(loginId)).toMatchObject({
+    status: 'waiting', notice: { type: 'device_code', url: 'https://github.com/login/device', code: 'FIXTURE-CODE' },
+  }))
+  expect(fetcher).toHaveBeenCalledOnce()
+  expect((await f.manager.cancel(loginId)).status).toBe('cancelled')
+})
+
+it.each(['github-copilot', 'kimi-coding', 'meta', 'xai'])('19: %s starts with device instructions without a browser callback', async provider => {
+  const completed = Promise.withResolvers<void>()
+  const f = await fixture(async interaction => {
+    interaction.notify({ type: 'device_code', verificationUri: 'https://provider.test/device', userCode: 'TEST-DEVICE' })
+    await completed.promise
+    return token
+  }, undefined, provider)
+  const { loginId } = f.manager.start(provider)
+  expect(f.manager.state(loginId)).toMatchObject({
+    status: 'waiting', notice: { type: 'device_code', url: 'https://provider.test/device', code: 'TEST-DEVICE' },
+  })
+  expect(f.manager.state(loginId).prompt).toBeUndefined()
+  completed.resolve()
+  await vi.waitFor(() => expect(f.manager.state(loginId).status).toBe('done'))
+  expect(await f.credentials.read(provider)).toEqual(token)
+})
 
 it('19: reports a simulated callback bind failure without leaking provider errors', async () => {
   const race = await fixture(async interaction => {
@@ -201,34 +215,44 @@ it('reports a credential write failure as a code without including disk details'
   expect(JSON.stringify(f.manager.state(loginId))).not.toContain('private credential path')
 })
 
-it.each(['browser', 'device_code'])('keeps Codex %s login usable when its browser callback port is occupied', async method => {
+it('automatically selects the Codex browser flow and keeps its occupied-port manual fallback', async () => {
   const diagnostics = channel('tracing:net.server.listen:error')
   const signalBindFailure = (port: number) => diagnostics.publish({ server: createServer(), error: Object.assign(bindBusy(), { port }) })
   const f = await fixture(async interaction => {
     const answer = await interaction.prompt({ type: 'select', message: 'Select OpenAI Codex login method:',
       options: [{ id: 'browser', label: 'Browser login (default)' }, { id: 'device_code', label: 'Device code login (headless)' }],
     })
-    if (answer === 'browser') {
-      // Pi continues with an auth URL and a manual prompt after swallowing the bind error.
-      signalBindFailure(1455)
-      interaction.notify({ type: 'auth_url', url: 'https://provider.test/authorize' })
-      expect(await interaction.prompt({ type: 'manual_code',
-        message: 'Complete login in your browser, or paste the authorization code / redirect URL here:',
-        placeholder: 'http://localhost:1455/auth/callback',
-      })).toBe('manual-confirmation')
-    }
+    expect(answer).toBe('browser')
+    // Pi continues with an auth URL and a manual prompt after swallowing the bind error.
+    signalBindFailure(1455)
+    interaction.notify({ type: 'auth_url', url: 'https://provider.test/authorize' })
+    expect(await interaction.prompt({ type: 'manual_code',
+      message: 'Complete login in your browser, or paste the authorization code / redirect URL here:',
+      placeholder: 'http://localhost:1455/auth/callback',
+    })).toBe('manual-confirmation')
     return token
   })
   const { loginId } = f.manager.start('openai-codex')
   const state = () => f.manager.state(loginId)
-  await vi.waitFor(() => expect(state().prompt?.type).toBe('select'))
-  signalBindFailure(1455) // An unrelated operation must not affect this attempt.
-  expect(state().noticeCode).toBeUndefined()
-  f.manager.respond(loginId, state().prompt!.promptId, method)
-  if (method === 'browser') {
-    await vi.waitFor(() => expect(state()).toMatchObject({ noticeCode: 'port_busy_manual', status: 'waiting', prompt: { type: 'manual_code' } }))
-    f.manager.respond(loginId, state().prompt!.promptId, 'manual-confirmation')
-  }
+  await vi.waitFor(() => expect(state()).toMatchObject({ noticeCode: 'port_busy_manual', status: 'waiting', prompt: { type: 'manual_code' } }))
+  f.manager.respond(loginId, state().prompt!.promptId, 'manual-confirmation')
   await vi.waitFor(() => expect(state().status).toBe('done'))
-  expect(state().noticeCode).toBe(method === 'browser' ? 'port_busy_manual' : undefined)
+})
+
+it.each([['anthropic', 'copy_code'], ['radius', 'device-code']])('automatically chooses browser login for %s', async (provider, fallback) => {
+  const f = await fixture(async interaction => {
+    const answer = await interaction.prompt({ type: 'select', message: 'Choose a method', options: [
+      { id: fallback, label: 'Headless' }, { id: 'browser', label: 'Browser' },
+    ] })
+    expect(answer).toBe('browser')
+    interaction.notify({ type: 'auth_url', url: 'https://provider.test/authorize' })
+    await interaction.prompt({ type: 'manual_code', message: 'Authorization code' })
+    return token
+  }, undefined, provider)
+  const { loginId } = f.manager.start(provider)
+  await vi.waitFor(() => expect(f.manager.state(loginId)).toMatchObject({
+    notice: { type: 'auth_url', url: 'https://provider.test/authorize' }, prompt: { type: 'manual_code' },
+  }))
+  f.manager.respond(loginId, f.manager.state(loginId).prompt!.promptId, 'confirmation')
+  await vi.waitFor(() => expect(f.manager.state(loginId).status).toBe('done'))
 })

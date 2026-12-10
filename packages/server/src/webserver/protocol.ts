@@ -133,6 +133,7 @@ export type ModelLoginPrompt = {
   type: 'text' | 'secret' | 'select' | 'manual_code'
   message: string
   placeholder?: string
+  allowEmpty?: boolean
   options?: { id: string; label: string; description?: string }[]
 }
 

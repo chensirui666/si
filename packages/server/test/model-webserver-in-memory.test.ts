@@ -44,9 +44,8 @@ async function fixture(login?: (prompt: (request: { type: 'manual_code'; message
       return { type: 'oauth' as const, access: 'test-native-token', refresh: 'test-native-refresh', expires: Date.now() + 3600000 }
     } } },
   }] }) })
-  const openPath = vi.fn(async (_path: string) => {})
   const probe = vi.fn<typeof fetch>(async () => Response.json({ data: [{ id: 'test/model' }] }))
-  const web = new WebServer({ modelAuthPath: credentials.filename, modelRegistry: registry, openModelsConfig: openPath,
+  const web = new WebServer({ modelAuthPath: credentials.filename, modelRegistry: registry,
     modelDiscoveryFetch: probe, webProviders, modelOptions, migrateLegacyModelProviders, workspacePath: join(dir, 'workspaces.json'),
     sessionPath: join(dir, 'sessions.sqlite'), globalContextDirectory: dir, memoryDirectory: join(dir, 'memory'), skillHome: dir,
     browserSecretPath: join(dir, 'browser-auth.json'), plugins: { refreshOnStart: false } })
@@ -94,7 +93,7 @@ async function fixture(login?: (prompt: (request: { type: 'manual_code'; message
     finally { for (const release of releases) release() }
     return result
   }
-  return { request, credentials, registry, openPath, probe, socket, dir, internal, web, host }
+  return { request, credentials, registry, probe, socket, dir, internal, web, host }
 }
 
 it('starts WebServer with a corrupt auth file, serves existing sessions and retries the migration after repair', async () => {
@@ -160,7 +159,7 @@ it('keeps the credential of a registered web provider when its ID is submitted t
   await expect(stat(f.registry.filename)).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
-it('06, 09, 11 and 16: serves authenticated model settings, fixed-path opening and non-mutating discovery', async () => {
+it('06, 09 and 16: serves authenticated model settings and non-mutating discovery', async () => {
   const f = await fixture()
   const base = '/api/custom-providers/local'
   const draft = { baseUrl: 'http://localhost/gateway/v1', api: 'openai-completions', models: [{ id: 'test/model' }] }
@@ -187,14 +186,6 @@ it('06, 09, 11 and 16: serves authenticated model settings, fixed-path opening a
   expect(await f.request('/api/providers/discover-models', 'POST', probe))
     .toMatchObject({ status: 422, body: { errorCode: 'discovery_http_error', upstreamStatus: 404 } })
   expect([await readFile(f.registry.filename), await readFile(f.credentials.filename)]).toEqual(before)
-  await expect(f.request('/api/models-config/open', 'POST', { path: '/arbitrary/path', command: 'ignored' }))
-    .resolves.toMatchObject({ body: { opened: true, path: f.registry.filename } })
-  expect(f.openPath).toHaveBeenCalledExactlyOnceWith(f.registry.filename)
-  expect(await readFile(f.registry.filename)).toEqual(before[0])
-  await rm(f.registry.filename)
-  f.openPath.mockRejectedValueOnce(new Error('editor unavailable'))
-  expect((await f.request('/api/models-config/open', 'POST')).body).toEqual({ opened: false, path: f.registry.filename })
-  expect(JSON.parse(await readFile(f.registry.filename, 'utf8'))).toEqual({ providers: {} })
 })
 
 it('02 and 12: serves pending Z.AI reconfiguration and records a scheduled model removal as a failure', async () => {
@@ -267,14 +258,19 @@ it.each(['DELETE', 'PUT'])('rejects a queued %s when OAuth writes the new creden
   const provider = 'anthropic'
   const f = await fixture(async prompt => { await prompt({ type: 'manual_code', message: 'Paste authorization code.' }) },
     undefined, undefined, undefined, provider)
-  const opening = Promise.withResolvers<void>()
+  const reloading = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  f.openPath.mockImplementationOnce(() => { opening.resolve(); return release.promise })
-  const occupied = f.request('/api/models-config/open', 'POST')
+  const reload = f.registry.reload.bind(f.registry)
+  const blocked = vi.spyOn(f.registry, 'reload').mockImplementationOnce(async (...args) => {
+    reloading.resolve()
+    await release.promise
+    return reload(...args)
+  })
+  const occupied = f.request('/api/models')
   const change = vi.spyOn(f.internal.modelSettings, 'changeBuiltin')
   const url = '/api/providers/' + provider
   try {
-    await opening.promise
+    await reloading.promise
     const queued = f.request(url, method, method === 'PUT' ? { apiKey: 'stale-write', replaceOAuth: true } : undefined)
     await vi.waitFor(() => expect(change).toHaveBeenCalledOnce())
     const started = await f.request(url + '/oauth/start', 'POST')
@@ -293,6 +289,7 @@ it.each(['DELETE', 'PUT'])('rejects a queued %s when OAuth writes the new creden
     release.resolve()
     await occupied
     change.mockRestore()
+    blocked.mockRestore()
   }
 })
 
