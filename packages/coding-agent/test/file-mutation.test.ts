@@ -305,7 +305,10 @@ it.skipIf(process.platform === 'win32')('沿文件系统处理链接目标中的
   await expect(local.read({ path: 'link' }, context())).rejects.toMatchObject({ code: 'ENOENT' })
   await local.write({ path: 'link', content: 'real target' }, context())
   await expect(local.read({ path: 'alias/../note.txt' }, context())).resolves.toBe('real target')
-  expect(await real.readFile(join(cwd, 'physical/note.txt'), 'utf8')).toBe('real target')
+  const recordFileChange = vi.fn()
+  await local.edit({ path: 'alias/../note.txt', edits: [{ oldText: 'real target', newText: 'edited' }] }, { ...context(), recordFileChange })
+  expect(recordFileChange).toHaveBeenCalledWith(expect.objectContaining({ displayPath: 'physical/note.txt' }), join(cwd, 'physical/note.txt'))
+  expect(await real.readFile(join(cwd, 'physical/note.txt'), 'utf8')).toBe('edited')
   expect(await real.readFile(join(cwd, 'note.txt'), 'utf8')).toBe('do not touch')
 })
 

@@ -8,6 +8,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./file-change": {
+      "types": "./dist/file-change.d.ts",
+      "default": "./dist/file-change.js"
+    },
     "./permissions": "./dist/permissions.js"
   },
   "scripts": {
@@ -22,6 +26,7 @@
     "@agent-learning/scheduler": "0.1.0",
     "@composio/core": "0.33.0",
     "@earendil-works/pi-codemode": "1.6.1",
+    "diff": "8.0.4",
     "ignore": "7.0.5",
     "jiti": "2.7.0",
     "sharp": "0.35.5",

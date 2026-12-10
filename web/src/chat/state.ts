@@ -1,5 +1,5 @@
 import { isModelId, isModelInteractionErrorCode, isModelProviderId } from '@agent-learning/model/selection'
-import { isPermissionMode } from '@agent-learning/server/protocol'
+import { isFileChangeResult, isPermissionMode } from '@agent-learning/server/protocol'
 import type { ActiveContent, CompactionRecord, ConversationMessage, ConversationSnapshot, ExtensionNotice, GoalView, InteractionState, ModelLoginState, NestedToolCallRecord, PlanState, RunRecord, SaveFailure, ServerFrame, SkillSource } from '@agent-learning/server/protocol'
 import type { AssistantMessage, ModelFailureKind, ModelMessage, ModelSelection, ReasoningEffort } from '@agent-learning/model'
 import type { LocalSubmission } from '../types'
@@ -218,6 +218,12 @@ function conversationMessage(value: unknown): value is ConversationMessage {
     && fileOperation(value.fileOperation, value.message) && skillInvocation(value.skillInvocation, value.message)
 }
 
+function cleanFileChange(entry: ConversationMessage): ConversationMessage {
+  if (entry.fileChange === undefined || isFileChangeResult(entry.fileChange, entry.message, entry.toolErrorCode)) return entry
+  const { fileChange: _invalid, ...rest } = entry
+  return rest
+}
+
 function removeDelivered(interaction: InteractionState | undefined, ...messages: ConversationMessage[]) {
   if (!interaction) return {}
   const ids = new Set(messages.map(message => message.clientMessageId))
@@ -354,7 +360,7 @@ export function applyFrame(state: ChatState, frame: unknown, subscriptionId: str
     } : received
     if (!validSnapshot(snapshot) || snapshot.runs?.some(run => run.sessionId !== state.sessionId)) return unchanged
     if (state.connection === 'ready' && state.snapshot && snapshot.seq <= state.snapshot.seq) return unchanged
-    return { state: { ...state, connection: 'ready', snapshot, slow: false, error: null, connectionNotice: undefined }, resubscribe: false }
+    return { state: { ...state, connection: 'ready', snapshot: { ...snapshot, messages: snapshot.messages.map(cleanFileChange) }, slow: false, error: null, connectionNotice: undefined }, resubscribe: false }
   }
   if (frame.type !== 'update' || state.connection !== 'ready' || !state.snapshot || !record(frame.update) || !sequence(frame.update.seq)) return unchanged
   if (frame.update.seq <= state.snapshot.seq) return unchanged
@@ -418,7 +424,7 @@ export function applyFrame(state: ChatState, frame: unknown, subscriptionId: str
     const index = conclusionBeforeId === undefined ? existing.length : existing.findIndex(message => message.id === conclusionBeforeId)
     if (index < 0 || conclusionBeforeId !== undefined && !conclusion) return { state, resubscribe: true }
     const messages = conclusion && !existing.some(message => message.id === conclusion.id)
-      ? [...existing.slice(0, index), conclusion, ...existing.slice(index)] : existing
+      ? [...existing.slice(0, index), cleanFileChange(conclusion), ...existing.slice(index)] : existing
     return { state: { ...state, snapshot: {
       ...baseline, ...metadata, seq: frame.update.seq, goal, messages, contextUsage: capacity,
     } }, resubscribe: false }
@@ -446,7 +452,7 @@ export function applyFrame(state: ChatState, frame: unknown, subscriptionId: str
     if (!conversationMessage(change.user) || change.user.message.role !== 'user' || !runningState(change.running) || !record(change.running) || change.running.kind !== 'task') return { state, resubscribe: true }
     const steering = change.steering
     if (steering !== undefined && (!Array.isArray(steering) || !steering.every(entry => steeringMessage(entry, update.running.runId)))) return { state, resubscribe: true }
-    const messages = [...state.snapshot.messages, ...(steering ?? []), update.user]
+    const messages = [...state.snapshot.messages, ...(steering ?? []).map(cleanFileChange), cleanFileChange(update.user)]
     if (!validRelations(messages, update.running)) return { state, resubscribe: true }
     return { state: { ...state, snapshot: {
       ...baseline, ...metadata, ...removeDelivered(state.snapshot.interaction, ...(steering ?? []), update.user),
@@ -469,7 +475,7 @@ export function applyFrame(state: ChatState, frame: unknown, subscriptionId: str
       if (!conversationMessage(change.message) || change.message.message.role !== 'toolResult'
         && !(update.running?.kind === 'task' && steeringMessage(change.message, update.running.runId))
         || !sequence(change.messageIndex) || change.messageIndex > messages.length) return { state, resubscribe: true }
-      messages.splice(change.messageIndex, 0, change.message)
+      messages.splice(change.messageIndex, 0, cleanFileChange(change.message))
     }
     if (update.running?.kind === 'task' && update.running.retry) {
       const previous = state.snapshot.running

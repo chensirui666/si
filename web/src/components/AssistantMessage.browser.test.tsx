@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/experimental-ct-react'
 import type { AssistantMessage as Message } from '@agent-learning/model'
 import { AssistantMessage } from './AssistantMessage'
+import { MessageList } from './MessageList'
+import type { ConversationMessage, RunRecord, RunningState } from '@agent-learning/server/protocol'
 import { MarkdownText } from './markdown/MarkdownText'
 
 const base: Message = { role: 'assistant', api: 'openai-completions', provider: 'deepseek', model: 'deepseek-flash', timestamp: 1, content: [], stopReason: 'pending' }
@@ -143,4 +145,107 @@ test('Code Mode 的子调用在重挂载后保留独立状态和详情', async (
   await children.nth(0).locator('summary').click()
   await expect(children.nth(0).getByText('selected', { exact: true })).toBeVisible()
   await expect(children.nth(1)).not.toHaveAttribute('open', '')
+})
+
+test('成功的文件工具行按需显示差异并复制折叠内容和截断提示', async ({ mount, page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const call = { type: 'toolCall' as const, id: 'edit', name: 'edit', arguments: { path: 'note.txt' } }
+  const messages = [{ id: 'a', message: { ...base, stopReason: 'toolUse' as const, content: [call] } }]
+  const fileChange = { operation: 'edit' as const, displayPath: 'note.txt', key: '/work/note.txt', added: 2, removed: 1, truncated: true,
+    hunks: [{ oldStart: 5, newStart: 5, lines: ['-old', '+new', ...Array.from({ length: 30 }, (_, index) => ' context-' + index)] },
+      { oldStart: 90, newStart: 90, lines: ['+tail'] }] }
+  const result = { id: 'r', toolCall: { assistantMessageId: 'a', contentIndex: 0 }, fileChange, message: { role: 'toolResult' as const, toolName: 'edit', toolCallId: 'edit',
+    timestamp: 2, isError: false, content: [{ type: 'text' as const, text: 'Edited note.txt' }] } }
+  const component = await mount(<MessageList messages={[...messages, result]} />)
+  await component.getByText('执行过程').click()
+  const tool = component.locator('.tool-block')
+  await expect(tool.locator('.file-change-stats')).toHaveText('+2 -1')
+  await expect(tool.locator('.file-diff')).toHaveCount(0)
+  await tool.locator('summary').click()
+  await expect(tool.locator('.file-diff-row[data-kind="-"]').first()).toHaveText('5-old')
+  await expect(tool.getByText('仅展示部分变更')).toBeVisible()
+  await expect(tool.getByText('tail', { exact: true })).toHaveCount(0)
+  await tool.getByRole('button', { name: '复制', exact: true }).click()
+  await expect(tool.getByRole('button', { name: '已复制' })).toBeVisible()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('+tail\n[仅展示部分变更]')
+  await tool.getByRole('button', { name: '展开全部' }).click()
+  await expect(tool.getByText('tail', { exact: true })).toBeVisible()
+  await expect(tool.getByText('⋯', { exact: true })).toBeVisible()
+  await tool.getByRole('button', { name: '收起对比' }).click()
+  await expect(tool.getByText('tail', { exact: true })).toHaveCount(0)
+  await component.update(<MessageList messages={[...messages, { ...result, message: { ...result.message, isError: true } }]} />)
+  await expect(tool.locator('.file-change-stats')).toHaveCount(0)
+  await expect(tool.locator('.tool-details')).toBeVisible()
+})
+
+test('汇总按任务归并插话两侧的编辑，只在最新任务结束后展示一次', async ({ mount }) => {
+  const run = (id: string, status: RunRecord['status']): RunRecord => ({
+    id, sessionId: 'session', clientMessageId: id, modelId: base.model, kind: 'task', status, startedAt: 1,
+    ...(status !== 'running' && { finishedAt: 2 }),
+  })
+  const user = (id: string, runId?: string): ConversationMessage => ({
+    id, message: { role: 'user', content: id, timestamp: 1 }, ...(runId && { runId, steering: true }),
+  })
+  const reply = (id: string, text: string): ConversationMessage => ({
+    id, message: { ...base, stopReason: 'stop', content: [{ type: 'text', text }] },
+  })
+  const edit = (id: string, path: string, key: string, line: number): ConversationMessage[] => [{
+    id, message: { ...base, stopReason: 'toolUse', content: [{ type: 'toolCall', id, name: 'edit', arguments: { path } }] },
+  }, {
+    id: id + '-result', toolCall: { assistantMessageId: id, contentIndex: 0 },
+    message: { role: 'toolResult', toolCallId: id, toolName: 'edit', isError: false, timestamp: 2, content: [{ type: 'text', text: 'Edited' }] },
+    fileChange: { operation: 'edit', displayPath: path, key, added: 1, removed: 1, truncated: false,
+      hunks: [{ oldStart: line, newStart: line, lines: ['-old-' + id, '+new-' + id] }] },
+  }]
+  const messages = [
+    user('previous'), ...edit('old-tool', 'previous.txt', 'previous', 1), reply('old-answer', '上一轮回答'),
+    user('current'), ...edit('first-tool', 'note.txt', 'canonical', 4),
+    user('补充一点', 'current'), ...edit('second-tool', 'alias.txt', 'canonical', 34), reply('final', '本轮最后答复'),
+  ]
+  const running: RunningState = { kind: 'task', runId: 'current', assistantMessageId: 'final', phase: 'model', activeTools: [] }
+  const previous = run('previous', 'completed')
+  const component = await mount(<MessageList messages={messages} runs={[previous, run('current', 'running')]} running={running} />)
+  const summary = component.getByRole('region', { name: '已编辑 1 个文件' })
+  await expect(summary).toHaveCount(0)
+  const finished = [previous, run('current', 'completed')]
+  await component.update(<MessageList messages={messages} runs={finished} />)
+  await expect(summary).toBeVisible()
+  await expect(component.getByRole('listitem').filter({ hasText: '本轮最后答复' }).getByRole('region', { name: '已编辑 1 个文件' })).toHaveCount(1)
+  await expect(summary.locator('.file-change-stats')).toHaveText('+2 -2')
+  await summary.locator('summary').click()
+  await expect(summary.locator('.file-diff-row[data-kind="+"]')).toHaveText(['4+new-first-tool', '34+new-second-tool'])
+  await summary.locator('summary').click()
+  await expect(summary.locator('.file-diff')).toHaveCount(0)
+
+  const submission = { kind: 'message' as const, sessionId: 'session', modelId: base.model }
+  await component.update(<MessageList messages={[...messages,
+    { ...submission, clientMessageId: 'queued-send', text: '排队待发', state: 'pending', deferred: true },
+    { ...submission, clientMessageId: 'failed-send', text: '尚未被接收', state: 'failed' },
+  ]} runs={finished} />)
+  await expect(summary).toBeVisible()
+  await component.update(<MessageList messages={[...messages, user('next')]} runs={[...finished, run('next', 'running')]}
+    running={{ ...running, runId: 'next', assistantMessageId: 'next-reply' }} />)
+  await expect(summary).toHaveCount(0)
+})
+
+test('运行中、旧记录和无统计的文件工具不显示新增删除行数', async ({ mount }) => {
+  const call = { type: 'toolCall' as const, id: 'write', name: 'write', arguments: { path: 'large.txt' } }
+  const messages = [{ id: 'a', message: { ...base, stopReason: 'toolUse' as const, content: [call] } }]
+  const running = { kind: 'task' as const, runId: 'u', assistantMessageId: 'a', phase: 'tools' as const,
+    activeTools: [{ assistantMessageId: 'a', contentIndex: 0 }] }
+  const user: ConversationMessage = { id: 'u', message: { role: 'user', content: 'Write', timestamp: 1 } }
+  const component = await mount(<MessageList messages={[user, ...messages]} running={running} />)
+  const tool = component.locator('.tool-block')
+  await expect(tool.locator('.file-change-stats')).toHaveCount(0)
+  const result: ConversationMessage = { id: 'r', toolCall: { assistantMessageId: 'a', contentIndex: 0 }, message: { role: 'toolResult', toolName: 'write', toolCallId: 'write',
+    timestamp: 2, isError: false, content: [{ type: 'text', text: 'Wrote large.txt' }] } }
+  const rendered = (entry: ConversationMessage) => <MessageList messages={[user, ...messages, entry]} />
+  await component.update(rendered(result))
+  await component.getByText('执行过程').click()
+  await tool.locator('summary').click()
+  await expect(tool.getByText('Wrote large.txt')).toBeVisible()
+  await expect(tool.locator('.file-change-stats')).toHaveCount(0)
+  await component.update(rendered({ ...result, fileChange: { operation: 'overwrite', displayPath: 'large.txt', key: 'large', omittedReason: 'budget' } }))
+  await expect(tool.getByText('改动过大，未生成对比')).toBeVisible()
+  await expect(tool.locator('.file-change-stats')).toHaveCount(0)
 })

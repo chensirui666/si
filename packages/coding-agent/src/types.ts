@@ -1,3 +1,4 @@
+import type { FileChange } from './file-change.js'
 import type { TodoItem } from './todo-write.js'
 import type { GoalCheck, GoalRun, GoalView } from './goals.js'
 import type { AssistantMessage, JsonObject, ModelMessage, ModelUsage, ModelFailureKind, ContextEstimate, ModelSelection, ToolCall } from '@agent-learning/model'
@@ -44,6 +45,7 @@ export type ConversationMessage = {
   attachments?: MessageAttachment[]
   references?: SessionReference[]
   extension?: Omit<ExtensionMessage, 'content'>
+  fileChange?: FileChange
   fileOperation?: { kind: 'read' | 'modified'; path: string }
   message: ModelMessage
 }

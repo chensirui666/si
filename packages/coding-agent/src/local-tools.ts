@@ -5,6 +5,8 @@ import { homedir } from 'node:os'
 import { basename, dirname, relative, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { ToolResultMessage } from '@agent-learning/model'
+import type { FileChange } from './file-change.js'
+import { computeFileChange } from './file-diff.js'
 import { applyFileEdits } from './edit-file.js'
 import { physicalPath, type FileMutationPath } from './file-mutation-path.js'
 import { withFileMutationQueue } from './file-mutation-queue.js'
@@ -25,6 +27,7 @@ export type LocalToolContext = {
   signal: AbortSignal
   registerExecution?<T>(submit: () => Promise<T>): Promise<T>
   startExecution?<T>(execute: () => Promise<T>): Promise<T>
+  recordFileChange?: (change: FileChange, actualPath: string) => void
   recordFileOperation?: (path: string) => void
   recordOutputFile?: BashOutputMode
   checkReadAccess?: ReadAccessCheck
@@ -237,10 +240,9 @@ async function checkedFileBytes({ target, actual, exact, versionKey, versions }:
   return bytes
 }
 
-async function persistFile({ target, actual, versionKey, versions }: FileTarget, context: LocalToolContext, content: string, create: boolean) {
+async function persistFile({ target, actual, versionKey, versions }: FileTarget, context: LocalToolContext, bytes: Buffer, create: boolean) {
   const { signal, recordFileOperation } = context
   signal.throwIfAborted()
-  const bytes = Buffer.from(content)
   try { await writeFile(actual, bytes, { flag: create ? 'wx' : 'w' }) }
   catch (error) {
     if (create && errorCode(error) === 'EEXIST') throw changedFile(target)
@@ -252,10 +254,23 @@ async function persistFile({ target, actual, versionKey, versions }: FileTarget,
   signal.throwIfAborted()
 }
 
+async function persistFileChange(file: FileTarget, context: LocalToolContext, before: Buffer | undefined, content: string,
+  operation: FileChange['operation']) {
+  const after = Buffer.from(content)
+  const displayDirectory = context.recordFileChange ? await realpath(context.cwd).catch(() => context.cwd) : context.cwd
+  context.signal.throwIfAborted()
+  const change = context.recordFileChange && computeFileChange({
+    operation, displayPath: relative(displayDirectory, file.actual) || file.actual, key: file.versionKey,
+  }, before, after)
+  if (operation === 'create') await mkdir(dirname(file.actual), { recursive: true })
+  await persistFile(file, context, after, operation === 'create')
+  context.signal.throwIfAborted()
+  if (change) context.recordFileChange?.(change, file.actual)
+}
+
 async function write({ content }: WriteParams, context: LocalToolContext, file: FileTarget) {
-  const create = await checkedFileBytes(file, context.signal) === undefined
-  if (create) await mkdir(dirname(file.actual), { recursive: true })
-  await persistFile(file, context, content, create)
+  const before = await checkedFileBytes(file, context.signal)
+  await persistFileChange(file, context, before, content, before ? 'overwrite' : 'create')
   const { target } = file
   return `Wrote ${target}`
 }
@@ -273,7 +288,7 @@ async function edit({ edits }: EditParams, context: LocalToolContext, file: File
     signal.throwIfAborted()
     throw new Error(readable ? `${result.message}\n${result.previews}` : result.message)
   }
-  await persistFile(file, context, result.content, false)
+  await persistFileChange(file, context, bytes, result.content, 'edit')
   return `Edited ${target}. ${result.receipt}`
 }
 

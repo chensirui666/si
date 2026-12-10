@@ -9,6 +9,8 @@ import { SentAttachments } from './MessageAttachments'
 import { QuestionReply } from './QuestionReply'
 import { SaveFailureNotice } from './SaveFailureNotice'
 import { SubmissionRetryButton, type SubmissionRetry } from './SubmissionRetryButton'
+import { FileChangesSummary } from './FileChangesSummary'
+import { groupFileChanges } from '../chat/file-changes'
 import { QuoteSelection } from './QuoteSelection'
 
 type MessageRow =
@@ -48,6 +50,8 @@ export function MessageList({ messages, activeContent = [], running = null, show
     completedOutputs.set(assistantMessageId, outputs)
   }
   const taskRuns = new Map(runs.filter(run => run.kind === 'task').map(run => [run.id, run]))
+  const assistantRuns = new Map<string, string>()
+  let latestRunId: string | undefined
   let userId = ''
   let goalRound = false
   const optimisticSteering: MessageRow[] = []
@@ -64,6 +68,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
     const { id, message, toolCall } = item
     if (message.role === 'user') {
       userId = item.runId ?? id
+      if (!item.steering && !item.extension) latestRunId = userId
       const source = taskRuns.get(userId)?.goal?.source
       goalRound = !item.steering && (item.goalContinuation === true || source === 'create')
       if (item.clientMessageId) recorded.add(item.clientMessageId)
@@ -76,8 +81,10 @@ export function MessageList({ messages, activeContent = [], running = null, show
       if (item.runId && taskRuns.get(item.runId)?.goalCheck?.outcome === 'done') continue
       const previous = rows.at(-1)
       const entry = { id, message }
-      if (previous?.type === 'assistant' && previous.userId === userId) previous.messages.push(entry)
-      else rows.push({ type: 'assistant', id, userId, goalRound, messages: [entry] })
+      const runId = item.runId ?? userId
+      assistantRuns.set(id, runId)
+      if (previous?.type === 'assistant' && previous.userId === runId) previous.messages.push(entry)
+      else rows.push({ type: 'assistant', id, userId: runId, goalRound, messages: [entry] })
     } else if (message.role === 'toolResult' && toolCall) {
       toolResultsById.set(id, item)
       const results = toolResults.get(toolCall.assistantMessageId) ?? new Map()
@@ -99,6 +106,10 @@ export function MessageList({ messages, activeContent = [], running = null, show
   const answered = new Set(rows.flatMap(row => row.type === 'assistant' ? [row.userId] : []))
   const lastAssistant = new Map(rows.flatMap(row => row.type === 'assistant' ? [[row.userId, row.id] as const] : []))
   const shown = new Set<string>()
+  const summaryRow = latestRunId && !(running?.kind === 'task' && running.runId === latestRunId)
+    && taskRuns.get(latestRunId)?.status !== 'running' ? lastAssistant.get(latestRunId) : undefined
+  const changedFiles = summaryRow ? groupFileChanges([...toolResultsById.values()].filter(entry =>
+    entry.toolCall && assistantRuns.get(entry.toolCall.assistantMessageId) === latestRunId)) : []
 
   return (
     <section ref={list} className="message-list" role="region" aria-label={t('chat.messages')} tabIndex={0}>
@@ -158,6 +169,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
                   <SubmissionRetryButton local={local} {...retry} />
                 </div>}
               </>}
+            {row.type === 'assistant' && row.id === summaryRow && changedFiles.length > 0 && <FileChangesSummary files={changedFiles} />}
             {endsTurn && failure && <SaveFailureNotice failure={failure} />}
           </li>})}
         </ol>

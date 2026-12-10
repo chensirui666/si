@@ -1,3 +1,5 @@
+export { isFileChangeResult, NO_FINAL_NEWLINE } from '@agent-learning/coding-agent/file-change'
+export type { FileChange } from '@agent-learning/coding-agent/file-change'
 import type { ModelSelection } from '@agent-learning/model'
 import type {
   ConversationMessage as StoredMessage, ConversationSnapshot as StoredSnapshot, ConversationUpdate as StoredUpdate,

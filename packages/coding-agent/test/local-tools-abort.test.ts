@@ -159,3 +159,33 @@ it('T1.1 正式 read 工具返回明确的中止码，晚到文件结果不会�
   controller.abort()
   try { await rejected } finally { release.resolve() }
 })
+
+it('records a diff only after a write succeeds', async () => {
+  const local = createLocalTools(runtime)
+  const recordFileChange = vi.fn()
+  const context = { cwd, signal: new AbortController().signal, recordFileChange }
+  await local.read({ path: 'note.txt' }, context)
+  vi.mocked(fs.writeFile).mockRejectedValueOnce(new Error('disk full'))
+  await expect(local.write({ path: 'note.txt', content: 'after' }, context)).rejects.toThrow('disk full')
+  expect(recordFileChange).not.toHaveBeenCalled()
+  await expect(local.edit({ path: 'note.txt', edits: [{ oldText: 'missing', newText: 'after' }] }, context)).rejects.toThrow()
+  expect(recordFileChange).not.toHaveBeenCalled()
+  await local.write({ path: 'note.txt', content: 'after' }, context)
+  expect(recordFileChange).toHaveBeenCalledWith(expect.objectContaining({
+    operation: 'overwrite', added: 1, removed: 1,
+  }), expect.stringMatching(/note[.]txt$/))
+})
+
+it('writes over a previously read PNG and omits the text comparison', async () => {
+  const png = await sharp({ create: { width: 1, height: 1, channels: 3, background: 'white' } }).png().toBuffer()
+  await real.writeFile(join(cwd, 'image.png'), png)
+  const local = createLocalTools(runtime)
+  const recordFileChange = vi.fn()
+  const context = { cwd, signal: new AbortController().signal, recordFileChange }
+  await local.read({ path: 'image.png' }, context)
+  expect(await local.write({ path: 'image.png', content: 'replacement' }, context)).toMatch(/^Wrote /)
+  expect(await real.readFile(join(cwd, 'image.png'), 'utf8')).toBe('replacement')
+  expect(recordFileChange).toHaveBeenCalledWith(expect.objectContaining({
+    operation: 'overwrite', omittedReason: 'non-text',
+  }), expect.stringMatching(/image[.]png$/))
+})

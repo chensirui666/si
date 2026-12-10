@@ -1,3 +1,5 @@
+import { FilePenLineIcon } from 'lucide-react'
+import { FileChangeStats, FileDiff } from './FileDiff'
 import { useTranslation } from 'react-i18next'
 import { assistantErrorText, NoticeText } from '../i18n/messages'
 import { useRef, useState, type ReactElement, type ReactNode } from 'react'
@@ -62,6 +64,7 @@ function ToolBlock({ block, argumentsText, running, executing, result, completed
     : block.name === 'codemode' ? 'Code Mode' : block.name === 'subagent' ? `${t('tool.call')} · ${block.name}` : block.name || t('tool.call')
   const target = targetKey ? block.arguments[targetKey] : undefined
   const firstUrl = Array.isArray(target) ? target.find(value => typeof value === 'string') : undefined
+  const [expanded, setExpanded] = useState(false)
   const label = typeof target === 'string' ? target : firstUrl
   if (unsaved) return <div className="tool-block tool-block-locked">
     <span>{t(unsaved === 'unconfirmed' ? 'tool.saveUnconfirmed' : 'tool.unsaved')}</span>
@@ -71,17 +74,20 @@ function ToolBlock({ block, argumentsText, running, executing, result, completed
   const state: ToolState = nested ? nestedStates[nested.status] : outcome ? ['permission_denied', 'hook_blocked'].includes(result?.toolErrorCode ?? '') ? 'denied'
     : result?.toolErrorCode === 'interrupted' ? 'stopped' : outcome.isError ? 'error' : 'ok'
     : executing ? 'running' : unknown ? 'unknown' : stopped ? 'stopped' : failure ? 'error' : running ? 'preparing' : 'error'
+  const change = state === 'ok' && !nested && (block.name === 'edit' || block.name === 'write') ? result?.fileChange : undefined
   const output = nested?.resultPreview ?? completedOutput ?? outcome?.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n')
   const reason = output !== undefined || state === 'preparing' || state === 'running' ? undefined
     : state === 'unknown' ? t('tool.noSavedResult')
     : state === 'stopped' ? t('tool.cancelled')
     : failure ?? t('tool.noResult')
-  return <details className="tool-block">
+  return <details className="tool-block" onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>
-      <span className="process-preview">{action}{label && ` · ${label}`}</span>
+      {change && <FilePenLineIcon className="file-change-icon" aria-hidden="true" />}
+      <span className="process-preview" title={change?.displayPath}>{action}{(change?.displayPath ?? label) && ` · ${change?.displayPath ?? label}`}</span>
+      {change?.added !== undefined && <FileChangeStats added={change.added} removed={change.removed} />}
       <span className="tool-status" data-state={state} data-result={state === 'ok' ? 'success' : state === 'error' ? 'failure' : undefined}>{t(`tool.status.${state}`)}</span>
     </summary>
-    <div className="tool-details">
+    {change ? expanded && <FileDiff change={change} /> : <div className="tool-details">
       <div className="tool-detail-label">{t('tool.args')}</div>
       <pre>{argumentsText ?? (block.name === 'codemode' && typeof block.arguments.code === 'string'
         ? [typeof block.arguments.timeoutMs === 'number' ? `timeoutMs: ${block.arguments.timeoutMs}` : '', block.arguments.code].filter(Boolean).join('\n')
@@ -92,7 +98,7 @@ function ToolBlock({ block, argumentsText, running, executing, result, completed
         <div className="tool-detail-label">{t('tool.result')}</div>
         <pre className="tool-result">{output}</pre>
       </>}
-    </div>
+    </div>}
   </details>
 }
 

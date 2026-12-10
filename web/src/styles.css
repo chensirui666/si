@@ -785,3 +785,31 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 @media (max-width: 520px) {
   .custom-provider-fields { grid-template-columns: minmax(0, 1fr); }
 }
+
+.file-change-icon, .file-changes-heading svg, .file-change-entry summary svg { width: 15px; height: 15px; flex: none; color: var(--secondary-text); }
+.file-change-stats { flex: none; white-space: nowrap; font: var(--type-detail); font-variant-numeric: tabular-nums; }
+.file-change-stats span:first-child { color: var(--success); }
+.file-change-stats span:last-child { color: #b42318; }
+.file-diff, .file-changes-summary { min-width: 0; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }
+.file-diff { margin: 4px 0 8px; overflow: hidden; }
+.file-diff-header, .file-diff-footer, .file-changes-heading { display: flex; align-items: center; gap: 8px; padding: 4px 10px; font: var(--type-support); }
+.file-diff-header { justify-content: space-between; }
+.file-diff-header > span, .file-change-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-diff-scroll { overflow: auto; border-block: 1px solid var(--border); background: var(--background); }
+.file-diff-lines { width: max-content; min-width: 100%; }
+.file-diff-row { display: grid; grid-template-columns: 6ch 6ch 2ch auto; min-height: 21px; font: var(--type-code); }
+.file-diff-row > span { text-align: end; padding-inline-end: 6px; color: var(--secondary-text); user-select: none; }
+.file-diff-row > code { padding-inline: 4px 10px; white-space: pre; font: inherit; }
+.file-diff-row[data-kind="+"] { background: #e8f5ec; color: #145c32; }
+.file-diff-row[data-kind="-"] { background: #fceceb; color: #942018; }
+.file-diff-row:is([data-kind="gap"], [data-kind="note"]), .file-diff-footer { color: var(--secondary-text); }
+.file-diff-footer > button { margin-inline-start: auto; }
+.file-changes-summary { margin-top: 12px; }
+.file-changes-heading { min-height: 36px; font-weight: 600; }
+.file-changes-list { max-height: min(440px, 54vh); overflow: auto; border-top: 1px solid var(--border); }
+.file-change-entry + .file-change-entry { border-top: 1px solid var(--border); }
+.file-change-entry > summary { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 10px; cursor: pointer; font: var(--type-support); }
+.file-change-entry > summary::-webkit-details-marker { display: none; }
+.file-change-entry[open] > summary svg { transform: rotate(90deg); }
+.file-change-entry .file-change-stats { margin-inline-start: auto; }
+.file-change-entry > .file-diff { margin-inline: 10px; background: var(--background); }

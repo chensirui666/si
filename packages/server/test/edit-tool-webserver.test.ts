@@ -288,3 +288,40 @@ it('重启并关闭记忆后，不回填旧版已保存的 edit 与改写过的 
   expect(await stop(reopened.child, 'SIGTERM')).toEqual([0, null])
   expect(savedToolRecords(directory, sessionId)).toEqual(original)
 }, 20_000)
+
+it('sends diffs to browser snapshots and restores them after restarting the server', async () => {
+  const { directory, requestNumber, start } = await fixture()
+  await writeFile(join(directory, 'diff.txt'), 'read preview\ndiff-only context\nold\n')
+  const app = await start()
+  await app.saveKey()
+  const id = await app.create(await app.pick())
+  const assertClean = (exchange: Exchange) => {
+    expect(JSON.stringify(exchange.body.messages)).not.toMatch(/diff-only context|fileChange|"hunks"/)
+  }
+  await app.accept(id, 'file-change', 'Edit and create files')
+  readThenCall(await requestNumber(1), 'diff.txt', 'edit', { path: 'diff.txt', oldText: 'old', newText: 'new' })
+  const continuation = await requestNumber(2)
+  assertClean(continuation)
+  expect(resultText(continuation, 'call-edit')).toMatch(/Replacements: 1/)
+  toolCall(continuation, 'write', { path: 'created.txt', content: 'one\n\n' })
+  const answer = await requestNumber(3)
+  assertClean(answer)
+  expect(resultText(answer, 'call-write')).toMatch(/^Wrote /)
+  finish(answer, 'Done')
+  await vi.waitFor(async () => expect((await app.snapshot(id)).running).toBeNull())
+  const changes = (await app.snapshot(id)).messages.flatMap(entry => entry.fileChange ?? [])
+  expect(changes).toMatchObject([
+    { operation: 'edit', added: 1, removed: 1, hunks: [{ oldStart: 1, newStart: 1, lines: [' read preview', ' diff-only context', '-old', '+new'] }] },
+    { operation: 'create', added: 2, removed: 0, hunks: [{ lines: ['+one', '+'] }] },
+  ])
+
+  await stop(app.child, 'SIGTERM')
+  const reopened = await start()
+  expect((await reopened.snapshot(id)).messages.flatMap(entry => entry.fileChange ?? [])).toEqual(changes)
+  await reopened.accept(id, 'continued', 'Continue from the saved work')
+  const continued = await requestNumber(4)
+  assertClean(continued)
+  expect(resultText(continued, 'call-edit')).toMatch(/Replacements: 1/)
+  finish(continued, 'Ready. ' + 'The files are saved. '.repeat(80))
+  await vi.waitFor(async () => expect((await reopened.snapshot(id)).running).toBeNull())
+}, 20_000)

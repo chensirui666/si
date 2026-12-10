@@ -1,3 +1,4 @@
+import { isFileChangeResult } from './file-change.js'
 import type { ContextEstimate, ModelSelection } from '@agent-learning/model'
 import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -1087,6 +1088,7 @@ export class SessionStore {
         if (message.role !== 'toolResult' && entry.toolCall !== undefined) throw new Error('Invalid tool result reference')
         if (entry.todoList !== undefined && (message.role !== 'toolResult' || message.toolName !== TODO_WRITE_TOOL_NAME
           || message.isError || !isTodoList(entry.todoList))) delete entry.todoList
+        if (entry.fileChange !== undefined && !isFileChangeResult(entry.fileChange, message, entry.toolErrorCode)) delete entry.fileChange
         const restored = storedMessage(entry)
         seen.set(entry.id, { entry: restored, runId: run.id, index })
         lastId = entry.id

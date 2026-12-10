@@ -1,3 +1,4 @@
+import { isFileChangeResult, type FileChange } from './file-change.js'
 import type { ModelInteractionErrorCode } from '@agent-learning/model/selection'
 import { applyGoalVerdict, goalArgument, goalCheck, goalConclusionText, goalView, judgeGoal, type GoalControlInput, type GoalRecord, type GoalRun, type GoalWork } from './goals.js'
 import { Check } from 'typebox/value'
@@ -2402,6 +2403,7 @@ export class AgentSession {
       return submitSteering(model, context, options)
     } })
     const uncommittedArchives = new Map<ToolResultMessage, string>()
+    const fileChanges = new WeakMap<ToolResultMessage, FileChange>()
     const toolDisplays = new WeakMap<ToolResultMessage, string>()
     const assistantEntry = (message: AssistantMessage): ConversationMessage => ({
       id: messageId, message, ...(memoryStore && !this.memoryEnabled && { memoryExcluded: true }),
@@ -2472,7 +2474,7 @@ export class AgentSession {
       }
       const assistantIndex = this.state.messages.findIndex(entry => entry.id === messageId)
       const preceding = this.state.messages.filter(entry => entry.toolCall?.assistantMessageId === messageId && entry.toolCall.contentIndex < event.contentIndex).length
-      const result = savedToolResult ?? this.toolResult(messageId, event, toolDisplays.get(event.result))
+      const result = savedToolResult ?? this.toolResult(messageId, event, toolDisplays.get(event.result), fileChanges.get(event.result))
       if (result.todoList) latestTodos = result.todoList
       this.updateTask(currentTask(), result, assistantIndex + 1 + preceding)
       savedToolResult = undefined
@@ -2506,7 +2508,7 @@ export class AgentSession {
         try { saveReply(assistantEntry(checkpoint.message)) }
         catch (error) { this.noteFailure(error, 'tool-call'); throw error }
       } else {
-        let result = this.toolResult(messageId, checkpoint, toolDisplays.get(checkpoint.result))
+        let result = this.toolResult(messageId, checkpoint, toolDisplays.get(checkpoint.result), fileChanges.get(checkpoint.result))
         const waiter = [...this.questionWaiters.values()].find(({ batch }) => batch.assistantMessageId === messageId
           && batch.toolCallId === checkpoint.result.toolCallId)
         const matches = checkpoint.result.toolName === MCP_TOOL_SEARCH_NAME && !checkpoint.result.isError
@@ -2591,6 +2593,7 @@ export class AgentSession {
       }
       const hooks = toolHooks(runtime, ctx, runId, tool => Boolean((tool as CodingTool | undefined)?.preserveFailure),
         (_call, details) => getFetchPresentation(details) !== undefined)
+      const rewrittenToolDetails = new WeakSet<readonly unknown[]>()
       const options: Omit<AgentRunInput, 'context'> = {
         model, reasoningEffort, tools, signal, sessionId: this.sessionId, prepareContext, finalizeContext, afterStep, beforeToolCall,
         resolveNestedTools, discoverNestedTools, saveNestedToolCheckpoint,
@@ -2599,7 +2602,11 @@ export class AgentSession {
           ...((nested || tool.prepareArguments) && !(tool.validateArguments?.(call.arguments) ?? Check(tool.parameters, call.arguments))
             && { denial: 'Tool arguments do not match the schema.' }),
         })),
-        rewriteToolResult: hooks.rewriteToolResult,
+        rewriteToolResult: async (call, result, tool, signal, details) => {
+          const rewritten = await hooks.rewriteToolResult!(call, result, tool, signal, details)
+          if (rewritten.result !== result) rewrittenToolDetails.add(details)
+          return rewritten
+        },
         finalizeToolResult: async (result, details, sourceHandled, contentRewritten) => {
           const bash = getBashCapture(details)
           const source = bash?.source
@@ -2621,6 +2628,16 @@ export class AgentSession {
             if (archive) uncommittedArchives.set(finalized, archive)
             const display = getDelegationDisplay(result, finalized, details)
             if (display !== undefined) toolDisplays.set(finalized, display)
+            if (!rewrittenToolDetails.has(details) && !finalized.isError) {
+              for (const detail of details) {
+                if (!object(detail) || typeof detail.actualPath !== 'string' || !isFileChangeResult(detail.fileChange, finalized)) continue
+                const operation = details.find(isFileOperation)
+                if (!memoryStore?.isManagedPath(detail.actualPath) && !(operation && memoryStore?.isManagedPath(operation.path))) {
+                  fileChanges.set(finalized, detail.fileChange)
+                }
+                break
+              }
+            }
             return finalized
           } finally {
             if (source) await rm(source.path, { force: true }).catch(() => {})
@@ -2741,7 +2758,7 @@ export class AgentSession {
     return decision.continue && preview(decision.entries).canContinue
   }
 
-  private toolResult(messageId: string, event: Extract<AgentEvent, { type: 'tool_result' }>, toolDisplay?: string): ConversationMessage {
+  private toolResult(messageId: string, event: Extract<AgentEvent, { type: 'tool_result' }>, toolDisplay?: string, fileChange?: FileChange): ConversationMessage {
     const fileOperation = event.details.find(isFileOperation)
     const todoList = !event.result.isError && event.result.toolName === TODO_WRITE_TOOL_NAME ? todoDetails(event.details) : undefined
     return {
@@ -2749,6 +2766,7 @@ export class AgentSession {
         ...(event.actualArguments && { actualArguments: event.actualArguments }) }, message: event.result,
       ...(event.result.isError && (event.errorCode === 'interrupted' || event.errorCode === 'permission_denied' || event.errorCode === 'hook_blocked') && { toolErrorCode: event.errorCode }),
       ...(fileOperation && { fileOperation }),
+      ...(fileChange && !event.result.isError && !event.errorCode && { fileChange }),
       ...(todoList && { todoList }),
       ...(toolDisplay !== undefined && { toolDisplay }),
     }

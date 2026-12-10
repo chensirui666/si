@@ -354,3 +354,31 @@ it('子任务更新替换状态和显示输出，保留原工具回执并拒绝�
   expect(next.state.snapshot).toMatchObject({ seq: 1, messages: [assistant, receipt], subagents: change.subagents, delegationOutputs: change.delegationOutputs })
   expect(update({ ...change, delegationOutputs: [{ ...change.delegationOutputs[0], contentIndex: -1 }] }).resubscribe).toBe(true)
 })
+
+it('keeps the conversation and strips malformed file changes from snapshots and live results', () => {
+  const target = { sessionId, subscriptionId: 'current' }
+  const apply = (state: Parameters<typeof applyFrame>[0], frame: unknown) => applyFrame(state, { ...target, ...(frame as object) }, 'current')
+  const assistant = { id: 'a', message: { role: 'assistant', api: 'openai-completions', provider: 'deepseek', model: 'deepseek-flash',
+    timestamp: 1, stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'call', name: 'write', arguments: { path: 'a' } }] } }
+  const fileChange = { operation: 'create', displayPath: 'a', key: '/tmp/a', added: 1, removed: 0, truncated: false,
+    hunks: [{ oldStart: 1, newStart: 1, lines: ['+one'] }] }
+  const result = { id: 'r', toolCall: { assistantMessageId: 'a', contentIndex: 0 }, fileChange, message: {
+    role: 'toolResult', toolCallId: 'call', toolName: 'write', timestamp: 2, isError: false, content: [{ type: 'text', text: 'Wrote a' }],
+  } }
+  const messages = [assistant, result]
+  expect(apply(initialState, { type: 'snapshot', snapshot: { ...empty, messages } }).state.snapshot?.messages).toEqual(messages)
+  const corrupt = { ...result, fileChange: { ...fileChange, hunks: [{ oldStart: '1', lines: [] }] } }
+  const loaded = apply(initialState, { type: 'snapshot', snapshot: { ...empty, messages: [assistant, corrupt] } })
+  expect(loaded.state.snapshot?.messages).toHaveLength(2)
+  expect(loaded.state.snapshot?.messages[1]).not.toHaveProperty('fileChange')
+  expect(corrupt).toHaveProperty('fileChange')
+
+  const running = { kind: 'task', runId: 'u', assistantMessageId: 'a', phase: 'tools', activeTools: [result.toolCall] }
+  const user = { id: 'u', message: { role: 'user', content: 'Write a file', timestamp: 0 } }
+  const live = apply(initialState, { type: 'snapshot', snapshot: { ...empty, running, messages: [user, assistant] } }).state
+  const update = { seq: 1, change: { type: 'task', running: null, messageIndex: 2, message: corrupt } }
+  const received = apply(live, { type: 'update', update })
+  expect(received.resubscribe).toBe(false)
+  expect(received.state.snapshot?.messages).toHaveLength(3)
+  expect(received.state.snapshot?.messages[2]).not.toHaveProperty('fileChange')
+})

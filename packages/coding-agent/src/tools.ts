@@ -180,6 +180,9 @@ function executable<Schema extends TSchema>(
         if (!Check(declaration.parameters, args)) throw new Error(`${declaration.name} arguments do not match the schema`)
         return await execute(args, { cwd, signal, recordDetails, registerExecution, startExecution,
           ...(fileKind && { recordFileOperation: path => recordDetails({ kind: fileKind, path }) }),
+          ...(fileKind === 'modified' && nestedToolCallId === undefined && {
+            recordFileChange: (fileChange, actualPath) => recordDetails({ fileChange, actualPath }),
+          }),
           ...(retainOutput && { recordOutputFile: {
             nested: nestedToolCallId !== undefined,
             record: capture => recordDetails(markBashCapture(capture)),
