@@ -1,5 +1,4 @@
-import { FilePenLineIcon } from 'lucide-react'
-import { FileChangeStats, FileDiff } from './FileDiff'
+import { FileChangeIcon, FileChangePath, FileChangeStats, FileDiff } from './FileDiff'
 import { useTranslation } from 'react-i18next'
 import { assistantErrorText, NoticeText } from '../i18n/messages'
 import { useRef, useState, type ReactElement, type ReactNode } from 'react'
@@ -74,16 +73,22 @@ function ToolBlock({ block, argumentsText, running, executing, result, completed
   const state: ToolState = nested ? nestedStates[nested.status] : outcome ? ['permission_denied', 'hook_blocked'].includes(result?.toolErrorCode ?? '') ? 'denied'
     : result?.toolErrorCode === 'interrupted' ? 'stopped' : outcome.isError ? 'error' : 'ok'
     : executing ? 'running' : unknown ? 'unknown' : stopped ? 'stopped' : failure ? 'error' : running ? 'preparing' : 'error'
-  const change = state === 'ok' && !nested && (block.name === 'edit' || block.name === 'write') ? result?.fileChange : undefined
+  const fileTool = block.name === 'edit' || block.name === 'write'
+  const successfulFileTool = state === 'ok' && !nested && fileTool
+  const change = successfulFileTool ? result?.fileChange : undefined
+  const filePath = change?.displayPath ?? label
   const output = nested?.resultPreview ?? completedOutput ?? outcome?.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n')
   const reason = output !== undefined || state === 'preparing' || state === 'running' ? undefined
     : state === 'unknown' ? t('tool.noSavedResult')
     : state === 'stopped' ? t('tool.cancelled')
     : failure ?? t('tool.noResult')
-  return <details className="tool-block" onToggle={event => setExpanded(event.currentTarget.open)}>
-    <summary>
-      {change && <FilePenLineIcon className="file-change-icon" aria-hidden="true" />}
-      <span className="process-preview" title={change?.displayPath}>{action}{(change?.displayPath ?? label) && ` · ${change?.displayPath ?? label}`}</span>
+  return <details className={successfulFileTool ? 'tool-block file-change-tool' : 'tool-block'} onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary aria-expanded={successfulFileTool ? expanded : undefined}>
+      {fileTool && <FileChangeIcon operation={change?.operation ?? (block.name === 'edit' ? 'edit' : 'overwrite')} />}
+      {successfulFileTool ? <>
+        <span className="file-change-tool-action">{action}</span>
+        {filePath && <FileChangePath path={filePath} />}
+      </> : <span className="process-preview">{action}{label && ` · ${label}`}</span>}
       {change?.added !== undefined && <FileChangeStats added={change.added} removed={change.removed} />}
       <span className="tool-status" data-state={state} data-result={state === 'ok' ? 'success' : state === 'error' ? 'failure' : undefined}>{t(`tool.status.${state}`)}</span>
     </summary>

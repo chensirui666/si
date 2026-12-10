@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, expect } from './chinese-fixture'
@@ -11,7 +11,12 @@ test('文件改动在本轮汇总和执行过程中可展开，刷新恢复，�
   const provider = await startModelServer()
   let backend: Awaited<ReturnType<typeof startBackend>> | undefined
   try {
-    await writeFile(join(directory, 'notes.txt'), 'header\nold line\nfooter\n')
+    await mkdir(join(directory, 'docs'))
+    const notePath = 'docs/notes.txt'
+    const contextLines = Array.from({ length: 12 }, (_, index) => `context ${index + 1}`)
+    const original = ['header', 'old line', ...contextLines, 'old tail', 'footer', ''].join('\n')
+    const finalNote = ['header', 'new line', ...contextLines, 'new tail', 'updated footer', ''].join('\n')
+    await writeFile(join(directory, notePath), original)
     backend = await startBackend(secretPath, 0, provider.baseURL)
     const observed = observe(page)
     await authorize(page, backend.result.authUrl)
@@ -31,38 +36,68 @@ test('文件改动在本轮汇总和执行过程中可展开，刷新恢复，�
     await send('编辑 notes.txt 并新建 report.txt')
     const first = await request(1)
     first.delta({ role: 'assistant', tool_calls: [
-      { index: 0, id: 'read-note', type: 'function', function: { name: 'read', arguments: '{"path":"notes.txt","limit":1}' } },
-      { index: 1, id: 'edit-note', type: 'function', function: { name: 'edit', arguments: '{"path":"notes.txt","edits":[{"oldText":"old line","newText":"new line"}]}' } },
-      { index: 2, id: 'write-report', type: 'function', function: { name: 'write', arguments: '{"path":"report.txt","content":"created line\\n"}' } },
+      { index: 0, id: 'read-note', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: notePath, limit: 1 }) } },
+      { index: 1, id: 'edit-note', type: 'function', function: { name: 'edit', arguments: JSON.stringify({
+        path: notePath, edits: [{ oldText: 'old line', newText: 'new line' }, { oldText: 'old tail', newText: 'new tail' }],
+      }) } },
+      { index: 2, id: 'overwrite-note', type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: notePath, content: finalNote }) } },
+      { index: 3, id: 'write-report', type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: 'report.txt', content: 'created line\n' }) } },
     ] })
     first.finish('tool_calls')
     const second = await request(2)
-    expect(await readFile(join(directory, 'notes.txt'), 'utf8')).toBe('header\nnew line\nfooter\n')
+    expect(await readFile(join(directory, notePath), 'utf8')).toBe(finalNote)
     expect(await readFile(join(directory, 'report.txt'), 'utf8')).toBe('created line\n')
     await expect.poll(() => observed.updates.flatMap(({ update }) =>
       update.change.type === 'task' && update.change.message?.fileChange ? [update.change.message.fileChange.operation] : []))
-      .toEqual(['edit', 'create'])
+      .toEqual(['edit', 'overwrite', 'create'])
     await expect(summary).toHaveCount(0)
     second.delta({ role: 'assistant', content: '两个文件已处理。' })
     second.finish()
     await expect(summary).toBeVisible()
+    await expect(summary.locator('.file-changes-heading .file-change-stats')).toHaveText('+4 -3')
     const edited = summary.locator('.file-change-entry').filter({ hasText: 'notes.txt' })
-    await edited.locator('summary').click()
+    await expect(edited.locator('summary .file-change-name')).toHaveText('notes.txt')
+    await expect(edited.locator('summary .file-change-directory')).toHaveText('docs')
+    await expect(edited.locator('summary .file-change-icon')).toHaveAttribute('class', /lucide-file-pen-line/)
+    await edited.locator('summary').press('Enter')
+    await expect(edited.locator('summary')).toHaveAttribute('aria-expanded', 'true')
+    await expect(edited.locator('.file-diff-header .file-change-path')).toHaveCount(0)
+    await expect(edited.getByRole('button', { name: '复制差异' })).toBeVisible()
     await expect(edited.getByText('new line', { exact: true })).toBeVisible()
-    await expect(edited.locator('.file-diff-row[data-kind="+"]')).toHaveText('2+new line')
+    const editSections = edited.locator('.file-diff-section-title')
+    await expect(editSections).toHaveText(['第 1 次修改 · 编辑', '第 2 次修改 · 写入'])
+    await expect(editSections.last().locator('.file-change-icon')).toHaveAttribute('class', /lucide-file-plus/)
+    await expect(edited.locator('.file-diff-omission')).toHaveText('已省略 6 行未改动代码')
+    await expect(edited.locator('.file-diff-row[data-kind="+"]')).toHaveText(['2+new line', '15+new tail', '16+updated footer'])
 
     const process = list.locator('.process-group').filter({ hasText: 'notes.txt' })
     await process.locator(':scope > summary').click()
-    const tool = process.locator('.tool-block').filter({ hasText: '编辑 · notes.txt' })
-    await expect(tool.locator('.file-change-stats')).toHaveText('+1 -1')
+    const noteTools = process.locator('.file-change-tool').filter({ has: page.locator('summary .file-change-name', { hasText: 'notes.txt' }) })
+    const tool = noteTools.filter({ has: page.getByText('编辑', { exact: true }) })
+    await expect(tool.locator('summary .file-change-stats')).toHaveText('+2 -2')
     await tool.locator('summary').click()
     await expect(tool.getByText('old line', { exact: true })).toBeVisible()
+    await expect(tool.locator('.file-diff-omission')).toHaveText('已省略 6 行未改动代码')
+    await expect(tool.locator('.file-diff-section-title')).toHaveCount(0)
+    const overwriteTool = noteTools.filter({ has: page.getByText('写入', { exact: true }) })
+    await expect(overwriteTool.locator('summary .file-change-icon')).toHaveAttribute('class', /lucide-file-plus/)
+    await overwriteTool.locator('summary').click()
+    await expect(overwriteTool.locator('.file-diff-header .file-change-icon')).toHaveAttribute('class', /lucide-file-plus/)
+    const createdTool = process.locator('.file-change-tool').filter({ has: page.locator('summary .file-change-name', { hasText: 'report.txt' }) })
+    await expect(createdTool.locator('summary .file-change-stats')).toHaveText('+1')
+    await expect(createdTool.locator('summary .file-change-icon')).toHaveAttribute('class', /lucide-file-plus/)
+    await createdTool.locator('summary').click()
+    await expect(createdTool.getByText('新建', { exact: true })).toBeVisible()
+    await expect(createdTool.getByRole('button', { name: '复制差异' })).toBeVisible()
 
     const snapshots = observed.snapshots.length
     await page.reload()
     await ready(page, observed, snapshots, false)
     await expect(summary).toBeVisible()
-    await summary.locator('summary').filter({ hasText: 'report.txt' }).click()
+    const createdRow = summary.locator('summary').filter({ hasText: 'report.txt' })
+    await expect(createdRow.locator('.file-change-stats')).toHaveText('+1')
+    await expect(createdRow.locator('.file-change-icon')).toHaveAttribute('class', /lucide-file-plus/)
+    await createdRow.click()
     await expect(summary.getByText('created line', { exact: true })).toBeVisible()
 
     const port = Number(new URL(backend.result.url).port)

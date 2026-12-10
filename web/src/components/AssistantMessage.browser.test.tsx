@@ -147,38 +147,80 @@ test('Code Mode 的子调用在重挂载后保留独立状态和详情', async (
   await expect(children.nth(1)).not.toHaveAttribute('open', '')
 })
 
-test('成功的文件工具行按需显示差异并复制折叠内容和截断提示', async ({ mount, page, context }) => {
+test('文件工具行显示轻量差异，键盘可折叠并复制全部已保存行', async ({ mount, page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-  const call = { type: 'toolCall' as const, id: 'edit', name: 'edit', arguments: { path: 'note.txt' } }
+  await page.setViewportSize({ width: 390, height: 700 })
+  await page.clock.install()
+  const directory = 'src/' + 'long-directory/'.repeat(8) + 'components'
+  const path = directory + '/note.txt'
+  const call = { type: 'toolCall' as const, id: 'edit', name: 'edit', arguments: { path } }
   const messages = [{ id: 'a', message: { ...base, stopReason: 'toolUse' as const, content: [call] } }]
-  const fileChange = { operation: 'edit' as const, displayPath: 'note.txt', key: '/work/note.txt', added: 2, removed: 1, truncated: true,
+  const fileChange = { operation: 'edit' as const, displayPath: path, key: '/work/note.txt', added: 2, removed: 1, truncated: true,
     hunks: [{ oldStart: 5, newStart: 5, lines: ['-old', '+new', ...Array.from({ length: 30 }, (_, index) => ' context-' + index)] },
-      { oldStart: 90, newStart: 90, lines: ['+tail'] }] }
+      { oldStart: 904, newStart: 904, lines: ['+tail'] }] }
   const result = { id: 'r', toolCall: { assistantMessageId: 'a', contentIndex: 0 }, fileChange, message: { role: 'toolResult' as const, toolName: 'edit', toolCallId: 'edit',
     timestamp: 2, isError: false, content: [{ type: 'text' as const, text: 'Edited note.txt' }] } }
   const component = await mount(<MessageList messages={[...messages, result]} />)
   await component.getByText('执行过程').click()
-  const tool = component.locator('.tool-block')
-  await expect(tool.locator('.file-change-stats')).toHaveText('+2 -1')
+  const tool = component.locator('.file-change-tool')
+  const toolSummary = tool.locator('summary')
+  await toolSummary.hover()
+  await expect(toolSummary).toHaveCSS('background-color', 'rgb(245, 245, 243)')
+  await expect(toolSummary.locator('.file-change-stats')).toHaveText('+2 -1')
+  await expect(toolSummary.locator('.file-change-icon')).toHaveAttribute('class', /lucide-file-pen-line/)
+  await expect(toolSummary.locator('.file-change-name')).toHaveText('note.txt')
+  const toolDirectory = toolSummary.locator('.file-change-directory')
+  await expect(toolDirectory).toHaveText(directory)
+  expect(await toolDirectory.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
   await expect(tool.locator('.file-diff')).toHaveCount(0)
-  await tool.locator('summary').click()
-  await expect(tool.locator('.file-diff-row[data-kind="-"]').first()).toHaveText('5-old')
+  await toolSummary.press('Enter')
+  await expect(toolSummary).toHaveAttribute('aria-expanded', 'true')
+  await expect(tool.locator('.file-diff-header .file-change-name')).toHaveText('note.txt')
+  await expect(tool.locator('.file-diff-header .file-change-icon')).toHaveAttribute('class', /lucide-file-pen-line/)
+  await expect(tool.locator('.file-diff-section-title')).toHaveCount(0)
+  await expect(tool.locator('.file-diff-lines')).toHaveCSS('--file-diff-number-width', '3ch')
+  await expect(tool.locator('.file-diff-row')).toHaveCount(16)
+  await expect(tool.locator('.file-diff-body')).toHaveAttribute('data-folded', 'true')
+  const removed = tool.locator('.file-diff-row[data-kind="-"]').first()
+  const added = tool.locator('.file-diff-row[data-kind="+"]').first()
+  await expect(removed).toHaveText('5-old')
+  await expect(removed.locator('code')).toHaveCSS('color', 'rgb(54, 31, 30)')
+  await expect(removed).toHaveCSS('border-left-color', 'rgb(220, 76, 66)')
+  await expect(added.locator('code')).toHaveCSS('color', 'rgb(28, 43, 33)')
+  await expect(added).toHaveCSS('border-left-color', 'rgb(34, 160, 85)')
+  await expect(added.locator('code')).toHaveCSS('font-size', '12.5px')
+  await expect(added.locator('code')).toHaveCSS('line-height', '20px')
   await expect(tool.getByText('仅展示部分变更')).toBeVisible()
   await expect(tool.getByText('tail', { exact: true })).toHaveCount(0)
-  await tool.getByRole('button', { name: '复制', exact: true }).click()
-  await expect(tool.getByRole('button', { name: '已复制' })).toBeVisible()
+  const copy = tool.getByRole('button', { name: '复制差异', exact: true })
+  await expect(copy).toHaveText('')
+  await copy.press('Enter')
+  await expect(tool.getByRole('button', { name: '已复制差异' })).toBeVisible()
+  await expect(tool.getByRole('status')).toHaveText('已复制差异')
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('+tail\n[仅展示部分变更]')
-  await tool.getByRole('button', { name: '展开全部' }).click()
+  await page.clock.runFor(1500)
+  await expect(copy).toBeVisible()
+  await expect(tool.getByRole('status')).toBeEmpty()
+  const expand = tool.getByRole('button', { name: '展开其余 18 行' })
+  await expect(expand).toHaveAttribute('aria-expanded', 'false')
+  await expand.press('Enter')
   await expect(tool.getByText('tail', { exact: true })).toBeVisible()
-  await expect(tool.getByText('⋯', { exact: true })).toBeVisible()
-  await tool.getByRole('button', { name: '收起对比' }).click()
+  const omission = tool.getByText('已省略 868 行未改动代码', { exact: true })
+  await expect(omission).toBeVisible()
+  await expect(omission).toHaveCSS('border-top-style', 'dashed')
+  await expect(omission).toHaveCSS('border-bottom-style', 'dashed')
+  await expect(omission).toHaveCSS('text-align', 'center')
+  const collapse = tool.getByRole('button', { name: '收起', exact: true })
+  await expect(collapse).toHaveAttribute('aria-expanded', 'true')
+  await collapse.press('Space')
   await expect(tool.getByText('tail', { exact: true })).toHaveCount(0)
   await component.update(<MessageList messages={[...messages, { ...result, message: { ...result.message, isError: true } }]} />)
-  await expect(tool.locator('.file-change-stats')).toHaveCount(0)
-  await expect(tool.locator('.tool-details')).toBeVisible()
+  await expect(component.locator('.tool-block .file-change-stats')).toHaveCount(0)
+  await expect(component.locator('.tool-details')).toBeVisible()
 })
 
-test('汇总按任务归并插话两侧的编辑，只在最新任务结束后展示一次', async ({ mount }) => {
+test('汇总按任务归并插话两侧的编辑，在一个内嵌代码区显示并复制', async ({ mount, page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   const run = (id: string, status: RunRecord['status']): RunRecord => ({
     id, sessionId: 'session', clientMessageId: id, modelId: base.model, kind: 'task', status, startedAt: 1,
     ...(status !== 'running' && { finishedAt: 2 }),
@@ -189,18 +231,21 @@ test('汇总按任务归并插话两侧的编辑，只在最新任务结束后�
   const reply = (id: string, text: string): ConversationMessage => ({
     id, message: { ...base, stopReason: 'stop', content: [{ type: 'text', text }] },
   })
-  const edit = (id: string, path: string, key: string, line: number): ConversationMessage[] => [{
-    id, message: { ...base, stopReason: 'toolUse', content: [{ type: 'toolCall', id, name: 'edit', arguments: { path } }] },
-  }, {
-    id: id + '-result', toolCall: { assistantMessageId: id, contentIndex: 0 },
-    message: { role: 'toolResult', toolCallId: id, toolName: 'edit', isError: false, timestamp: 2, content: [{ type: 'text', text: 'Edited' }] },
-    fileChange: { operation: 'edit', displayPath: path, key, added: 1, removed: 1, truncated: false,
-      hunks: [{ oldStart: line, newStart: line, lines: ['-old-' + id, '+new-' + id] }] },
-  }]
+  const mutation = (id: string, path: string, key: string, line: number, operation: 'edit' | 'overwrite' = 'edit'): ConversationMessage[] => {
+    const name = operation === 'edit' ? 'edit' : 'write'
+    return [{
+      id, message: { ...base, stopReason: 'toolUse', content: [{ type: 'toolCall', id, name, arguments: { path } }] },
+    }, {
+      id: id + '-result', toolCall: { assistantMessageId: id, contentIndex: 0 },
+      message: { role: 'toolResult', toolCallId: id, toolName: name, isError: false, timestamp: 2, content: [{ type: 'text', text: 'Updated' }] },
+      fileChange: { operation, displayPath: path, key, added: 1, removed: 1, truncated: false,
+        hunks: [{ oldStart: line, newStart: line, lines: ['-old-' + id, '+new-' + id] }] },
+    }]
+  }
   const messages = [
-    user('previous'), ...edit('old-tool', 'previous.txt', 'previous', 1), reply('old-answer', '上一轮回答'),
-    user('current'), ...edit('first-tool', 'note.txt', 'canonical', 4),
-    user('补充一点', 'current'), ...edit('second-tool', 'alias.txt', 'canonical', 34), reply('final', '本轮最后答复'),
+    user('previous'), ...mutation('old-tool', 'previous.txt', 'previous', 1), reply('old-answer', '上一轮回答'),
+    user('current'), ...mutation('first-tool', 'src/note.txt', 'canonical', 4),
+    user('补充一点', 'current'), ...mutation('second-tool', 'alias.txt', 'canonical', 34, 'overwrite'), reply('final', '本轮最后答复'),
   ]
   const running: RunningState = { kind: 'task', runId: 'current', assistantMessageId: 'final', phase: 'model', activeTools: [] }
   const previous = run('previous', 'completed')
@@ -211,10 +256,29 @@ test('汇总按任务归并插话两侧的编辑，只在最新任务结束后�
   await component.update(<MessageList messages={messages} runs={finished} />)
   await expect(summary).toBeVisible()
   await expect(component.getByRole('listitem').filter({ hasText: '本轮最后答复' }).getByRole('region', { name: '已编辑 1 个文件' })).toHaveCount(1)
-  await expect(summary.locator('.file-change-stats')).toHaveText('+2 -2')
-  await summary.locator('summary').click()
+  await expect(summary.locator('.file-changes-heading .file-change-stats')).toHaveText('+2 -2')
+  const fileRow = summary.locator('summary')
+  await expect(fileRow.locator('.file-change-stats')).toHaveText('+2 -2')
+  await expect(fileRow.locator('.file-change-name')).toHaveText('note.txt')
+  await expect(fileRow.locator('.file-change-directory')).toHaveText('src')
+  await expect(fileRow.locator('.file-change-icon')).toHaveAttribute('class', /lucide-file-pen-line/)
+  await fileRow.press('Enter')
+  await expect(fileRow).toHaveAttribute('aria-expanded', 'true')
+  await expect(summary.getByRole('region', { name: '文件对比' })).toHaveCount(1)
+  const titles = summary.locator('.file-diff-section-title')
+  await expect(titles).toHaveText(['第 1 次修改 · 编辑', '第 2 次修改 · 写入'])
+  await expect(titles.first()).toHaveCSS('border-top-style', 'solid')
+  await expect(titles.last()).toHaveCSS('border-bottom-style', 'solid')
+  await expect(titles.first().locator('.file-change-icon')).toHaveAttribute('class', /lucide-file-pen-line/)
+  await expect(titles.last().locator('.file-change-icon')).toHaveAttribute('class', /lucide-file-plus/)
+  await expect(summary.locator('.file-diff-omission')).toHaveCount(0)
+  await expect(summary.locator('.file-diff-header .file-change-path')).toHaveCount(0)
   await expect(summary.locator('.file-diff-row[data-kind="+"]')).toHaveText(['4+new-first-tool', '34+new-second-tool'])
-  await summary.locator('summary').click()
+  await summary.getByRole('button', { name: '复制差异' }).click()
+  await expect(summary.getByRole('status')).toHaveText('已复制差异')
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('+new-first-tool\n\n@@ -34,1 +34,1 @@\n-old-second-tool\n+new-second-tool')
+  await fileRow.press('Space')
+  await expect(fileRow).toHaveAttribute('aria-expanded', 'false')
   await expect(summary.locator('.file-diff')).toHaveCount(0)
 
   const submission = { kind: 'message' as const, sessionId: 'session', modelId: base.model }
@@ -236,6 +300,7 @@ test('运行中、旧记录和无统计的文件工具不显示新增删除行�
   const user: ConversationMessage = { id: 'u', message: { role: 'user', content: 'Write', timestamp: 1 } }
   const component = await mount(<MessageList messages={[user, ...messages]} running={running} />)
   const tool = component.locator('.tool-block')
+  await expect(tool.locator('summary .file-change-icon')).toHaveAttribute('class', /lucide-file-plus/)
   await expect(tool.locator('.file-change-stats')).toHaveCount(0)
   const result: ConversationMessage = { id: 'r', toolCall: { assistantMessageId: 'a', contentIndex: 0 }, message: { role: 'toolResult', toolName: 'write', toolCallId: 'write',
     timestamp: 2, isError: false, content: [{ type: 'text', text: 'Wrote large.txt' }] } }
@@ -247,5 +312,6 @@ test('运行中、旧记录和无统计的文件工具不显示新增删除行�
   await expect(tool.locator('.file-change-stats')).toHaveCount(0)
   await component.update(rendered({ ...result, fileChange: { operation: 'overwrite', displayPath: 'large.txt', key: 'large', omittedReason: 'budget' } }))
   await expect(tool.getByText('改动过大，未生成对比')).toBeVisible()
+  await expect(tool.locator('.file-diff-header .file-change-icon')).toHaveAttribute('class', /lucide-file-plus/)
   await expect(tool.locator('.file-change-stats')).toHaveCount(0)
 })
