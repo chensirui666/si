@@ -1,10 +1,11 @@
 import { StrictMode, type ComponentProps } from 'react'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InteractionState, SubmitMessageResult } from '@agent-learning/server/protocol'
 import type { ChatState, Subscribe } from '../chat/state'
 import { ChatPage as Page } from './ChatPage'
 import { draftKey, recentSessionKey } from '../chat/drafts'
+import { i18n } from '../i18n/copy'
 import { RequestError } from '../i18n/messages'
 import * as client from '../chat/client'
 
@@ -86,8 +87,50 @@ describe('ChatPage', () => {
   })
 })
 
-const missing = { models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'missing' as const } }] }
-const configured = { models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 65_536 }], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'configured' as const } }], defaultSelection: { provider: 'deepseek', modelId: 'deepseek-flash' } }
+it('recovers an OAuth login before the chat socket opens and reconciles it after reconnect', async () => {
+  const loginId = 'saved-oauth-login'
+  sessionStorage.setItem('model-oauth-login-id', loginId)
+  const sockets: FixtureSocket[] = []
+  class FixtureSocket extends EventTarget {
+    readyState = 0
+    sent: unknown[] = []
+    constructor() { super(); sockets.push(this) }
+    send(payload: string) { this.sent.push(JSON.parse(payload)) }
+    open() { this.readyState = 1; this.dispatchEvent(new Event('open')) }
+    close() { this.readyState = 3; this.dispatchEvent(new Event('close')) }
+    frame(value: unknown) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(value) })) }
+  }
+  const state = { loginId, providerId: 'openai-codex', version: 1, status: 'waiting' }
+  const fetch = vi.fn(async (url: string) => url === `/api/oauth/${loginId}` ? Response.json(state) : Response.json({}, { status: 404 }))
+  vi.stubGlobal('WebSocket', FixtureSocket)
+  vi.stubGlobal('fetch', fetch)
+  const reads = () => fetch.mock.calls.filter(([url]) => url === `/api/oauth/${loginId}`).length
+  const frame = { type: 'subscribe_model_oauth', loginId }
+  const view = render(<ChatPage getWorkspaces={getEmptyWorkspaces} getModels={async () => missing} />)
+  try {
+    await screen.findByText('正在等待授权')
+    expect(sockets[0].sent).toEqual([])
+    expect(reads()).toBe(1)
+    await act(async () => sockets[0].open())
+    expect(sockets[0].sent).toContainEqual(frame)
+    expect(reads()).toBe(2)
+    await act(async () => {
+      sockets[0].close()
+      window.dispatchEvent(new Event('online'))
+      sockets[1].open()
+    })
+    expect(sockets[1].sent).toContainEqual(frame)
+    expect(reads()).toBe(3)
+    await act(async () => sockets[1].frame({ type: 'model_oauth_state', loginId, state: { ...state, version: 2, status: 'done' } }))
+    expect(await within(screen.getByRole('dialog')).findByText('登录成功。')).toBeVisible()
+  } finally {
+    view.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+const missing = { configVersion: 'test-version', models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', kind: 'builtin' as const, authMethods: ['api_key' as const], status: { state: 'missing' as const } }] }
+const configured = { configVersion: 'test-version', models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 65_536 }], providers: [{ id: 'deepseek', name: 'DeepSeek', kind: 'builtin' as const, authMethods: ['api_key' as const], authType: 'api_key' as const, authSource: 'file' as const, status: { state: 'configured' as const } }], defaultSelection: { provider: 'deepseek', modelId: 'deepseek-flash' } }
 
 const runningState = (id = 'user-1'): TestState => ({ connection: 'ready', slow: false, error: null, snapshot: {
   ...empty, seq: 1, running: { kind: 'task' as const, runId: id, assistantMessageId: 'answer', phase: 'model', activeTools: [] },
@@ -183,17 +226,32 @@ it('查询模型并响应配置通知与重连，旧查询不能覆盖新配置�
 
 it('区分查询网络失败和本地配置错误，错误时仍可打开设置', async () => {
   const getModels = vi.fn().mockRejectedValueOnce(new Error('网络请求失败，请检查连接后重试'))
-    .mockResolvedValue({ models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'error', message: '模型文件格式错误' } }] })
+    .mockResolvedValue({ configVersion: 'test-version', models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', kind: 'builtin' as const, authMethods: ['api_key' as const], status: { state: 'error', message: '模型文件格式错误' } }] })
   const source = controlled()
   render(<ChatPage getWorkspaces={getEmptyWorkspaces} subscribe={source.subscribe} getModels={getModels} />)
   expect(await screen.findByText('网络请求失败，请检查连接后重试')).toBeVisible()
   source.emit({ connection: 'disconnected', snapshot: empty, slow: false, error: null })
   await act(async () => { source.emit({ connection: 'ready', snapshot: empty, slow: false, error: null }) })
-  expect(await screen.findByText('模型文件格式错误')).toBeVisible()
+  expect(await screen.findByText('无法读取或验证模型提供方的凭据，请检查模型设置。')).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: '设置' }))
   expect(await screen.findByRole('dialog', { name: '设置' })).toBeVisible()
 })
 
+it.each([
+  ['zh-CN', 'Unable to read or check provider credentials.', '无法读取或验证模型提供方的凭据，请检查模型设置。'],
+  ['en', '目录凭据检查失败', 'Could not read or verify the model provider’s credentials. Check model settings.'],
+])('localizes the provider status on the chat page in %s', async (lang, detail, message) => {
+  try {
+    await act(() => i18n.changeLanguage(lang))
+    const source = controlled()
+    const getModels = async () => ({ ...missing, providers: [{ ...missing.providers[0],
+      status: { state: 'error' as const, message: detail } }] })
+    render(<ChatPage getWorkspaces={getEmptyWorkspaces} subscribe={source.subscribe} getModels={getModels} />)
+    source.emit({ connection: 'ready', snapshot: empty, slow: false, error: null })
+    await waitFor(() => expect(screen.getByText(message)).toBeVisible())
+    expect(screen.queryByText(detail)).not.toBeInTheDocument()
+  } finally { await act(() => i18n.changeLanguage('zh-CN')) }
+})
 
 it('晚到的配置保存结果后重新查询当前文件，避免恢复旧模型状态', async () => {
   let resolveSave: (value: typeof configured) => void = () => {}
@@ -208,7 +266,7 @@ it('晚到的配置保存结果后重新查询当前文件，避免恢复旧模�
     fireEvent.click(screen.getByRole('button', { name: '添加提供方' }))
     fireEvent.keyDown(screen.getByRole('combobox', { name: '提供方' }), { key: 'Enter' })
     fireEvent.click(screen.getByRole('option', { name: 'DeepSeek' }))
-    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'delayed-save-key' } })
+    fireEvent.change(screen.getByLabelText('API 密钥'), { target: { value: 'delayed-save-key' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await act(async () => { resolveSave(configured) })
     expect(getModels).toHaveBeenCalledTimes(2)
@@ -876,4 +934,41 @@ it('刷新与扩展回执后保留保存失败，收到保存回执才清除并�
   render(app)
   await act(async () => { source.emit(idle) })
   expect(screen.queryByText('磁盘空间不足', { exact: true })).not.toBeInTheDocument()
+})
+
+it.each([
+  ['deleted custom model', { provider: 'removed', modelId: 'old' }, '当前模型不可用，请重新选择。'],
+  ['legacy zai mapping', { provider: 'zai', modelId: 'same-name' }, '此会话使用旧的提供方映射，请重新选择模型后继续。'],
+  ['removed reasoning effort', { provider: 'deepseek', modelId: 'deepseek-flash', reasoningEffort: 'max' as const }, '当前模型不可用，请重新选择。'],
+] as const)('keeps history and blocks the composer until reselection for %s', async (_case, modelSelection, message) => {
+  const source = controlled()
+  const getModels = async () => ({ ...configured,
+    models: [...configured.models, { ...configured.models[0], provider: 'zai', id: 'same-name', name: 'Native zai' }] })
+  const submitMessage = vi.fn<NonNullable<ComponentProps<typeof Page>['submitMessage']>>().mockImplementation(async request => ({
+    kind: 'message', sessionId, clientMessageId: request.clientMessageId, userMessageId: 'saved', acceptedSeq: 3,
+  }))
+  render(<ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={getModels} submitMessage={submitMessage} />)
+  const history = [{ id: 'old', message: { role: 'user' as const, content: '已有历史', timestamp: 1 } }]
+  await act(async () => source.emit({ connection: 'ready', slow: false, error: null,
+    snapshot: { ...empty, seq: 1, modelSelection, messages: history } }))
+  expect(await screen.findByText(message)).toBeVisible()
+  expect(screen.getByText('已有历史')).toBeVisible()
+  const input = screen.getByRole('textbox', { name: '消息' })
+  await act(async () => {
+    input.focus()
+    fireEvent.paste(input, { clipboardData: { getData: () => '续聊草稿', types: ['text/plain'], items: [], files: [] } })
+  })
+  const send = screen.getByRole('button', { name: '发送' })
+  expect(send).toBeDisabled()
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(submitMessage).not.toHaveBeenCalled()
+  await act(async () => source.emit({ connection: 'ready', slow: false, error: null,
+    snapshot: { ...empty, seq: 2, modelSelection: { ...configured.defaultSelection, directoryVersion: 1 }, messages: history } }))
+  expect(send).toBeEnabled()
+  expect(input).toHaveTextContent('续聊草稿')
+  expect(screen.getByText('已有历史')).toBeVisible()
+  await act(async () => fireEvent.click(send))
+  expect(submitMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    sessionId, ...configured.defaultSelection, directoryVersion: 1, text: '续聊草稿',
+  }))
 })

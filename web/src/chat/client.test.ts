@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { abortMessage, deleteApiKey, getMcpServers, getModels, saveApiKey, subscribe } from './client'
+import { abortMessage, deleteApiKey, getMcpServers, getModels, saveApiKey, saveModelSelection, submitMessage, subscribe } from './client'
+import { i18n } from '../i18n/copy'
 import type { ChatState, Subscription } from './state'
 
 class Socket extends EventTarget {
@@ -16,6 +17,22 @@ class Socket extends EventTarget {
 }
 
 const sessionId = 'session-a'
+
+it('localizes model selection and submission errors in English without the backend Chinese detail', async () => {
+  try {
+    await i18n.changeLanguage('en')
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ errorCode: 'model_selection_invalid', error: '无效模型' }, { status: 400 }))
+      .mockResolvedValueOnce(Response.json({ errorCode: 'model_reselection_required', error: '请重新选择' }, { status: 400 }))
+      .mockResolvedValueOnce(Response.json({ errorCode: 'model_image_unsupported', error: '模型不支持图片' }, { status: 400 }))
+    vi.stubGlobal('fetch', fetch)
+    const selection = { provider: 'deepseek', modelId: 'deepseek-flash' }
+    await expect(saveModelSelection(selection)).rejects.toMatchObject({ message: 'Choose a valid model and reasoning level.' })
+    const request = { ...selection, sessionId, clientMessageId: 'client-message', text: 'Hello' }
+    await expect(submitMessage(request)).rejects.toMatchObject({ message: 'The selected model or reasoning level is no longer available. Choose another model or level.' })
+    await expect(submitMessage({ ...request, attachmentIds: ['fixture-image'] }))
+      .rejects.toMatchObject({ message: 'The selected model does not support images. Remove the images or choose another model.' })
+  } finally { await i18n.changeLanguage('zh-CN') }
+})
 const empty = { seq: 0, permissionMode: 'normal' as const, messages: [], running: null, compactions: [], contextUsage: null, activeContent: [] }
 
 it.each([true, false])('abort validates the target and handled=%s with same-origin credentials', async handled => {
@@ -376,7 +393,7 @@ describe('browser subscription', () => {
 
 
 describe('model configuration client', () => {
-  const missing = { models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'missing' } }] }
+  const missing = { configVersion: 'test-version', models: [], providers: [{ id: 'deepseek', name: 'DeepSeek', kind: 'builtin' as const, authMethods: ['api_key' as const], status: { state: 'missing' } }] }
   it('同源查询、保存和删除，仅保存发送本次输入', async () => {
     const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => missing })
     vi.stubGlobal('fetch', fetch)
@@ -515,4 +532,44 @@ it('压缩与普通消息按各自类型校验接收回执', async () => {
   await expect(submitMessage({ ...input, text: '普通问题' })).rejects.toMatchObject({ notice: { key: 'request.sendInvalid' } })
   fetch.mockResolvedValue({ status: 202, ok: true, json: async () => ({ kind: 'message', clientMessageId: 'draft', userMessageId: 'u', acceptedSeq: 2 }) })
   await expect(submitMessage(input)).rejects.toMatchObject({ notice: { key: 'request.sendInvalid' } })
+})
+
+it('resubscribes to the login independently of chat and ignores old or unrelated OAuth frames', () => {
+  const changed = vi.fn()
+  stop = subscribe(() => {}, changed)
+  stop.setSession(sessionId)
+  const state = vi.fn()
+  const expired = vi.fn()
+  const connected = vi.fn()
+  const loginId = 'login-one'
+  const unsubscribe = stop.subscribeModelOAuth!(loginId, state, expired, connected)
+  expect(connected).not.toHaveBeenCalled()
+  socket().open()
+  expect(connected).toHaveBeenCalledOnce()
+  expect(socket().sent).toContainEqual({ type: 'subscribe_model_oauth', loginId })
+  snapshot()
+  function update(version: number, attempt = loginId) {
+    socket().frame({ type: 'model_oauth_state', loginId: attempt,
+      state: { loginId: attempt, providerId: 'openai-codex', version, status: 'waiting' } })
+  }
+  update(2)
+  update(1)
+  update(99, 'different-login')
+  expect(state).toHaveBeenCalledTimes(1)
+  socket().close()
+  vi.advanceTimersByTime(300)
+  socket().open()
+  expect(connected).toHaveBeenCalledTimes(2)
+  expect(socket().sent).toContainEqual({ type: 'subscribe_model_oauth', loginId })
+  update(2)
+  update(3)
+  expect(state.mock.calls.map(([item]) => item.version)).toEqual([2, 3])
+  socket().frame({ type: 'models_changed' })
+  expect(changed).toHaveBeenCalledOnce()
+  socket().frame({ type: 'model_oauth_expired', loginId })
+  expect(expired).toHaveBeenCalledOnce()
+  unsubscribe()
+  expect(socket().sent).toContainEqual({ type: 'unsubscribe_model_oauth', loginId })
+  update(4)
+  expect(state).toHaveBeenCalledTimes(2)
 })

@@ -9,7 +9,7 @@ import { RequestError } from '../i18n/messages'
 const desktop = { id: 'desktop', name: 'Desktop', path: '/tmp/Desktop', available: true }
 const stardust = { id: 'stardust', name: 'Stardust', path: '/tmp/Stardust', available: true }
 const existing = { id: 'existing', workspaceId: desktop.id, name: '会话 1', createdAt: '2026-11-10T00:00:00Z' }
-const getModels = async () => ({ models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 65_536 }], providers: [{ id: 'deepseek', name: 'DeepSeek', status: { state: 'configured' as const } }], defaultSelection: { provider: 'deepseek', modelId: 'deepseek-flash' } })
+const getModels = async () => ({ configVersion: 'test-version', models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 65_536 }], providers: [{ id: 'deepseek', name: 'DeepSeek', kind: 'builtin' as const, authMethods: ['api_key' as const], authType: 'api_key' as const, authSource: 'file' as const, status: { state: 'configured' as const } }], defaultSelection: { provider: 'deepseek', modelId: 'deepseek-flash' } })
 const getDefaultPermission = async () => 'normal' as const
 const getWorkspaces = async () => ({ workspaces: [desktop, stardust] })
 const empty = { seq: 0, permissionMode: 'normal' as const, messages: [], running: null, compactions: [], contextUsage: null, activeContent: [] }

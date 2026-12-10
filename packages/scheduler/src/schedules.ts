@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { isScheduleInput } from './schedule-input.js'
-import type { ScheduledPlan, ScheduleStore } from './schedule-store.js'
+import type { ScheduledPlan, ScheduledRun, ScheduleStore } from './schedule-store.js'
 import { nextScheduleTime, parseSchedule } from './schedule-time.js'
 
 export class ScheduleError extends Error {
-  constructor(readonly status: 400 | 404, message: string) { super(message) }
+  constructor(readonly status: 400 | 404, message: string, readonly errorCode?: ScheduledRun['errorCode']) { super(message) }
 }
 
 type Owner = { sessionId: string; workspaceId: string; runId: string }

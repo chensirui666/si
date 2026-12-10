@@ -82,7 +82,7 @@ export function fixtureRequest(url: string | URL | Request | undefined, body: st
 
 type Finish = 'stop' | 'tool_calls' | 'length'
 type Usage = { prompt_tokens: number; completion_tokens: number; total_tokens: number;
-  prompt_cache_hit_tokens?: number; cache_write_tokens?: number }
+  prompt_cache_hit_tokens?: number; cache_write_tokens?: number; prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number } }
 const stopReasons: Record<Finish, string> = { stop: 'end_turn', tool_calls: 'tool_use', length: 'max_tokens' }
 export const eventStream = { headers: { 'Content-Type': 'text/event-stream' } }
 

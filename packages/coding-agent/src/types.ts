@@ -186,6 +186,7 @@ export type RunRecord = {
   modelId: string
   provider?: string
   reasoningEffort?: ModelSelection['reasoningEffort']
+  directoryVersion?: ModelSelection['directoryVersion']
   kind: 'task' | 'compaction'
   status: 'running' | 'completed' | 'failed' | 'aborted' | 'interrupted'
   startedAt: number

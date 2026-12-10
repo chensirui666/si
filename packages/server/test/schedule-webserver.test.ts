@@ -317,9 +317,9 @@ it('12、25 定时轮次复用原会话实时设置，计划只允许由手动�
   try {
     const savedRuns = db.prepare('SELECT id, run_id, submission FROM scheduled_runs ORDER BY scheduled_at').all()
     expect(savedRuns.map(row => JSON.parse(String(row.submission)))).toMatchObject([
-      { workspaceId, sessionId, modelSelection: primary, permissionMode: 'normal' },
-      { workspaceId, sessionId, modelSelection: otherSelection, permissionMode: 'read-only' },
-      { workspaceId, sessionId, modelSelection: otherSelection, permissionMode: 'read-only' },
+      { workspaceId, sessionId, modelSelection: { ...primary, directoryVersion: 1 }, permissionMode: 'normal' },
+      { workspaceId, sessionId, modelSelection: { ...otherSelection, directoryVersion: 1 }, permissionMode: 'read-only' },
+      { workspaceId, sessionId, modelSelection: { ...otherSelection, directoryVersion: 1 }, permissionMode: 'read-only' },
     ])
     const paired = db.prepare('SELECT id FROM runs WHERE session_id = ? AND client_id = ?')
     for (const row of savedRuns) expect(paired.get(sessionId, row.id!)?.id).toBe(row.run_id)

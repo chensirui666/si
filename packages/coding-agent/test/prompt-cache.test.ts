@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { completionsFixture } from './completions-fixture.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AssistantMessage, ModelContext, ModelEventStream, ModelStreamOptions, ToolCall } from '@agent-learning/model'
@@ -30,14 +31,7 @@ async function flashPayload(context: ModelContext) {
   let payload!: { system: unknown; messages: Record<string, unknown>[]; tools: Record<string, unknown>[] }
   const stream = createModelStream({ readApiKey: async () => 'fixture-key' }, { fetch: async (_url, init) => {
     payload = JSON.parse(String(init?.body))
-    const frames = [
-      { type: 'message_start', message: { id: 'fixture', type: 'message', role: 'assistant', model: 'deepseek-flash', content: [], usage: { input_tokens: 0, output_tokens: 0 } } },
-      { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
-      { type: 'message_stop' },
-    ]
-    return new Response(frames.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), {
-      headers: { 'content-type': 'text/event-stream' },
-    })
+    return completionsFixture('Done.')
   } })
   expect((await stream(findModel('deepseek-flash')!, context).result()).stopReason).toBe('stop')
   return payload
@@ -108,11 +102,11 @@ async function createFixture(options: Pick<ConstructorParameters<typeof AgentSes
     return requests[index]!
   }
   function reply(request: Awaited<ReturnType<typeof next>>, ...content: AssistantMessage['content']) {
-    request.answer({ role: 'assistant', api: 'anthropic-messages', model: selection.modelId, provider: 'deepseek',
+    request.answer({ role: 'assistant', api: 'openai-completions', model: selection.modelId, provider: 'deepseek',
       timestamp: Date.now(), content, stopReason: content.some(item => item.type === 'toolCall') ? 'toolUse' : 'stop' })
   }
   const fail = (request: Awaited<ReturnType<typeof next>>) => request.answer({
-    role: 'assistant', api: 'anthropic-messages', model: selection.modelId, provider: 'deepseek', timestamp: Date.now(),
+    role: 'assistant', api: 'openai-completions', model: selection.modelId, provider: 'deepseek', timestamp: Date.now(),
     content: [], stopReason: 'error', failure: { kind: 'internal', retryAt: Date.now() },
   })
   const readSnapshot = async () => {
@@ -240,11 +234,10 @@ it('08 reopens SQLite after saving the search batch and stopping before the cont
     await f.submit('Run the already disclosed lookup.')
     const reopened = await f.next()
     const wire = await flashPayload(reopened.context)
-    const results = wire.messages.findIndex(message => JSON.stringify(message).includes('checkpoint-search') && JSON.stringify(message).includes('tool_result'))
-    const addition = wire.messages.findIndex(message => message.role === 'system' && JSON.stringify(message).includes('tool_addition'))
-    expect(results).toBeGreaterThanOrEqual(0)
-    expect(addition).toBe(results + 1)
-    expect(wire.tools).toContainEqual(expect.objectContaining({ name: readyTool.name, defer_loading: true }))
+    expect(wire.messages.filter(message => message.role === 'tool')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool_call_id: 'checkpoint-search' }), expect.objectContaining({ tool_call_id: 'same-batch-guess' }),
+    ]))
+    expect(wire.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: readyTool.name }) }))
     f.reply(reopened, call('reopened-direct', readyTool.name, { id: 1 }))
     f.reply(await f.next(), text())
     await f.idle()
@@ -282,14 +275,11 @@ it('08 reopens an incomplete batch after an early search result and enables the 
     await f.submit('Use the lookup that was just loaded.')
     const request = await f.next()
     const wire = await flashPayload(request.context)
-    const index = wire.messages.findIndex(message => JSON.stringify(message).includes('tool_result') && JSON.stringify(message).includes('early-search'))
-    expect(index).toBeGreaterThanOrEqual(0)
-    expect(wire.messages[index].content).toMatchObject([
-      { type: 'tool_result', tool_use_id: 'early-search' },
-      { type: 'tool_result', tool_use_id: 'later-call', is_error: true },
+    const results = wire.messages.filter(message => message.role === 'tool')
+    expect(results).toMatchObject([
+      { tool_call_id: 'early-search' }, { tool_call_id: 'later-call', content: expect.stringContaining('Its outcome is unknown') },
     ])
-    expect(wire.messages[index + 1]).toMatchObject({ role: 'system', content: [{ type: 'tool_addition', tool: { name: readyTool.name } }] })
-    expect(wire.tools).toContainEqual(expect.objectContaining({ name: readyTool.name, defer_loading: true }))
+    expect(wire.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: readyTool.name }) }))
     f.reply(request, call('reopened-use', readyTool.name, { id: 1 }))
     f.reply(await f.next(), text())
     await f.idle()

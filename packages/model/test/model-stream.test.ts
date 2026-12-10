@@ -1,14 +1,18 @@
-import { once } from 'node:events'
-import { createServer, type ServerResponse } from 'node:http'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Credentials } from '@agent-learning/credentials'
+import type { AssistantMessage as PiMessage } from '@earendil-works/pi-ai'
+import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Type } from 'typebox'
+import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from 'undici'
 import * as modelApi from '../src/index.js'
 import type { ModelInfo } from '../src/index.js'
 import { parseToolArguments } from '../src/tool-arguments.js'
 
-const selected: ModelInfo = {
-  id: 'deepseek-flash', name: 'DeepSeek Flash', provider: 'deepseek', api: 'anthropic-messages', contextWindow: 1_000_000, maxTokens: 65_536,
-}
+const selected = modelApi.findModel('claude-sonnet-5-5', 'anthropic')!
 const context = { messages: [{ role: 'user' as const, content: '  你好\n第二行  ', timestamp: 1 }] }
 const credentials = { readApiKey: async () => 'test-private-key' }
 const encoder = new TextEncoder()
@@ -110,25 +114,13 @@ async function consume(stream: ReturnType<typeof modelApi.stream>) {
   return { events, result: await stream.result() }
 }
 
-afterEach(() => vi.useRealTimers())
-
-it('routes DeepSeek Flash through Messages and reports the response usage', async () => {
-  const requests: { origin: string; pathname: string; method: string | undefined }[] = []
-  const run = modelApi.createModelStream(credentials, { fetch: async (url, init) => {
-    const { origin, pathname } = new URL(String(url))
-    requests.push({ origin, pathname, method: init?.method })
-    return messagesResponse([messagesStart({ input_tokens: 12, cache_read_input_tokens: 30, cache_creation_input_tokens: 7, output_tokens: 0 }),
-      ...textFrames('hello'), ...messagesEnd('end_turn', { output_tokens: 3 })])
-  } })
-  const model = modelApi.findModel('deepseek-flash')!
-  const { result } = await consume(run(model, context))
-
-  expect(requests).toEqual([{ origin: 'https://api.deepseek.com', pathname: '/anthropic/v1/messages', method: 'POST' }])
-  expect(model.api).toBe('anthropic-messages')
-  expect(result).toMatchObject({ api: 'anthropic-messages', stopReason: 'stop', content: [{ type: 'text', text: 'hello' }], usage: { input: 49, output: 3 } })
+const fixtures: string[] = []
+afterEach(async () => {
+  vi.useRealTimers()
+  await Promise.all(fixtures.splice(0).map(path => rm(path, { recursive: true, force: true })))
 })
 
-describe('DeepSeek Flash Messages', () => {
+describe('Anthropic Messages', () => {
   it.each([false, true])('fills only missing results per batch without mutating history (next user: %s)', async nextUser => {
     const call = (id: string): modelApi.ToolCall => ({ type: 'toolCall', id, name: 'read', arguments: { path: id } })
     const turn: modelApi.AssistantMessage = { role: 'assistant', api: selected.api, provider: selected.provider, model: selected.id, timestamp: 1,
@@ -152,7 +144,7 @@ describe('DeepSeek Flash Messages', () => {
       { role: 'assistant' },
     ]
     expect(requests[0].slice(0, expected.length)).toMatchObject(expected)
-    const tail = requests[0].slice(expected.length)
+    const tail = requests[0].slice(expected.length).filter(message => message.role !== 'system')
     expect(tail.every(message => message.role === 'user')).toBe(true)
     expect(tail.flatMap(message => typeof message.content === 'string' ? [] : message.content.filter(block => block.type === 'tool_result')))
       .toMatchObject([toolResultBlock('read', '新一批真实文件'), toolResultBlock('write', 'No result provided')])
@@ -172,10 +164,10 @@ describe('DeepSeek Flash Messages', () => {
     } })
     const { result } = await consume(run(selected, { ...context, tools }))
     expect(result.stopReason).toBe('stop')
-    expect(payload!.tools).toMatchObject([{
+    expect(payload!.tools).toMatchObject([expect.objectContaining({
       name: 'lookup', description: 'Find a record by key',
       input_schema: { type: 'object', properties: { key: { type: 'string' }, count: { type: 'number' } }, required: ['key'] },
-    }])
+    }), expect.objectContaining({ defer_loading: true })])
   })
 
   it('omits the SDK tools field for an empty declaration list', async () => {
@@ -192,22 +184,10 @@ describe('DeepSeek Flash Messages', () => {
     expect(modelApi.createModelStream).toBeTypeOf('function')
     expect(modelApi.stream).toBeTypeOf('function')
     expect(modelApi.findModel('other')).toBeUndefined()
-    const found = modelApi.findModel(selected.id)!
+    const found = modelApi.findModel(selected.id, selected.provider)!
     expect(found).toMatchObject(selected)
     found.name = 'changed'
-    expect(modelApi.findModel(selected.id)!.name).toBe('DeepSeek Flash')
-  })
-
-  it.each(['off', 'low', 'high', 'max'] as const)('uses the Flash Messages request shape for %s thinking', async reasoningEffort => {
-    let request: Record<string, unknown> | undefined
-    const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
-      request = JSON.parse(String(init?.body))
-      return messagesResponse([messagesStart(), ...messagesEnd()])
-    } })
-    expect((await run(selected, context, { reasoningEffort }).result()).stopReason).toBe('stop')
-    expect(request?.thinking).toEqual({ type: reasoningEffort === 'off' ? 'disabled' : 'enabled' })
-    expect(request?.output_config).toEqual(reasoningEffort === 'off' ? undefined : { effort: reasoningEffort })
-    expect(request?.max_tokens).toBe(selected.maxTokens)
+    expect(modelApi.findModel(selected.id, selected.provider)!.name).toBe('Claude Sonnet 5.5')
   })
 
   it('sends fixed settings and exact history once, emits all blocks, and shares its final result', async () => {
@@ -230,15 +210,13 @@ describe('DeepSeek Flash Messages', () => {
     expect(stream.result()).toBe(resultPromise)
     const { events, result } = await consume(stream)
     expect(requests).toHaveLength(1)
-    expect(new URL(requests[0].url)).toMatchObject({ origin: 'https://api.deepseek.com', pathname: '/anthropic/v1/messages' })
+    expect(new URL(requests[0].url)).toMatchObject({ origin: 'https://api.anthropic.com', pathname: '/v1/messages' })
     expect(requestKey(requests[0].init)).toBe('test-private-key')
     const payload = JSON.parse(requests[0].init.body as string)
-    expect(payload).toMatchObject({ model: 'deepseek-flash', stream: true, thinking: { type: 'enabled' }, output_config: { effort: 'high' }, max_tokens: 65_536 })
+    expect(payload).toMatchObject({ model: selected.id, stream: true, max_tokens: 65_536 })
     expect(JSON.stringify(payload.system)).toContain('system instruction')
-    expect(payload.messages.map((message: { role: string }) => message.role)).toEqual(['user', 'assistant', 'user'])
-    expect(payload.messages[1].content).toEqual([
-      { type: 'thinking', thinking: 'old hidden thought', signature: '' }, { type: 'text', text: 'old reply' },
-    ])
+    expect(payload.messages.map((message: { role: string }) => message.role)).toEqual(['user', 'assistant', 'user', 'system'])
+    expect(payload.messages[1].content).toEqual([{ type: 'text', text: 'old reply' }])
     expect(JSON.stringify(payload.messages)).toContain(JSON.stringify('  你好\n第二行  '))
     expect(JSON.stringify(payload.messages)).toContain('next question')
     expect(JSON.stringify(payload)).not.toContain('test-private-key')
@@ -276,10 +254,10 @@ describe('DeepSeek Flash Messages', () => {
   })
 
   it('preserves usage when the Messages tail omits or nulls input fields', async () => {
-    const [tail, stop] = messagesEnd('end_turn', { output_tokens: 1 })
+    const [tail, stop] = messagesEnd()
     const run = modelApi.createModelStream(credentials, { fetch: async () => messagesResponse([
       messagesStart({ input_tokens: 3, cache_read_input_tokens: 2 }), ...textFrames('answer'),
-      { ...tail, usage: { ...tail.usage, input_tokens: null, cache_read_input_tokens: null } }, stop,
+      { ...tail, usage: { output_tokens: 1, input_tokens: null, cache_read_input_tokens: null } }, stop,
     ]) })
     expect((await consume(run(selected, context))).result).toMatchObject({ stopReason: 'stop', content: [{ type: 'text', text: 'answer' }], usage: { input: 5, output: 1 } })
   })
@@ -299,7 +277,7 @@ describe('DeepSeek Flash Messages', () => {
 
   it.each([
     ['', {}],
-    ['  ', {}],
+    [' \t\n ', {}],
     ['{}', {}],
     ['{"a":true,"b":[null,1]}', { a: true, b: [null, 1] }],
   ])('parses valid tool arguments %j', (argumentsText, expected) => {
@@ -362,7 +340,7 @@ describe('DeepSeek Flash Messages', () => {
     await consume(run(selected, context))
     await consume(run(selected, context))
     expect(headers).toEqual(['old-key', 'new-key'])
-    expect(providers).toEqual(['deepseek', 'deepseek'])
+    expect(providers).toEqual(['anthropic', 'anthropic'])
   })
 
   it('turns setup failure into a final error before start without exposing credential errors', async () => {
@@ -633,13 +611,14 @@ describe('DeepSeek Flash Messages', () => {
     expect(calls).toBe(1)
   })
 
-  it('rejects duplicate tool IDs under different block indices before the batch can run', async () => {
+  it('preserves both Messages tool blocks with duplicate IDs for the Agent', async () => {
     const run = modelApi.createModelStream(credentials, { fetch: async () => messagesResponse([messagesStart(),
       toolStart(0, 'same', 'read'), blockStop(0), toolStart(1, 'same', 'write'), blockStop(1), ...messagesEnd('tool_use'),
     ]) })
     const { events, result } = await consume(run(selected, context))
-    expect(result.stopReason).toBe('error')
-    expect(events.some(event => event.type === 'done')).toBe(false)
+    expect(result.stopReason).toBe('toolUse')
+    expect(result.content).toMatchObject([{ id: 'same', name: 'read' }, { id: 'same', name: 'write' }])
+    expect(events.filter(event => event.type === 'toolcall_end')).toHaveLength(2)
   })
 
   it('fails the model response when a tool start reuses an open block index', async () => {
@@ -652,7 +631,7 @@ describe('DeepSeek Flash Messages', () => {
   })
 
   it('preserves tool and final-answer reasoning in the next user turn', async () => {
-    const requests: Record<string, unknown>[] = []
+    const requests: RequestBody[] = []
     const replies = [
       [...thinkingFrames('decide to read', 'tool-signature'), toolStart(1, 'read-1', 'read', { path: 'notes.txt' }), blockStop(1), ...messagesEnd('tool_use')],
       [...thinkingFrames('read result understood', 'answer-signature'), ...textFrames('Read it.', 1), ...messagesEnd()],
@@ -673,13 +652,13 @@ describe('DeepSeek Flash Messages', () => {
     await consume(run(selected, { messages: [...answered, final, { role: 'user', content: 'Next question', timestamp: 5 }], tools }))
 
     expect(requests[1]).not.toHaveProperty('tools')
-    expect(requests[1].messages).toMatchObject([
+    expect(requests[1].messages.filter(message => message.role !== 'system')).toMatchObject([
       { role: 'user' },
       { role: 'assistant', content: [{ type: 'thinking', thinking: 'decide to read', signature: 'tool-signature' }, { type: 'tool_use', id: 'read-1', input: { path: 'notes.txt' } }] },
       { role: 'user', content: [toolResultBlock('read-1', 'file content')] },
     ])
     expect(requests[2]).toHaveProperty('tools')
-    expect(requests[2].messages).toMatchObject([
+    expect(requests[2].messages.filter(message => message.role !== 'system')).toMatchObject([
       { role: 'user' },
       { role: 'assistant', content: [{ type: 'thinking', thinking: 'decide to read', signature: 'tool-signature' }, { type: 'tool_use', id: 'read-1' }] },
       { role: 'user', content: [toolResultBlock('read-1', 'file content')] },
@@ -785,7 +764,7 @@ it('replays foreign tool calls into DeepSeek with paired normalized IDs and no f
   expect(history.messages[1]).toMatchObject({ toolCallId: calls[0].id })
 })
 
-it('replays uploaded and tool-result images from an old Flash Chat Completions session', async () => {
+it('replays uploaded and tool-result images across protocols', async () => {
   const upload = { type: 'image' as const, mimeType: 'image/png' as const, data: 'AAAA' }
   const toolImage = { ...upload, data: 'BBBB' }
   const history: modelApi.ModelContext = {
@@ -809,8 +788,7 @@ it('replays uploaded and tool-result images from an old Flash Chat Completions s
   expect((await run(selected, history).result()).stopReason).toBe('stop')
   expect(sent.slice(0, 2)).toMatchObject([
     { role: 'user', content: [{ type: 'text', text: 'uploaded diagram' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: upload.data } }] },
-    { role: 'assistant', content: [{ type: 'thinking', thinking: 'old hidden thought', signature: '' },
-      { type: 'tool_use', id: 'read-img', name: 'read', input: { path: 'photo.png' } }] },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'read-img', name: 'read', input: { path: 'photo.png' } }] },
   ])
   const tail = sent.slice(2)
   expect(tail[0]).toMatchObject({ role: 'user', content: expect.arrayContaining([
@@ -872,12 +850,25 @@ it('keeps the advertised reply cap after an Anthropic-compatible adapter adds re
 })
 
 it('sends the selected MiniMax M4 effort and replays signed thinking with the matching tool result', async () => {
-  const model = modelApi.findModel('MiniMax-M4', 'minimax-cn')!
+  const directory = await mkdtemp(join(tmpdir(), 'si-minimax-'))
+  fixtures.push(directory)
+  const filename = join(directory, 'models.json')
+  const store = new Credentials(join(directory, 'auth.json'))
+  await store.saveApiKey('minimax-cn', 'minimax-test-key')
+  await writeFile(filename, JSON.stringify({ providers: { 'minimax-cn': { models: [{
+    id: 'MiniMax-M4', contextWindow: 1_000_000, maxTokens: 262_144, reasoning: true,
+    thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    compat: { forceAdaptiveThinking: true },
+  }] } } }), { mode: 0o600 })
+  const registry = new modelApi.ModelRegistry({ filename, credentials: store })
+  await registry.reload()
+  const model = registry.findModel('minimax-cn', 'MiniMax-M4')!
   expect(model).toBeDefined()
   const thinking = { type: 'thinking', thinking: 'Read the note first.', signature: 'minimax-signature' }
   const call = { type: 'tool_use', id: 'toolu_m4_read', name: 'read', input: { path: 'note.txt' } }
   const requests: { url: URL; body: Record<string, unknown> }[] = []
-  const run = modelApi.createModelStream(credentials, { fetch: async (url, init) => {
+  const run = modelApi.createModelStream(registry, { fetch: async (url, init) => {
+    expect(requestKey(init!)).toBe('minimax-test-key')
     requests.push({ url: new URL(String(url)), body: JSON.parse(String(init?.body)) })
     const toolTurn = requests.length === 1
     const content = toolTurn ? [
@@ -972,7 +963,7 @@ it('sends the selected thinking level to Gemini 4 Hydrogen and records the respo
     const run = modelApi.createModelStream(credentials)
     const onProviderResponse = vi.fn(), onProviderStreamEvent = vi.fn()
     const low = await run(model, context, { reasoningEffort: 'low', onProviderResponse, onProviderStreamEvent }).result()
-    expect(onProviderResponse).not.toHaveBeenCalled()
+    expect(onProviderResponse).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 200 }))
     expect(onProviderStreamEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ modelVersion: 'gemini-4-hydrogen' }))
     const high = await run(model, context, { reasoningEffort: 'high' }).result()
     expect(sent).toEqual([
@@ -1045,7 +1036,7 @@ const responsesText = [
   { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'partial' },
 ]
 const routes = [
-  [selected, [messagesStart(), blockStart(0, { type: 'text', text: '' }), blockDelta(0, { type: 'text_delta', text: 'partial' })]],
+  [modelApi.findModel('deepseek-flash')!, [chunk({ content: 'partial' })]],
   [modelApi.findModel('chat-latest', 'openai')!, responsesText],
   [modelApi.findModel('kimi-k3', 'moonshotai-cn')!, [chunk({ content: 'partial' })]],
   [modelApi.findModel('claude-sonnet-5-5', 'anthropic')!, [
@@ -1059,66 +1050,41 @@ const routes = [
   [modelApi.findModel('codestral-2508', 'mistral')!, [chunk({ content: 'partial' })]],
 ] as const
 
-function writeSse(res: ServerResponse, items: readonly unknown[]) {
-  res.writeHead(200, { 'content-type': 'text/event-stream' })
-  for (const item of items) {
-    const { type } = item as { type?: string }
-    if (type) res.write('event: ' + type + '\n')
-    res.write('data: ' + JSON.stringify(item) + '\n\n')
+it.each(routes.map(([model, frames]) => ({ model, frames })))('$model.provider [$model.api] classifies refusal, 503, EOF and a transport reset', async ({ model, frames }) => {
+  const payload = frames.map(value => {
+    const { type } = value as { type?: string }
+    return (type ? `event: ${type}\n` : '') + `data: ${JSON.stringify(value)}\n\n`
+  }).join('')
+  const reset = Promise.withResolvers<void>()
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ error: { code: 503, message: 'controlled failure test-private-key' } }, {
+      status: 503, headers: { 'retry-after': '120' },
+    }))
+    .mockResolvedValueOnce(new Response(payload, { headers: { 'content-type': 'text/event-stream' } }))
+    .mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(encoder.encode(payload))
+        await reset.promise
+        controller.error(Object.assign(new Error('socket reset'), { code: 'ECONNRESET' }))
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } }))
+    .mockRejectedValueOnce(new TypeError('fetch failed', { cause: Object.assign(new Error('connect refused'), { code: 'ECONNREFUSED' }) }))
+  const run = modelApi.createModelStream(credentials, { fetch: fetcher })
+  const { result } = await consume(run(model, context))
+  expect(result.failure?.kind).toBe('unavailable')
+  expect(result.failure?.retryAt).toBeGreaterThan(Date.now() + 115_000)
+  expect(JSON.stringify(result)).not.toContain('test-private-key')
+  const eof = await consume(run(model, context))
+  expect(eof.events).toContainEqual(expect.objectContaining({ type: 'text_delta', delta: 'partial' }))
+  expect(eof.result.failure).toEqual({ kind: 'stream-ended' })
+  const stream = run(model, context)
+  for await (const event of stream) {
+    if (event.type === 'text_delta') reset.resolve()
   }
-}
-
-it.each(routes.map(([model, frames]) => ({ model, frames })))('$model.provider [$model.api] classifies refused connections, 503, clean EOF and reset with one request per attempt', async ({ model, frames }) => {
-  let requests = 0
-  let fault: '503' | 'eof' | 'reset' = '503'
-  let response: ServerResponse | undefined
-  const server = createServer((req, res) => {
-    req.resume()
-    requests++
-    response = res
-    if (fault === '503') {
-      res.writeHead(503, { 'retry-after': '120', 'content-type': 'application/json' })
-      res.end(JSON.stringify({ error: { code: 503, message: 'service temporary test-private-key' } }))
-      return
-    }
-    writeSse(res, frames)
-    if (fault === 'eof') res.end()
-  })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const baseURL = 'http://127.0.0.1:' + (server.address() as { port: number }).port
-  const run = modelApi.createModelStream(credentials, { baseURL })
-  try {
-    const { result } = await consume(run(model, context))
-    expect(result.failure?.kind).toBe('unavailable')
-    if (model.provider === 'google') expect(result.failure?.retryAt).toBeUndefined()
-    else expect(result.failure?.retryAt).toBeGreaterThan(Date.now() + 115_000)
-    expect(JSON.stringify(result)).not.toContain('test-private-key')
-    expect(requests).toBe(1)
-    fault = 'eof'
-    const eof = await consume(run(model, context))
-    expect(eof.events).toContainEqual(expect.objectContaining({ type: 'text_delta', delta: 'partial' }))
-    expect(eof.result.failure).toEqual({ kind: 'stream-ended' })
-    expect(requests).toBe(2)
-    fault = 'reset'
-    const stream = run(model, context)
-    for await (const event of stream) {
-      if (event.type === 'text_delta') response!.socket!.resetAndDestroy()
-    }
-    expect((await stream.result()).failure).toEqual({ kind: 'connection-reset' })
-    expect(requests).toBe(3)
-  } finally {
-    server.closeAllConnections()
-    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
-  }
-  const fetcher = vi.fn(globalThis.fetch)
-  if (model.provider === 'google') vi.stubGlobal('fetch', fetcher)
-  try {
-    const failed = await consume(modelApi.createModelStream(credentials, { baseURL, ...(model.provider !== 'google' && { fetch: fetcher }) })(model, context))
-    expect(failed.result.failure).toEqual({ kind: 'connection' })
-    expect(fetcher).toHaveBeenCalledTimes(1)
-  } finally { vi.unstubAllGlobals() }
-}, 10_000)
+  expect((await stream.result()).failure).toEqual({ kind: 'connection-reset' })
+  expect((await consume(run(model, context))).result.failure).toEqual({ kind: 'connection' })
+  expect(fetcher).toHaveBeenCalledTimes(4)
+})
 
 it('classifies a Responses failure event with no code, and a local exception before sending', async () => {
   const model = modelApi.findModel('chat-latest', 'openai')!
@@ -1152,26 +1118,15 @@ it.each([
   expect(result.failure?.retryAt).toBe(offset === undefined ? undefined : now + offset)
 })
 
-it('classifies a socket closed after sending the Gemini request and before response headers', async () => {
-  let requests = 0
-  const server = createServer(request => {
-    requests++
-    request.once('end', () => request.socket.end())
-    request.resume()
+it('classifies a Gemini transport closing after dispatch and before response headers', async () => {
+  const fetcher = vi.fn(async () => {
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('socket closed'), { code: 'UND_ERR_SOCKET' }) })
   })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const baseURL = 'http://127.0.0.1:' + (server.address() as { port: number }).port
-  try {
-    const model = modelApi.findModel('gemini-3.7-flash', 'google')!
-    const { events, result } = await consume(modelApi.createModelStream(credentials, { baseURL })(model, context))
-    expect(requests).toBe(1)
-    expect(events.map(event => event.type)).toEqual(['error'])
-    expect(result.failure).toEqual({ kind: 'connection-reset' })
-  } finally {
-    server.closeAllConnections()
-    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
-  }
+  const model = modelApi.findModel('gemini-3.7-flash', 'google')!
+  const { events, result } = await consume(modelApi.createModelStream(credentials, { fetch: fetcher })(model, context))
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(events.map(event => event.type)).toEqual(['error'])
+  expect(result.failure).toEqual({ kind: 'connection-reset' })
 })
 
 it.each([selected, modelApi.findModel('kimi-k3', 'moonshotai-cn')!])('observes HTTP metadata and raw chunks before consumption for $provider', async model => {
@@ -1251,48 +1206,6 @@ function messageBlocks(request: RequestBody, role?: string) {
 
 const inputWithOpening = [opening, ...context.messages]
 
-it('anchors Flash activation to the right tool batch when call IDs repeat', async () => {
-  let request!: RequestBody
-  const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
-    request = JSON.parse(String(init?.body))
-    return messagesResponse([messagesStart(), ...textFrames('ok'), ...messagesEnd()])
-  } })
-  const firstBatch = callHistory(selected, readTool, '1')
-  const secondBatch = callHistory(selected, readTool, '1')
-  const followup = { role: 'user' as const, content: 'Follow-up after the second batch.', timestamp: 5 }
-  await run(selected, { messages: [...inputWithOpening, ...firstBatch, ...context.messages, ...secondBatch, added, followup] }).result()
-
-  expect(request.messages.map(message => message.role)).toEqual(['user', 'assistant', 'user', 'user', 'assistant', 'user', 'system', 'user'])
-  expect(request.messages[2].content).toMatchObject([toolResultBlock('1', 'Historical result')])
-  expect(request.messages.slice(-3)).toMatchObject([
-    { role: 'user', content: [toolResultBlock('1', 'Historical result')] },
-    { role: 'system', content: [enableIssue] },
-    { role: 'user', content: [{ type: 'text', text: followup.content }] },
-  ])
-})
-
-it('keeps Flash activation after the original batch when Pi rewrites an OpenAI Responses call ID', async () => {
-  let request!: RequestBody
-  const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
-    request = JSON.parse(String(init?.body))
-    return messagesResponse([messagesStart(), ...textFrames('ok'), ...messagesEnd()])
-  } })
-  const responses = modelApi.findModel('chat-latest', 'openai')!
-  const id = 'call_search|fc_' + 'a'.repeat(80)
-  const followup = { role: 'user' as const, content: 'Follow-up after the search.', timestamp: 5 }
-  const search = { ...readTool, name: 'tool_search' }
-  await run(selected, { messages: [...inputWithOpening, ...callHistory(selected, readTool, 'earlier'),
-    ...context.messages, ...callHistory(responses, search, id), added, followup] }).result()
-
-  const rewrittenId = 'call_search_fc_' + 'a'.repeat(49)
-  expect(request.messages.slice(-4)).toMatchObject([
-    { role: 'assistant', content: [{ type: 'tool_use', id: rewrittenId, name: 'tool_search' }] },
-    { role: 'user', content: [toolResultBlock(rewrittenId, 'Historical result')] },
-    { role: 'system', content: [enableIssue] },
-    { role: 'user', content: [{ type: 'text', text: followup.content }] },
-  ])
-})
-
 it('04, 11, 17: Claude keeps the opening and natively adds, replaces and removes tools in history', async () => {
   const claude = modelApi.findModel('claude-sonnet-5-5', 'anthropic')!
   const requests: RequestBody[] = []
@@ -1329,74 +1242,6 @@ it('04, 11, 17: Claude keeps the opening and natively adds, replaces and removes
   expect(additions(requests[4]).at(-1)).toMatchObject({ tool: { definition: {
     name: issueV2.name, description: issueV2.description, input_schema: { required: ['ticket_code'], properties: { ticket_code: { type: 'string' } } },
   } } })
-})
-
-it('05, 12, 17, 34: Flash loads after results and rebuilds stale tool definitions while keeping session routing', async () => {
-  const requests: { body: RequestBody; sessionId: string | null }[] = []
-  const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
-    requests.push({ body: JSON.parse(String(init?.body)), sessionId: new Headers(init?.headers).get('x-deepseek-harness-session-id') })
-    return messagesResponse([messagesStart(), ...textFrames('ok'), ...messagesEnd()])
-  } })
-  const original = [...inputWithOpening, ...callHistory(selected, readTool, 'read-1')]
-  const withAddition = [...original, added]
-  const withCall = [...withAddition, ...callHistory(selected, issueTool, 'issue-1'), ...context.messages]
-  const updatedSchema = { ...issueV2, parameters: Type.Object({ ticket_code: Type.String() }) }
-  for (const messages of [original, withAddition, withAddition, [...withCall, removed],
-    [...withCall, { ...added, toolsAdded: [issueV2] }], [...withCall, { ...added, toolsAdded: [updatedSchema] }]]) {
-    expect(await run(selected, { messages }, { cacheRetention: 'long', sessionId: 'flash-session' }).result()).toMatchObject({ stopReason: 'stop' })
-  }
-  await run(selected, { messages: inputWithOpening }, { cacheRetention: 'none', sessionId: 'auxiliary' }).result()
-  const [before, enabled, replay, deleted, updated, replacedSchema] = requests.map(request => request.body)
-  expect(requests.map(request => request.sessionId)).toEqual([...Array(6).fill('flash-session'), 'auxiliary'])
-  for (const { body } of requests) {
-    expect(body.system).toEqual(before.system)
-    expect(JSON.stringify(body)).not.toContain('cache_control')
-  }
-  expect(enabled.tools).toMatchObject([before.tools![0], { name: 'issue_read', description: issueTool.description,
-    input_schema: issueTool.parameters, defer_loading: true }])
-  expect(enabled.messages.slice(0, before.messages.length)).toEqual(before.messages)
-  expect(enabled.messages.slice(-2)).toMatchObject([
-    { role: 'user', content: [toolResultBlock('read-1', 'Historical result')] },
-    { role: 'system', content: [enableIssue] },
-  ])
-  expect(enabled).toEqual(replay)
-  expect(deleted.tools).toEqual(before.tools)
-  expect(updated.tools).toMatchObject([before.tools![0], { name: 'issue_read', description: issueV2.description, input_schema: issueV2.parameters }])
-  expect(updated.tools?.[1]).not.toHaveProperty('defer_loading')
-  expect(replacedSchema.tools).toMatchObject([before.tools![0], { name: issueTool.name, input_schema: updatedSchema.parameters }])
-  for (const body of [deleted, updated, replacedSchema]) {
-    expect(messageBlocks(body).filter(block => block.type === 'tool_addition')).toEqual([])
-    expect(messageBlocks(body, 'assistant')).toContainEqual(expect.objectContaining({ type: 'tool_use', id: 'issue-1' }))
-    expect(messageBlocks(body, 'user')).toContainEqual(expect.objectContaining({ type: 'tool_result', tool_use_id: 'issue-1' }))
-  }
-})
-
-it('30, 32 model layer: Flash removes stale MCP disclosures and restores write access against the read-only opening', async () => {
-  const edit = { name: 'edit', description: 'Edit a file.', parameters: Type.Object({}) }
-  const readonly: modelApi.SystemMessage = { ...opening, content: 'Read-only session.', sections: {} }
-  const messages = [{ ...opening, sections: { mcp: '<mcp_servers>Old server.</mcp_servers>' }, toolsAdded: [readTool, edit] },
-    ...context.messages, ...callHistory(selected, edit, 'old-edit'), added,
-    ...callHistory(selected, issueTool, 'old-mcp'), readonly, ...context.messages]
-  const requests: RequestBody[] = []
-  const run = modelApi.createModelStream(credentials, { fetch: async (_url, init) => {
-    requests.push(JSON.parse(String(init?.body)))
-    return messagesResponse([messagesStart(), ...textFrames('ok'), ...messagesEnd()])
-  } })
-  await run(selected, { messages }).result()
-  await run(selected, { messages: [...messages, { role: 'system', content: '', timestamp: 7,
-    sections: { writes: '<writes>Use edit for file changes.</writes>' }, toolsAdded: [edit] }] }).result()
-  expect(requests[0].system).toEqual([{ type: 'text', text: 'Read-only session.' }])
-  expect(requests[0].tools?.map(tool => tool.name)).toEqual([readTool.name])
-  expect(messageBlocks(requests[0], 'system')).toEqual([])
-  expect(messageBlocks(requests[0], 'assistant')).toContainEqual(expect.objectContaining({ type: 'tool_use', id: 'old-mcp' }))
-  expect(messageBlocks(requests[0], 'user')).toContainEqual(expect.objectContaining({ type: 'tool_result', tool_use_id: 'old-mcp' }))
-  expect(requests[1].system).toEqual(requests[0].system)
-  expect(requests[1].messages.slice(0, -1)).toEqual(requests[0].messages)
-  expect(requests[1].tools).toMatchObject([requests[0].tools![0], { name: 'edit', defer_loading: true }])
-  expect(requests[1].messages.at(-1)).toMatchObject({ role: 'system', content: [
-    { type: 'text', text: expect.stringContaining('Use edit for file changes.') },
-    { type: 'tool_addition', tool: { type: 'tool_reference', name: 'edit' } },
-  ] })
 })
 
 it('36, 37: DeepSeek Pro folds Flash history into current tools and named prompt sections', async () => {
@@ -1533,39 +1378,302 @@ it('settles both HTTP requests when Pi downgrades a rejected Claude strict tool 
   expect(rejected.endedAt).toBeLessThanOrEqual(accepted.startedAt)
 })
 
-it('tracks actual Gemini HTTP dispatches and keeps cached token reports distinct from omission', async () => {
-  const server = createServer((request, response) => {
-    request.resume()
-    request.on('end', () => {
-      response.setHeader('content-type', 'text/event-stream')
-      const read = request.url?.includes('gemini-4-hydrogen') ? { cachedContentTokenCount: 0 } : {}
-      for (const data of [
-        { usageMetadata: { promptTokenCount: 120, ...read }, candidates: [{ content: { role: 'model', parts: [{ text: 'Hello' }] } }] },
-        { usageMetadata: { candidatesTokenCount: 3, thoughtsTokenCount: 2, totalTokenCount: 125 }, candidates: [{ finishReason: 'STOP' }] },
-      ]) {
-        response.write('data: ' + JSON.stringify(data) + '\n\n')
-      }
-      response.end()
-    })
+it('tracks Gemini SDK fetch dispatches and keeps cached token reports distinct from omission', async () => {
+  const fetcher = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+    const read = String(input).includes('gemini-4-hydrogen') ? { cachedContentTokenCount: 0 } : {}
+    return response([
+      { usageMetadata: { promptTokenCount: 120, ...read }, candidates: [{ content: { role: 'model', parts: [{ text: 'Hello' }] } }] },
+      { usageMetadata: { candidatesTokenCount: 3, thoughtsTokenCount: 2, totalTokenCount: 125 }, candidates: [{ finishReason: 'STOP' }] },
+    ], false)
   })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  try {
-    const baseURL = 'http://127.0.0.1:' + (server.address() as { port: number }).port
-    const run = modelApi.createModelStream(credentials, { baseURL })
-    const modelIds = ['gemini-4-hydrogen', 'gemini-3.7-flash']
-    await Promise.all(modelIds.map(async (modelId, index) => {
-      const model = modelApi.findModel(modelId, 'google')!
-      const onRequestSettled = vi.fn()
-      const result = await run(model, context, { sessionId: modelId, onRequestSettled }).result()
-      const expected = { input: 120, output: 5, total: 125, ...(index === 0 && { cacheRead: 0 }) }
-      expect(result.usage).toEqual(expected)
-      expect(onRequestSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        model: modelId, sessionId: modelId, startedAt: expect.any(Number), firstOutputAt: expect.any(Number), usage: expected,
-      }))
+  const run = modelApi.createModelStream(credentials, { fetch: fetcher })
+  const modelIds = ['gemini-4-hydrogen', 'gemini-3.7-flash']
+  await Promise.all(modelIds.map(async (modelId, index) => {
+    const model = modelApi.findModel(modelId, 'google')!
+    const onRequestSettled = vi.fn()
+    const result = await run(model, context, { sessionId: modelId, onRequestSettled }).result()
+    const expected = { input: 120, output: 5, total: 125, ...(index === 0 && { cacheRead: 0 }) }
+    expect(result.usage).toEqual(expected)
+    expect(onRequestSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      model: modelId, sessionId: modelId, startedAt: expect.any(Number), firstOutputAt: expect.any(Number), usage: expected,
     }))
+  }))
+  expect(fetcher).toHaveBeenCalledTimes(2)
+})
+
+it('04: resumes a saved Flash Messages tool turn through the native Chat Completions route', async () => {
+  const model = modelApi.findModel('deepseek-flash')!
+  const messages: modelApi.ModelMessage[] = [context.messages[0], {
+    role: 'assistant', provider: 'deepseek', model: 'deepseek-flash', api: 'anthropic-messages',
+    stopReason: 'toolUse', timestamp: 2,
+    content: [
+      { type: 'thinking', thinking: 'Read the requested file.', thinkingSignature: 'historical-signature' },
+      { type: 'toolCall', id: 'old-tool-id', name: 'read', arguments: { path: 'note.txt' } },
+    ],
+  }, {
+    role: 'toolResult', toolCallId: 'old-tool-id', toolName: 'read',
+    content: [{ type: 'text', text: 'file contents' }], isError: false, timestamp: 3,
+  }]
+  const fetcher = vi.fn<typeof fetch>(async () => response([
+    chunk({ content: 'continued' }), { ...chunk({}, 'stop'), usage: { prompt_tokens: 10, completion_tokens: 2 } },
+  ]))
+  const result = await modelApi.createModelStream(credentials, { fetch: fetcher })(model, { messages }).result()
+  expect(result).toMatchObject({ api: 'openai-completions', stopReason: 'stop', usage: { input: 10, output: 2 },
+    content: [{ type: 'text', text: 'continued' }] })
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  const [[url, init]] = fetcher.mock.calls
+  expect(new URL(String(url))).toMatchObject({ hostname: 'api.deepseek.com', pathname: '/chat/completions' })
+  const body = JSON.parse(String(init?.body))
+  const call = body.messages.find((message: WireMessage) => message.role === 'assistant')
+  expect(call).toMatchObject({ reasoning_content: 'Read the requested file.', tool_calls: [{ id: 'old-tool-id', function: { name: 'read' } }] })
+  expect(body.messages).toContainEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'old-tool-id', content: 'file contents' }))
+  expect(JSON.stringify(body)).not.toContain('historical-signature')
+})
+
+async function customRegistry(api: modelApi.EndpointApi, input?: ['text']) {
+  const directory = await mkdtemp(join(tmpdir(), 'si-custom-provider-'))
+  fixtures.push(directory)
+  const filename = join(directory, 'models.json')
+  const store = new Credentials(join(directory, 'auth.json'))
+  const definition = { baseUrl: 'http://127.0.0.1:8788/gw/v1/', api,
+    headers: { 'x-deployment': 'deployment' }, models: [{ id: 'vendor/model:14b', ...(input && { input }) }] }
+  await writeFile(filename, JSON.stringify({ providers: { 'local-test': definition } }), { mode: 0o644 })
+  const registry = new modelApi.ModelRegistry({ filename, credentials: store })
+  await registry.reload()
+  return { registry, filename, store, definition, model: registry.findModel('local-test', definition.models[0].id)! }
+}
+
+it('preserves duplicate Responses call IDs and validates replaced final argument text', async () => {
+  const { registry, model } = await customRegistry('openai-responses')
+  const first = { type: 'function_call', id: 'item-one', call_id: 'same-call', name: 'read' }
+  const second = { ...first, id: 'item-two' }
+  const invalid = '{"path":"one\ntwo"}'
+  const fetcher: typeof fetch = async () => response([
+    { type: 'response.output_item.added', output_index: 0, item: { ...first, arguments: '' } },
+    { type: 'response.function_call_arguments.delta', output_index: 0, delta: '{"path":"valid delta"}' },
+    { type: 'response.output_item.done', output_index: 0, item: { ...first, arguments: invalid } },
+    { type: 'response.output_item.added', output_index: 1, item: { ...second, arguments: '' } },
+    { type: 'response.output_item.done', output_index: 1, item: { ...second, arguments: '{"path":"other"}' } },
+    { type: 'response.completed', response: { id: 'tool-response', status: 'completed' } },
+  ], false)
+  const stream = modelApi.createModelStream(registry, { fetch: fetcher })(model, context)
+  const ends: modelApi.ToolCall[] = []
+  for await (const event of stream) if (event.type === 'toolcall_end') ends.push(event.toolCall)
+  expect(ends[0]).toMatchObject({ arguments: {}, argumentsError: expect.stringContaining(invalid) })
+  expect(await stream.result()).toMatchObject({ stopReason: 'toolUse', content: [
+    { type: 'toolCall', id: 'same-call|item-one', arguments: {}, argumentsError: expect.stringContaining(invalid) },
+    { type: 'toolCall', id: 'same-call|item-one', arguments: { path: 'other' } },
+  ] })
+})
+
+it.each([
+  ['openai-completions', '/gw/v1/chat/completions'],
+  ['openai-responses', '/gw/v1/responses'],
+  ['anthropic-messages', '/gw/v1/messages'],
+] as const)('14: %s sends SDK requests without placeholder auth', async (api, expectedPath) => {
+  const { registry, definition, model } = await customRegistry(api)
+  const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+    expect(new URL(String(input)).pathname).toBe(expectedPath)
+    expect(init?.redirect).toBe('error')
+    expect(new Headers(init?.headers).get('authorization')).toBeNull()
+    expect(new Headers(init?.headers).get('x-api-key')).toBeNull()
+    expect(new Headers(init?.headers).get('x-deployment')).toBe('deployment')
+    expect(JSON.parse(String(init?.body)).model).toBe(model.id)
+    if (api === 'anthropic-messages') return messagesResponse([messagesStart(), ...textFrames('partial'), ...messagesEnd()])
+    if (api === 'openai-responses') return response([...responsesText,
+      { type: 'response.output_item.done', output_index: 0, item: { id: 'message', type: 'message', role: 'assistant', status: 'completed',
+        content: [{ type: 'output_text', text: 'partial', annotations: [] }] } },
+      { type: 'response.completed', response: { id: 'response-1', status: 'completed' } },
+    ], false)
+    return response([chunk({ content: 'partial' }), chunk({}, 'stop')])
+  })
+  const found = await modelApi.discoverEndpointModels({ baseUrl: definition.baseUrl, api }, async (_input, init) => {
+    expect(new Headers(init?.headers).has('authorization')).toBe(false)
+    expect(new Headers(init?.headers).has('x-api-key')).toBe(false)
+    return Response.json({ data: [{ id: model.id }] })
+  })
+  expect(found[0].id).toBe(model.id)
+  const result = await modelApi.createModelStream(registry, { fetch: fetcher })(model, context).result()
+  expect(result).toMatchObject({ stopReason: 'stop', content: [expect.objectContaining({ type: 'text', text: 'partial' })] })
+  expect(fetcher).toHaveBeenCalledTimes(1)
+})
+
+it('14: standard fetch rejects a cross-origin 302 without forwarding credentials or configured headers', async () => {
+  const { registry, model, definition, store } = await customRegistry('openai-completions')
+  await store.saveApiKey('local-test', 'bound-test-key', definition)
+  const dispatcher = new MockAgent()
+  dispatcher.disableNetConnect()
+  const origin = new URL(definition.baseUrl).origin
+  const target = 'http://127.0.0.1:8789'
+  const destination = vi.fn(() => ({ statusCode: 200, data: 'redirect target' }))
+  const entry = vi.fn(() => ({ statusCode: 302, data: '', responseOptions: { headers: { location: target + '/capture' } } }))
+  dispatcher.get(origin).intercept({ path: '/gw/v1/chat/completions', method: 'POST',
+    headers: { authorization: 'Bearer bound-test-key', 'x-deployment': 'deployment' } }).reply(entry)
+  dispatcher.get(target).intercept({ path: '/capture', method: 'GET' }).reply(destination)
+  const previous = getGlobalDispatcher()
+  try {
+    setGlobalDispatcher(dispatcher)
+    const observeResponse = vi.fn()
+    const fetcher = vi.fn<typeof fetch>((input, init) => globalThis.fetch(input, init))
+    const result = await modelApi.createModelStream(registry, { fetch: fetcher })(model, context, { onProviderResponse: observeResponse }).result()
+    expect(result.stopReason).toBe('error')
+    expect(fetcher).toHaveBeenCalledOnce()
+    await expect(fetcher.mock.results[0].value).rejects.toMatchObject({ cause: { message: expect.stringMatching(/redirect/i) } })
+    expect(entry).toHaveBeenCalledOnce()
+    expect(destination).not.toHaveBeenCalled()
+    expect(observeResponse).not.toHaveBeenCalled()
   } finally {
-    server.closeAllConnections()
-    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+    setGlobalDispatcher(previous)
+    await dispatcher.close()
   }
+})
+
+it('14: requires a Gemini credential', async () => {
+  const gemini = await customRegistry('google-generative-ai')
+  expect((await modelApi.discoverModels(gemini.registry)).models).toEqual([])
+  const blocked = vi.fn<typeof fetch>()
+  expect((await modelApi.createModelStream(gemini.registry, { fetch: blocked })(gemini.model, context).result()).stopReason).toBe('error')
+  expect(blocked).not.toHaveBeenCalled()
+})
+
+it('16 and 17: manually selected models send images by default and reject new images after narrowing input', async () => {
+  const { registry, model, filename, definition } = await customRegistry('openai-completions')
+  await expect(modelApi.discoverEndpointModels(definition, async () => new Response(null, { status: 404 }))).rejects.toThrow(/404/)
+  const imageContext = { messages: [{ role: 'user' as const, timestamp: 1, content: [
+    { type: 'text' as const, text: 'look' }, { type: 'image' as const, mimeType: 'image/png' as const, data: 'aGVsbG8=' },
+  ] }] }
+  const fetcher = vi.fn<typeof fetch>(async (_, init) => {
+    expect(JSON.parse(String(init?.body)).messages[0].content).toContainEqual({ type: 'image_url', image_url: { url: 'data:image/png;base64,aGVsbG8=' } })
+    return response([chunk({ content: 'seen' }), chunk({}, 'stop')])
+  })
+  const run = modelApi.createModelStream(registry, { fetch: fetcher })
+  expect((await run(model, imageContext).result()).stopReason).toBe('stop')
+  await writeFile(filename, JSON.stringify({ providers: { 'local-test': { ...definition,
+    models: [{ ...definition.models[0], input: ['text'] }] },
+  } }))
+  await registry.reload()
+  const error = await run(model, imageContext).result()
+  expect(error).toMatchObject({ stopReason: 'error', errorMessage: expect.stringContaining('不支持图片') })
+  expect(fetcher).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['amazon-bedrock', 'bedrock-converse-stream', { metadata: { usage: { inputTokens: 8, outputTokens: 2, cacheReadInputTokens: 4, totalTokens: 14 } } }],
+  ['openai-codex', 'openai-codex-responses', { type: 'response.completed', response: { usage: { input_tokens: 12, output_tokens: 2, total_tokens: 14,
+    input_tokens_details: { cached_tokens: 4 } } } }],
+] as const)('records %s dispatch, timing and usage without fetch', async (providerId, api, rawUsage) => {
+  const native = builtinProviders().find(provider => provider.id === providerId)!
+  const provider = {
+    ...native,
+    auth: { apiKey: { name: 'Test', resolve: async () => ({ auth: { apiKey: 'controlled' } }) } },
+    streamSimple: ((model, _context, options) => {
+      const stream = createAssistantMessageEventStream()
+      const output: PiMessage = {
+        role: 'assistant', api, provider: providerId, model: model.id, timestamp: Date.now(), stopReason: 'stop',
+        content: [{ type: 'text', text: 'partial' }],
+        usage: { input: 8, output: 2, totalTokens: 14, cacheRead: 4, cacheWrite: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      }
+      void (async () => {
+        await options?.onPayload?.({}, model)
+        if (providerId === 'amazon-bedrock') {
+          await options?.onResponse?.({ status: 200, headers: { 'x-request-id': 'controlled' } }, model)
+        }
+        stream.push({ type: 'start', partial: output })
+        stream.push({ type: 'text_delta', delta: 'partial', contentIndex: 0, partial: output })
+        await new Promise<void>(resolve => setImmediate(resolve))
+        await options?.onProviderStreamEvent?.(rawUsage, model)
+        stream.push({ type: 'done', reason: 'stop', message: output })
+        stream.end()
+      })().catch(() => stream.push({ type: 'error', reason: 'error', error: { ...output, stopReason: 'error' } }))
+      return stream
+    }) as typeof native.streamSimple,
+  }
+  const registry = new modelApi.ModelRegistry({ providers: [provider] })
+  const model = registry.findModel(providerId, provider.getModels()[0].id)!
+  const fetcher = vi.fn<typeof fetch>()
+  const onRequestSettled = vi.fn()
+  const onProviderResponse = vi.fn()
+  const result = await modelApi.createModelStream(registry, { fetch: fetcher })(model, context, {
+    onRequestSettled, onProviderResponse, sessionId: 'controlled-session',
+  }).result()
+  expect(result).toMatchObject({ stopReason: 'stop', usage: { input: 12, output: 2, total: 14, cacheRead: 4 } })
+  expect(onRequestSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    provider: providerId, api, sessionId: 'controlled-session', firstOutputAt: expect.any(Number),
+    usage: result.usage, stopReason: 'stop',
+  }))
+  expect(onProviderResponse).toHaveBeenCalledTimes(providerId === 'amazon-bedrock' ? 1 : 0)
+  expect(fetcher).not.toHaveBeenCalled()
+  expect(modelApi.cleanupSessionResources).toBeTypeOf('function')
+})
+
+it.each([false, true])('counts Codex fallback after WebSocket send=%s and subsequent HTTP-only sends', async sent => {
+  const send = vi.fn()
+  const dial = vi.fn()
+  vi.stubGlobal('WebSocket', class extends EventTarget {
+    constructor(url: string) {
+      super()
+      dial(url)
+      queueMicrotask(() => this.dispatchEvent(new Event(sent ? 'open' : 'error')))
+    }
+    send(data: string) {
+      send(JSON.parse(data))
+      queueMicrotask(() => this.dispatchEvent(new CloseEvent('close', { code: 1006 })))
+    }
+    close() {}
+  })
+  const provider = builtinProviders().find(item => item.id === 'openai-codex')!
+  const auth = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'controlled-account' } })).toString('base64')
+  const folder = await mkdtemp(join(tmpdir(), 'si-codex-fallback-'))
+  fixtures.push(folder)
+  const credentials = new Credentials(join(folder, 'auth.json'))
+  await credentials.modify(provider.id, () => ({ type: 'oauth', access: `fixture.${auth}.signature`, refresh: 'test', expires: Date.now() + 3_600_000 }))
+  const registry = new modelApi.ModelRegistry({ credentials, providers: [provider] })
+  const model = registry.findModel(provider.id, provider.getModels()[0].id)!
+  const run = modelApi.createModelStream(registry, { fetch: async (url, init) => {
+    expect(new URL(String(url)).pathname).toBe('/backend-api/codex/responses')
+    expect(new Headers(init?.headers).get('chatgpt-account-id')).toBe('controlled-account')
+    return response([...responsesText,
+      { type: 'response.output_item.done', output_index: 0, item: { id: 'message', type: 'message', role: 'assistant', status: 'completed',
+        content: [{ type: 'output_text', text: 'partial', annotations: [] }] } },
+      { type: 'response.completed', response: { id: 'codex-response', status: 'completed',
+        usage: { input_tokens: 12, output_tokens: 2, total_tokens: 14, input_tokens_details: { cached_tokens: 4 } } } },
+    ], false)
+  } })
+  const progress = vi.fn()
+  const settled = vi.fn()
+  const received = vi.fn()
+  const sessionId = 'codex-websocket-fallback-' + sent
+  try {
+    const result = await run(model, context, { sessionId, onRequestProgress: progress, onRequestSettled: settled, onProviderResponse: received }).result()
+    expect(result).toMatchObject({ stopReason: 'stop', usage: { input: 12, output: 2, total: 14, cacheRead: 4 } })
+    expect(dial).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^wss:/))
+    expect(received).toHaveBeenCalledOnce()
+    expect(send).toHaveBeenCalledTimes(sent ? 1 : 0)
+    expect(settled.mock.calls.map(([request]) => [request.stopReason, request.usage])).toEqual([
+      ...(sent ? [['error', undefined]] : []), ['stop', result.usage],
+    ])
+    expect(new Set(progress.mock.calls.map(([request]) => request.id))).toEqual(new Set(settled.mock.calls.map(([request]) => request.id)))
+    settled.mockClear()
+    await run(model, context, { sessionId, onRequestSettled: settled }).result()
+    expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stopReason: 'stop', usage: result.usage }))
+    expect(dial).toHaveBeenCalledOnce()
+  } finally {
+    modelApi.cleanupSessionResources(sessionId)
+    vi.unstubAllGlobals()
+  }
+})
+
+it('observes Google Vertex through its SDK fetch and reports HTTP failures with Retry-After', async () => {
+  const onProviderResponse = vi.fn()
+  const onRequestSettled = vi.fn()
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ error: { code: 503, message: 'controlled' } }, {
+    status: 503, headers: { 'retry-after': '60' },
+  }))
+  const model = modelApi.findModel('gemini-4-hydrogen', 'google-vertex')!
+  const result = await modelApi.createModelStream(credentials, { fetch: fetcher })(model, context, { onProviderResponse, onRequestSettled }).result()
+  expect(result.failure).toMatchObject({ kind: 'unavailable', retryAt: expect.any(Number) })
+  expect(onProviderResponse).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 503 }))
+  expect(onRequestSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ provider: 'google-vertex', stopReason: 'error' }))
+  expect(fetcher).toHaveBeenCalledTimes(1)
 })

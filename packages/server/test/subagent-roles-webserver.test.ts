@@ -56,10 +56,10 @@ async function settle(app: App, id: string, exchange: Exchange) {
 
 it('01 个人角色向主模型提供摘要，子会话采用角色正文、模型和获准工具', async () => {
   const { app, directory, id, requestNumber } = await setup()
-  await app.saveKey('qwen')
+  await app.saveKey('qwen-token-plan-cn')
   const body = 'PERSONAL-REVIEW-INSTRUCTIONS'
   const path = await putRole(personal(directory), 'test-reviewer', '查找测试缺口', body,
-    'model: qwen/qwen3.6-plus\ntools: [read, grep, bash]\n')
+    'model: qwen-token-plan-cn/qwen3.6-plus\ntools: [read, grep, bash]\n')
   expect((await app.call(`/api/sessions/${id}/permission`, { permissionMode: 'read-only' }, 'PUT')).status).toBe(200)
 
   await app.accept(id, 'roles-01', '使用 test-reviewer 检查测试缺口')

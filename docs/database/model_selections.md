@@ -17,10 +17,11 @@
 | --- | --- | --- | --- | --- |
 | `scope` | `TEXT` | 否 | PK，等于 `coalesce(session_id, '')` | 读取选择时用的键。会话选择使用会话 ID，默认选择使用空字符串。 |
 | `session_id` | `TEXT` | 是 | FK → `sessions.id` | 会话选择对应的会话 ID。默认选择为 `NULL`。 |
-| `data` | `TEXT` | 否 | 合法 JSON | `ModelSelection` 对象。包含非空字符串 `provider`（服务商）、`modelId`（模型 ID）和可选字符串 `reasoningEffort`（推理强度）。 |
+| `data` | `TEXT` | 否 | 合法 JSON | `ModelSelection` 对象。包含非空字符串 `provider`（服务商）、`modelId`（模型 ID）、可选字符串 `reasoningEffort`（推理强度）和可选整数 `directoryVersion`（模型目录版本）。 |
 
 ## 写入规则
 
+- 新目录的选择写入 `directoryVersion: 1`。旧记录可以缺省此字段。旧版 Qwen 或 Z.AI 的选择需要重新选择模型后才能继续提交。
 - 首次接收运行时，可以保存该会话的初始模型选择。
 - 用户显式切换已有会话的模型时，同时更新会话选择和默认选择。为草稿切换模型时，更新默认选择。
 

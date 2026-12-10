@@ -1,3 +1,4 @@
+import { isModelId, isModelProviderId, type ModelInteractionErrorCode } from '@agent-learning/model/selection'
 import { createServer, validateHeaderValue, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { existsSync } from 'node:fs'
@@ -12,8 +13,11 @@ import {
   McpManager, McpSettingsError, AppConnections, type AppConnectionOptions, MemoryStore, MemoryStoreError, PluginManager, type PluginManagerOptions,
   type AttachmentScope, type ConversationMessage, type ExtensionEntry, type PermissionMode, type QuestionWaitSettings, type SessionPersistence, type SessionSubscriptionEvent, type WebProvider,
 } from '@agent-learning/coding-agent'
-import { Credentials, loadOrCreateBrowserSecret } from '@agent-learning/credentials'
-import { createModelStream, defaultSelection, discoverModels, isModelProvider, type AssistantMessage, type ModelSelection, type ToolCall } from '@agent-learning/model'
+import { Credentials, OAuthReplacementRequiredError, loadOrCreateBrowserSecret } from '@agent-learning/credentials'
+import {
+  cleanupSessionResources, createModelStream, EndpointDiscoveryError, isAvailableModelSelection, ModelRegistry, ModelsConfigError,
+  type AssistantMessage, type ModelSelection, type ToolCall,
+} from '@agent-learning/model'
 import { ScheduleError, ScheduleRunner, Schedules, type ScheduledPlan, type ScheduledRun, type ScheduledSubmission } from '@agent-learning/scheduler'
 import { pickDirectory, type DirectoryPicker } from '../directory-picker.js'
 import { Workspaces, WorkspaceBindingError } from '../workspaces.js'
@@ -25,6 +29,8 @@ import { finishMcpOAuth, handleMcpSettings, isMcpOAuthCallback, isMcpSettingsPat
 import { handlePluginSettings, isPluginSettingsPath } from './plugins.js'
 import { handleAppConnections, isAppConnectionPath } from './app-connections.js'
 import { MemorySettings } from './memory.js'
+import { ModelSettings } from './model-settings.js'
+import { ModelOAuth, ModelOAuthError } from './model-oauth.js'
 import { classifyScheduleHandoffError } from './schedule-handoff.js'
 import { formatSessionExport, isSessionExportFormat } from './session-export.js'
 import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, ScheduleView, UserMemoryView } from './protocol.js'
@@ -34,7 +40,7 @@ type SessionTarget = {
   subscribe(signal: AbortSignal): AsyncIterable<SessionSubscriptionEvent>
 } & Partial<Pick<AgentSession, 'submit' | 'abort' | 'close' | 'initialize' | 'selectModel' | 'selectPermissionMode' | 'reviewPlan' | 'getScheduledSettings' | 'submitScheduled' | 'updateQueue' | 'replyToQuestion' | 'freezeQueue' | 'controlGoal' | 'hasActiveWork'>>
 
-type Notification = Exclude<ServerFrame, { subscriptionId: string } | { type: 'pong' }>['type']
+type Notification = Exclude<ServerFrame, { subscriptionId: string } | { loginId: string } | { type: 'pong' }>['type']
 
 function scheduleView({ creationRunId: _run, deleted: _deleted, ...plan }: ScheduledPlan): ScheduleView {
   return plan
@@ -103,6 +109,10 @@ export type WebServerOptions = {
   webRoot?: string
   browserSecretPath?: string
   modelAuthPath?: string
+  modelsConfigPath?: string
+  migrateLegacyModelProviders?: boolean
+  modelRegistry?: ModelRegistry
+  modelDiscoveryFetch?: typeof fetch
   devOrigin?: `http://127.0.0.1:${number}`
   workspacePath?: string
   sessionPath?: string
@@ -129,7 +139,7 @@ const memoryErrorStatus: Partial<Record<string, number>> = {
   version_conflict: 409, capacity_exceeded: 422, invalid_request: 400,
 }
 class InputError extends Error {
-  constructor(readonly status: number, message: string) { super(message) }
+  constructor(readonly status: number, message: string, readonly errorCode?: ModelInteractionErrorCode) { super(message) }
 }
 async function readJson(req: IncomingMessage): Promise<unknown> {
   if (req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
@@ -150,12 +160,6 @@ async function readBody(req: IncomingMessage, limit: number, message: string): P
     chunks.push(chunk)
   }
   return Buffer.concat(chunks, size)
-}
-async function providerKey(req: IncomingMessage): Promise<string> {
-  const value = await readJson(req)
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 1
-    || !('apiKey' in value) || typeof value.apiKey !== 'string') throw new InputError(400, '请仅提交 apiKey 字符串')
-  return value.apiKey
 }
 function validId(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 128 && !!value.trim()
@@ -178,14 +182,15 @@ async function messageInput(req: IncomingMessage, target: 'sessionId' | 'workspa
   const value = await readJson(req)
   const targetLabel = target === 'sessionId' ? '会话' : '工作区'
   const targetId = value && typeof value === 'object' ? (value as Record<string, unknown>)[target] : undefined
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => ![target, 'text', 'modelId', 'provider', 'reasoningEffort', 'clientMessageId', 'attachmentIds', 'referenceSessionIds'].includes(key)
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => ![target, 'text', 'modelId', 'provider', 'reasoningEffort', 'directoryVersion', 'clientMessageId', 'attachmentIds', 'referenceSessionIds'].includes(key)
     && !(target === 'workspaceId' && ['permissionMode', 'draftSessionId'].includes(key))
     && !(target === 'sessionId' && key === 'mode'))
     || !validId(targetId)
     || !('text' in value) || typeof value.text !== 'string'
-    || !('modelId' in value) || !validId(value.modelId)
-    || ('provider' in value && !validId(value.provider))
+    || !('modelId' in value) || !isModelId(value.modelId)
+    || ('provider' in value && !isModelProviderId(value.provider))
     || ('reasoningEffort' in value && (!('provider' in value) || !validId(value.reasoningEffort)))
+    || ('directoryVersion' in value && value.directoryVersion !== 1)
     || ('mode' in value && value.mode !== 'steer')
     || !('clientMessageId' in value) || !validId(value.clientMessageId)) {
     throw new InputError(400, `请提交原文、模型、有效临时编号和${targetLabel}编号`)
@@ -201,6 +206,7 @@ async function messageInput(req: IncomingMessage, target: 'sessionId' | 'workspa
     ...(attachmentIds.length && { attachmentIds }), ...(referenceSessionIds.length && { referenceSessionIds }),
     ...('mode' in value && value.mode === 'steer' && { mode: 'steer' as const }),
     ...('provider' in value && { provider: value.provider as string }),
+    ...('directoryVersion' in value && value.directoryVersion === 1 && { directoryVersion: 1 as const }),
     ...('reasoningEffort' in value && { reasoningEffort: value.reasoningEffort as ModelSelection['reasoningEffort'] }), } }
 }
 function validFrame(value: unknown): value is ClientFrame {
@@ -210,6 +216,8 @@ function validFrame(value: unknown): value is ClientFrame {
     case 'ping': return validId(frame.probeId)
     case 'subscribe': return validId(frame.subscriptionId) && validId(frame.sessionId)
     case 'unsubscribe': return validId(frame.subscriptionId)
+    case 'subscribe_model_oauth':
+    case 'unsubscribe_model_oauth': return typeof frame.loginId === 'string' && uuid.test(frame.loginId)
     default: return false
   }
 }
@@ -229,6 +237,9 @@ export class WebServer {
   private readonly disposers = new Map<WebSocket, () => void>()
   private closing?: Promise<void>
   private readonly credentials: Credentials
+  private readonly modelRegistry: ModelRegistry
+  private readonly modelSettings: ModelSettings
+  private modelOAuth: ModelOAuth
   private readonly workspaces: Workspaces
   private readonly sessionPath: string
   private readonly attachments: SessionAttachments
@@ -245,21 +256,32 @@ export class WebServer {
 
   constructor(private readonly options: WebServerOptions = {}) {
     this.credentials = new Credentials(options.modelAuthPath)
+    const webProviders = options.webProviders ?? [createTavilyProvider(this.credentials)]
+    this.modelRegistry = options.modelRegistry ?? new ModelRegistry({ credentials: this.credentials, filename: options.modelsConfigPath })
+    this.modelRegistry.reserveProviderIds(['composio', ...webProviders.map(provider => provider.id)])
+    this.modelSettings = new ModelSettings(this.modelRegistry, this.credentials, () => this.notify('models_changed'),
+      () => this.store?.getDefaultSelection(), provider => this.modelOAuth.beginCredentialWrite(provider))
+    this.modelOAuth = this.createModelOAuth()
     const appData = options.globalContextDirectory ?? (options.webSettingsPath ? dirname(options.webSettingsPath) : join(homedir(), '.agent-learning'))
     this.memoryStore = new MemoryStore(options.memoryDirectory ?? join(appData, 'memory'), options.now)
     this.memorySettings = new MemorySettings(options.webSettingsPath)
     this.workspaces = new Workspaces(options.workspacePath)
     this.sessionPath = options.sessionPath ?? join(homedir(), '.agent-learning', 'sessions.sqlite')
     this.attachments = new SessionAttachments(resolve(this.sessionPath + '.files', 'attachments'))
-    this.webSettings = new WebSettings(options.webProviders ?? [createTavilyProvider(this.credentials)], this.credentials, options.webSettingsPath)
+    this.webSettings = new WebSettings(webProviders, this.credentials, options.webSettingsPath)
   }
+  private createModelOAuth() {
+    return new ModelOAuth(this.modelRegistry, provider => this.modelSettings.refreshAndPublish(provider))
+  }
+
   private createSessions(extensions: readonly ExtensionEntry[]) {
     const runtime = this.runtime = new ToolRuntime(id => this.sessions.activityChanged(id))
     const toolResultsRoot = resolve(this.sessionPath + '.files', 'tool-results')
-    const stream = createModelStream(this.credentials, this.options.modelOptions)
+    const stream = createModelStream(this.modelRegistry, this.options.modelOptions)
     return new Sessions<SessionTarget>({
       resolveDirectory: id => this.workspaces.resolveDirectory(id),
       store: this.store,
+      modelRegistry: this.modelRegistry,
       ...(!this.options.createSession && { subagents: {
         home: this.options.skillHome, models: () => this.modelDiscovery(),
         projectEnabled: id => this.workspaces.getProjectAgentsEnabled(id),
@@ -267,7 +289,7 @@ export class WebServer {
       } }),
       getDefaultPermissionMode: () => this.readDefaultPermissionMode(),
       createSession: this.options.createSession ?? ((resolveDirectory, persistence, permissionMode, sessionId) => new AgentSession({
-        resolveDirectory, persistence, permissionMode, sessionId, extensions, stream, subagents: () => this.sessions.subagents, discoverModels: () => this.modelDiscovery(),
+        resolveDirectory, persistence, permissionMode, sessionId, extensions, modelRegistry: this.modelRegistry, stream, subagents: () => this.sessions.subagents, discoverModels: () => this.modelDiscovery(),
         toolResultsRoot,
         tools: (cwd, fileVersions) => createTools(runtime, createWebTools(this.webSettings, runtime, sessionId), cwd, sessionId, toolResultsRoot, fileVersions),
         compaction: this.options.compaction,
@@ -304,6 +326,11 @@ export class WebServer {
       onStarted: () => this.notify('sessions_changed'),
     })
   }
+  private async initializeModelDirectory() {
+    const legacy = this.options.migrateLegacyModelProviders ?? (this.store?.hasLegacyModelSelections() || undefined)
+    await this.modelSettings.initialize(legacy)
+  }
+
   async start(): Promise<{ url: string; authUrl: string; devAuthUrl?: string }> {
     if (this.closing) await this.closing
     if (this.server) throw new Error('服务已经启动')
@@ -314,11 +341,15 @@ export class WebServer {
     if (this.server) throw new Error('服务已经启动')
     this.auth = new BrowserAuth(secret, this.options.now)
     this.closing = undefined
+    this.modelOAuth = this.createModelOAuth()
     if (!this.options.createSession || this.options.sessionPath) {
       this.store = SessionStore.open(this.sessionPath)
       this.schedules = new Schedules(this.store.schedules, this.options.now ?? Date.now, () => this.notify('sessions_changed'))
     }
-    try { this.sessions = this.createSessions(extensions) }
+    try {
+      await this.initializeModelDirectory()
+      this.sessions = this.createSessions(extensions)
+    }
     catch (error) { this.store?.close(); this.store = undefined; throw error }
     if (this.store) {
       void this.pruneAttachments(this.store).catch(() => undefined)
@@ -385,10 +416,7 @@ export class WebServer {
       this.listenOrigin = url
       this.origins = new Set([url])
       if (this.options.devOrigin) this.origins.add(this.options.devOrigin)
-      this.stopWatching = this.credentials.watch(() => {
-        this.notify('models_changed')
-        this.notify('web_settings_changed')
-      })
+      this.stopWatching = await this.modelSettings.start(() => this.notify('web_settings_changed'))
       this.heartbeat = setInterval(() => {
         for (const client of ws.clients) {
           const state = this.missedPongs.get(client) ?? 0
@@ -432,22 +460,34 @@ export class WebServer {
   private async prepareScheduled(run: ScheduledRun): Promise<ScheduledSubmission> {
     const submission = run.submission
     if (!submission) throw new Error('定时任务缺少提交内容')
-    if (submission.modelSelection && submission.permissionMode) return submission
+    if (submission.modelSelection && submission.permissionMode) {
+      await this.validateScheduledModel(submission.modelSelection)
+      return submission
+    }
 
     const reuse = submission.sessionId !== run.id
     const target = reuse ? this.sessions.getPublic(submission.sessionId) : undefined
     if (reuse && !target?.getScheduledSettings) throw new InputError(404, '原会话已不可用')
     const settings = target?.getScheduledSettings?.()
-    const modelSelection = settings?.modelSelection ?? (await this.modelDiscovery()).defaultSelection
-    if (!modelSelection) throw new InputError(400, '没有可用模型，请先配置模型')
-    const permissionMode = settings?.permissionMode ?? await this.readDefaultPermissionMode()
+    const modelSelection = submission.modelSelection ?? settings?.modelSelection ?? (await this.modelDiscovery()).defaultSelection
+    if (!modelSelection) throw new ScheduleError(400, '没有可用模型，请先配置模型', 'schedule_model_invalid')
+    await this.validateScheduledModel(modelSelection)
+    const permissionMode = submission.permissionMode ?? settings?.permissionMode ?? await this.readDefaultPermissionMode()
     return { ...submission, modelSelection, permissionMode }
+  }
+
+  private async validateScheduledModel(selection: ModelSelection) {
+    if (!isAvailableModelSelection(selection, (await this.modelDiscovery()).models)) {
+      throw new ScheduleError(400, '定时任务的模型或推理强度已不可用，请重新选择。', 'schedule_model_invalid')
+    }
   }
 
   private async submitScheduled(run: ScheduledRun, signal: AbortSignal) {
     const submission = run.submission
-    if (!submission?.modelSelection) throw new InputError(400, '定时任务缺少模型选择')
+    if (!submission?.modelSelection) throw new ScheduleError(400, '定时任务缺少模型选择', 'schedule_model_invalid')
     const { workspaceId, sessionId, modelSelection, permissionMode, text } = submission
+    await this.validateScheduledModel(modelSelection)
+    signal.throwIfAborted()
     const input = { ...modelSelection, text, clientMessageId: run.id }
     const submit = (target: SessionTarget, firstPermission?: PermissionMode) => {
       if (!target.submitScheduled) throw new InputError(503, '当前会话不支持定时执行')
@@ -541,28 +581,24 @@ export class WebServer {
       } catch (error) { this.sessionError(res, error, '定时任务请求失败，请重试') }
       return
     }
-    if (url.pathname === '/api/models' && req.method === 'GET') {
-      try { this.json(res, 200, await this.modelDiscovery()) }
-      catch (error) { this.sessionError(res, error, '无法读取模型选择') }
-      return
-    }
+    if (await this.handleModelSettings(url.pathname, req, res)) return
     if (url.pathname === '/api/model-selection' && req.method === 'PUT') {
       try {
         const value = await readJson(req)
         if (!value || typeof value !== 'object' || Array.isArray(value)
-          || Object.keys(value).some(key => !['provider', 'modelId', 'reasoningEffort', 'sessionId'].includes(key))
-          || !('provider' in value) || !validId(value.provider) || !('modelId' in value) || !validId(value.modelId)
+          || Object.keys(value).some(key => !['provider', 'modelId', 'reasoningEffort', 'sessionId', 'directoryVersion'].includes(key))
+          || !('provider' in value) || !isModelProviderId(value.provider) || !('modelId' in value) || !isModelId(value.modelId)
           || ('sessionId' in value && !validId(value.sessionId))) {
-          throw new InputError(400, '请提交有效的模型选择')
+          throw new InputError(400, '请提交有效的模型选择', 'model_selection_invalid')
         }
-        const { models } = await discoverModels(this.credentials)
+        const { models } = await this.modelDiscovery()
         const model = models.find(item => item.id === value.modelId && item.provider === value.provider)
-        if (!model) throw new InputError(400, '当前模型不可用，请重新选择')
+        if (!model) throw new InputError(400, '当前模型不可用，请重新选择', 'model_reselection_required')
         const effort = 'reasoningEffort' in value ? value.reasoningEffort : undefined
         if (model.reasoningEfforts ? !model.reasoningEfforts.some(level => level === effort) : effort !== undefined) {
-          throw new InputError(400, '所选模型不支持此推理强度')
+          throw new InputError(400, '所选模型不支持此推理强度', 'model_selection_invalid')
         }
-        const selection: ModelSelection = { provider: model.provider, modelId: model.id,
+        const selection: ModelSelection = { provider: model.provider, modelId: model.id, directoryVersion: 1,
           ...(effort !== undefined && { reasoningEffort: effort as ModelSelection['reasoningEffort'] }) }
         const id = 'sessionId' in value ? value.sessionId as string : undefined
         if (id) {
@@ -830,21 +866,6 @@ export class WebServer {
       }
       return
     }
-    const provider = /^\/api\/providers\/([a-z][a-z0-9-]*)$/.exec(url.pathname)?.[1]
-    if (provider && isModelProvider(provider) && (req.method === 'PUT' || req.method === 'DELETE')) {
-      try {
-        if (req.method === 'PUT') {
-          await this.credentials.saveApiKey(provider, await this.readKey(req))
-        } else await this.credentials.deleteApiKey(provider)
-        this.json(res, 200, await this.modelDiscovery())
-        this.notify('models_changed')
-      } catch (error) {
-        const status = error instanceof InputError ? error.status : 500
-        const message = error instanceof Error ? error.message : '本地凭据更新失败'
-        this.respond(res, status, JSON.stringify({ error: message }), { 'content-type': 'application/json; charset=utf-8' })
-      }
-      return
-    }
     if (!['GET', 'HEAD'].includes(req.method ?? '') || url.pathname.startsWith('/api/')) { this.respond(res, 404, '未找到'); return }
     try {
       const root = await realpath(this.options.webRoot ?? fileURLToPath(new URL('../../../../web/dist/', import.meta.url)))
@@ -856,12 +877,70 @@ export class WebServer {
       res.end(req.method === 'HEAD' ? undefined : content)
     } catch { this.respond(res, 404, '未找到页面或资源，请先运行 npm run build。') }
   }
-  private async modelDiscovery() {
-    const discovery = await discoverModels(this.credentials)
-    const first = discovery.models.find(model => model.provider === 'deepseek' && model.id === 'deepseek-flash') ?? discovery.models[0]
-    const selection = this.store?.getDefaultSelection() ?? (first && defaultSelection(first))
-    return { ...discovery, ...(selection && { defaultSelection: selection }) }
+  private modelDiscovery() { return this.modelSettings.view() }
+
+  private async handleModelSettings(path: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    const method = req.method
+    const builtin = /^\/api\/providers\/([a-z][a-z0-9-]*)$/.exec(path)?.[1]
+    const custom = /^\/api\/custom-providers\/([^/]+)$/.exec(path)?.[1]
+    const start = /^\/api\/providers\/([a-z][a-z0-9-]*)\/oauth\/start$/.exec(path)?.[1]
+    const login = /^\/api\/oauth\/([^/]+)(\/respond)?$/.exec(path)
+    try {
+      if (path === '/api/models' && method === 'GET') {
+        this.json(res, 200, await this.modelDiscovery())
+      } else if (start && method === 'POST') {
+        this.json(res, 202, this.modelOAuth.start(start))
+      } else if (login && (login[2] ? method === 'POST' : method === 'GET' || method === 'DELETE')) {
+        const [, id] = login
+        if (!uuid.test(id)) throw new ModelOAuthError('此登录已失效，请重新开始。', 'expired')
+        if (method === 'POST') {
+          const body = await readJson(req)
+          if (!isSettingsObject(body) || Object.keys(body).length !== 2 || !validId(body.promptId) || typeof body.answer !== 'string') {
+            throw new ModelOAuthError('请提交当前提示编号和答复。')
+          }
+          this.json(res, 200, this.modelOAuth.respond(id, body.promptId, body.answer))
+        } else this.json(res, 200, method === 'DELETE' ? await this.modelOAuth.cancel(id) : this.modelOAuth.state(id))
+      } else if (builtin && (method === 'PUT' || method === 'DELETE')) {
+        const key = method === 'PUT' ? await this.readKey(req, true) : undefined
+        this.modelOAuth.assertIdle(builtin)
+        this.json(res, 200, await this.modelSettings.changeBuiltin(builtin, key))
+      } else if (custom && (method === 'PUT' || method === 'DELETE')) {
+        const body = await readJson(req)
+        this.json(res, 200, method === 'PUT' ? await this.modelSettings.saveCustom(custom, body)
+          : await this.modelSettings.deleteCustom(custom, body))
+      } else if (path === '/api/providers/discover-models' && method === 'POST') {
+        const controller = new AbortController()
+        const abort = () => controller.abort()
+        res.once('close', abort)
+        if (res.destroyed) abort()
+        try {
+          const models = await this.modelSettings.probe(await readJson(req), controller.signal, this.options.modelDiscoveryFetch)
+          this.json(res, 200, { models })
+        } finally { res.off('close', abort) }
+      } else return false
+    } catch (error) {
+      if (!res.destroyed) {
+        if (error instanceof OAuthReplacementRequiredError) {
+          this.json(res, 409, { error: error.message, errorCode: 'oauth_replace_required' })
+        } else if (error instanceof ModelsConfigError) {
+          const [status, errorCode] = ({
+            conflict: [409, 'config_conflict'], invalid: [400, 'invalid_settings'], corrupted: [400, 'config_corrupted'],
+            not_found: [404, 'provider_not_found'], reserved: [400, 'provider_reserved'],
+          } as const)[error.code]
+          this.json(res, status, { error: error.message, errorCode })
+        } else if (error instanceof ModelOAuthError) {
+          const status = { provider_busy: 409, closed: 503, unsupported: 404, expired: 404, invalid: 400 }[error.code]
+          this.json(res, status, { error: error.message, errorCode: error.code })
+        } else if (error instanceof EndpointDiscoveryError) {
+          this.json(res, 422, { error: error.message, errorCode: error.code, upstreamStatus: error.upstreamStatus })
+        }
+        else if (error instanceof InputError) this.json(res, error.status, { error: error.message, errorCode: 'invalid_settings' })
+        else this.json(res, 500, { error: '模型设置操作失败，请检查本机配置文件后重试。', errorCode: 'settings_failed' })
+      }
+    }
+    return true
   }
+
   private async target(id: string, res: ServerResponse, onRelease: (release: () => void) => void): Promise<SessionTarget> {
     if (this.closing) throw new InputError(503, '服务正在关闭')
     const disconnected = new AbortController()
@@ -953,7 +1032,7 @@ export class WebServer {
       this.json(res, 409, { error: error.message })
     } else if (error instanceof SessionSubmitError) {
       this.json(res, { invalid: 400, busy: 409, closed: 503, model_selection_changed: 409 }[error.code], {
-        error: error.message, ...(error.code === 'model_selection_changed' && { code: error.code }),
+        error: error.message, ...(error.code === 'model_selection_changed' && { code: error.code }), errorCode: error.errorCode,
       })
     } else if (error instanceof SessionWriteError) {
       this.json(res, error.reason === 'unconfirmed' ? 500 : 507, {
@@ -962,7 +1041,7 @@ export class WebServer {
     } else if (error instanceof SessionReadError) {
       this.json(res, 500, { error: error.message })
     } else if (error instanceof InputError || error instanceof ScheduleError) {
-      this.json(res, error.status, { error: error.message })
+      this.json(res, error.status, { error: error.message, errorCode: error.errorCode })
     } else if (error instanceof AttachmentInputError) {
       this.json(res, 400, { error: error.message })
     } else this.json(res, 500, { error: fallback })
@@ -971,12 +1050,17 @@ export class WebServer {
     this.respond(res, status, JSON.stringify(payload), { 'content-type': 'application/json; charset=utf-8' })
   }
 
-  private async readKey(req: IncomingMessage): Promise<string> {
-    const key = await providerKey(req)
-    if (!key.trim()) throw new InputError(400, 'API Key 须非空且可用于认证头')
-    try { validateHeaderValue('Authorization', `Bearer ${key}`) }
+  private async readKey(req: IncomingMessage, allowOAuthReplacement = false) {
+    const value = await readJson(req)
+    if (!isSettingsObject(value) || typeof value.apiKey !== 'string'
+      || Object.keys(value).some(key => key !== 'apiKey' && (!allowOAuthReplacement || key !== 'replaceOAuth'))
+      || ('replaceOAuth' in value && typeof value.replaceOAuth !== 'boolean')) {
+      throw new InputError(400, allowOAuthReplacement ? '请提交有效的 API Key 和可选的 OAuth 替换确认。' : '请仅提交 apiKey 字符串')
+    }
+    if (!value.apiKey.trim()) throw new InputError(400, 'API Key 须非空且可用于认证头')
+    try { validateHeaderValue('Authorization', `Bearer ${value.apiKey}`) }
     catch { throw new InputError(400, 'API Key 须非空且可用于认证头') }
-    return key
+    return { apiKey: value.apiKey, replaceOAuth: value.replaceOAuth === true }
   }
 
   private async pick(req: IncomingMessage, res: ServerResponse) {
@@ -1128,7 +1212,7 @@ export class WebServer {
     try {
       if (providerId) {
         if (!this.webSettings.hasProvider(providerId)) throw new InputError(404, '没有此网页服务商。')
-        if (req.method === 'PUT') await this.credentials.saveApiKey(providerId, await this.readKey(req))
+        if (req.method === 'PUT') await this.credentials.saveApiKey(providerId, (await this.readKey(req)).apiKey)
         else await this.credentials.deleteApiKey(providerId)
       } else if (req.method === 'PUT') {
         const selection = await readJson(req)
@@ -1151,7 +1235,7 @@ export class WebServer {
     const pending = (this.sends.get(client) ?? Promise.resolve()).then(() => new Promise<void>((done, reject) => {
       if (signal?.aborted) { done(); return }
       if (client.readyState !== WebSocket.OPEN || client.bufferedAmount > maxBufferedBytes) { reject(new Error('Connection unavailable')); return }
-      if (frame.type !== 'pong' && !('subscriptionId' in frame)) {
+      if (frame.type !== 'pong' && !('subscriptionId' in frame) && !('loginId' in frame)) {
         const notifications = this.notifications.get(client)
         notifications?.delete(frame.type)
         if (!notifications?.size) this.notifications.delete(client)
@@ -1174,7 +1258,14 @@ export class WebServer {
   private connect(client: WebSocket) {
     let current: { id: string; controller: AbortController } | undefined
     const cancel = () => { current?.controller.abort(); current = undefined }
-    const cleanup = () => { cancel(); this.disposers.delete(client); this.missedPongs.delete(client); this.sends.delete(client); this.notifications.delete(client) }
+    const logins = new Map<string, { controller: AbortController; stop(): void }>()
+    const cancelLogin = (id: string) => {
+      const item = logins.get(id)
+      item?.controller.abort()
+      item?.stop()
+      logins.delete(id)
+    }
+    const cleanup = () => { cancel(); for (const id of logins.keys()) cancelLogin(id); this.disposers.delete(client); this.missedPongs.delete(client); this.sends.delete(client); this.notifications.delete(client) }
     this.disposers.set(client, cleanup)
     this.missedPongs.set(client, 0)
     client.on('pong', () => this.missedPongs.set(client, 0))
@@ -1191,6 +1282,25 @@ export class WebServer {
       }
       if (frame.type === 'unsubscribe') {
         if (current?.id === frame.subscriptionId) cancel()
+        return
+      }
+      if (frame.type === 'unsubscribe_model_oauth') {
+        cancelLogin(frame.loginId)
+        return
+      }
+      if (frame.type === 'subscribe_model_oauth') {
+        const { loginId } = frame
+        cancelLogin(loginId)
+        const controller = new AbortController()
+        try {
+          const stop = this.modelOAuth.subscribe(loginId, state => {
+            void this.send(client, { type: 'model_oauth_state', loginId, state }, controller.signal)
+              .catch(() => { cleanup(); client.terminate() })
+          })
+          logins.set(loginId, { controller, stop })
+        } catch {
+          void this.send(client, { type: 'model_oauth_expired', loginId }).catch(() => { cleanup(); client.terminate() })
+        }
         return
       }
       cancel()
@@ -1236,6 +1346,7 @@ export class WebServer {
     if (this.closing) return this.closing
     this.sessions?.freezeQueues()
     this.closing = (async () => {
+      const oauth = this.modelOAuth.close()
       await this.scheduleRunner?.stop()
       this.scheduleRunner = undefined
       this.schedules = undefined
@@ -1263,11 +1374,12 @@ export class WebServer {
       const plugins = this.plugins
       this.plugins = undefined
       try {
-        const results = await Promise.allSettled([this.sessions?.close(), plugins?.close(), appConnections?.close(), mcp?.close()])
+        const results = await Promise.allSettled([this.sessions?.close(), plugins?.close(), appConnections?.close(), mcp?.close(), oauth, this.modelSettings.close()])
         const failure = results.find(result => result.status === 'rejected')
         if (failure) throw failure.reason
       }
       finally {
+        cleanupSessionResources()
         this.store?.close()
         this.store = undefined
         if (ws) await new Promise<void>(done => ws.close(() => done()))

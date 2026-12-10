@@ -1,5 +1,6 @@
+import { isModelId, isModelInteractionErrorCode, isModelProviderId } from '@agent-learning/model/selection'
 import { isPermissionMode } from '@agent-learning/server/protocol'
-import type { ActiveContent, CompactionRecord, ConversationMessage, ConversationSnapshot, ExtensionNotice, GoalView, InteractionState, NestedToolCallRecord, PlanState, RunRecord, SaveFailure, ServerFrame, SkillSource } from '@agent-learning/server/protocol'
+import type { ActiveContent, CompactionRecord, ConversationMessage, ConversationSnapshot, ExtensionNotice, GoalView, InteractionState, ModelLoginState, NestedToolCallRecord, PlanState, RunRecord, SaveFailure, ServerFrame, SkillSource } from '@agent-learning/server/protocol'
 import type { AssistantMessage, ModelFailureKind, ModelMessage, ModelSelection, ReasoningEffort } from '@agent-learning/model'
 import type { LocalSubmission } from '../types'
 import { retryReasons, terminalOnly } from './model-retry'
@@ -14,7 +15,8 @@ export type ChatState = {
   error: string | null
   connectionNotice?: CopyKey
 }
-export type Subscription = (() => void) & { reconnect?: () => void; requestSnapshot?: () => void; setSession: (sessionId: string | null) => void }
+export type SubscribeModelOAuth = (loginId: string, onState: (state: ModelLoginState) => void, onExpired: () => void, onConnected?: () => void) => () => void
+export type Subscription = (() => void) & { reconnect?: () => void; requestSnapshot?: () => void; subscribeModelOAuth?: SubscribeModelOAuth; setSession: (sessionId: string | null) => void }
 export type Subscribe = (onState: (state: ChatState) => void, onModelsChanged?: () => void, onWorkspacesChanged?: () => void, onWebSettingsChanged?: () => void, onSessionsChanged?: () => void, onPermissionSettingsChanged?: () => void, onExtensionNotice?: (notice: ExtensionNotice, sessionId: string) => void, onMcpSettingsChanged?: () => void, onSessionActivityChanged?: () => void) => Subscription
 export const initialState: ChatState = { sessionId: null, connection: 'connecting', snapshot: null, slow: false, error: null }
 
@@ -25,8 +27,9 @@ export const reasoningEffort = (value: unknown): value is ReasoningEffort =>
   typeof value === 'string' && ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value)
 
 export function modelSelection(value: unknown): value is ModelSelection {
-  return record(value) && typeof value.provider === 'string' && value.provider !== ''
-    && typeof value.modelId === 'string' && value.modelId !== ''
+  return record(value) && isModelProviderId(value.provider)
+    && isModelId(value.modelId)
+    && (value.directoryVersion === undefined || value.directoryVersion === 1)
     && (value.reasoningEffort === undefined || reasoningEffort(value.reasoningEffort))
 }
 
@@ -118,7 +121,8 @@ function modelMessage(value: unknown): value is ModelMessage {
   return value.role === 'assistant' && typeof value.api === 'string' && typeof value.provider === 'string'
     && typeof value.model === 'string' && (value.errorMessage === undefined || typeof value.errorMessage === 'string') && ['pending', 'stop', 'length', 'toolUse', 'error', 'aborted'].includes(value.stopReason as string)
     && (value.failure === undefined || value.stopReason === 'error' && modelFailure(value.failure))
-    && (value.usage === undefined || usage(value.usage)) && (value.errorCode === undefined || value.errorCode === 'context_overflow')
+    && (value.usage === undefined || usage(value.usage))
+    && (value.errorCode === undefined || value.errorCode === 'context_overflow' || isModelInteractionErrorCode(value.errorCode))
     && Array.isArray(value.content) && value.content.every(block => record(block) && (
       textContent(block) || (block.type === 'thinking' && typeof block.thinking === 'string')
       || (block.type === 'toolCall' && typeof block.id === 'string' && typeof block.name === 'string' && record(block.arguments) && (block.argumentsError === undefined || typeof block.argumentsError === 'string'))

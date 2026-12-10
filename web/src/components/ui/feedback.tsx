@@ -75,8 +75,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   return <ToastContext.Provider value={show}>
     {children}
-    {toast && createPortal(<div key={toast.sequence} className="feedback-toast" role="status">
-      <InlineFeedback tone={toast.tone}>{toast.message}</InlineFeedback>
+    {createPortal(<div aria-live="polite" aria-atomic="true" className={toast ? 'feedback-toast' : undefined} role={toast ? 'status' : undefined}>
+      {toast && <InlineFeedback key={toast.sequence} className="feedback-toast-body" tone={toast.tone}>{toast.message}</InlineFeedback>}
     </div>, document.body)}
   </ToastContext.Provider>
 }

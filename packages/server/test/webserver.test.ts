@@ -1351,21 +1351,16 @@ describe('消息提交与模型生命周期', () => {
     expect((await first).snapshot).toEqual(emptyWithSubagents)
   })
 
-  it('凭据未配置也先回执，随后形成正式失败回复并释放忙碌', async () => {
+  it('凭据未配置时拒绝提交并保持会话为空', async () => {
     const app = await setup()
     const auth = await cookie(app.authUrl)
     const sessionId = await pickSession(app.url, auth)
     const response = await http(app.url + '/api/messages', { Cookie: auth, 'Content-Type': 'application/json' }, 'POST', JSON.stringify({ ...baseMessage, sessionId }))
-    expect(response.status).toBe(202)
-    expect(JSON.parse(response.text)).toMatchObject({ clientMessageId: 'local-http', userMessageId: expect.any(String), acceptedSeq: 1 })
-    let snapshot!: ConversationSnapshot
-    await vi.waitFor(async () => {
-      snapshot = await serverSnapshot(app.url, auth, sessionId)
-      expect(snapshot.running).toBeNull()
-      expect(snapshot.messages).toHaveLength(2)
-    })
-    expect(snapshot.messages[0].message.content).toBe('  原文\n保留  ')
-    expect(snapshot.messages[1].message).toMatchObject({ role: 'assistant', stopReason: 'error' })
+    expect(response.status).toBe(400)
+    expect(JSON.parse(response.text).error).toContain('重新选择')
+    const snapshot = await serverSnapshot(app.url, auth, sessionId)
+    expect(snapshot.running).toBeNull()
+    expect(snapshot.messages).toEqual([])
   })
 
   it('真实 SDK 流跨断线继续，重订阅恢复同一进度；关闭服务取消当前调用', async () => {
@@ -1374,8 +1369,8 @@ describe('消息提交与模型生命周期', () => {
     const send = (delta: object) => upstream!.delta(delta)
     const controlledFetch: typeof fetch = async (url, init) => {
       calls++
-      expect(new Headers(init?.headers).get('x-api-key')).toBe('controlled-server-key')
-      expect(new URL(String(url)).pathname).toBe('/anthropic/v1/messages')
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer controlled-server-key')
+      expect(new URL(String(url)).pathname).toBe('/chat/completions')
       expect(JSON.parse(String(init?.body))).toMatchObject({ model: 'deepseek-flash', stream: true })
       return new Response(new ReadableStream<Uint8Array>({ start(controller) {
         upstream = fixtureStream(url, frame => controller.enqueue(new TextEncoder().encode(frame)), { id: 'response-1', model: 'provider-model' })
@@ -2880,8 +2875,8 @@ it('模型选择保存被回滚时，接口、默认值和会话快照保留上�
     const failed = await save({ ...first, reasoningEffort: 'low' })
     expect(failed.status).toBe(507)
     expect(JSON.parse(failed.text)).toMatchObject({ code: 'save_rejected' })
-    expect(JSON.parse((await http(app.url + '/api/models', headers)).text).defaultSelection).toEqual(first)
-    expect((await serverSnapshot(app.url, auth, sessionId)).modelSelection).toEqual(first)
+    expect(JSON.parse((await http(app.url + '/api/models', headers)).text).defaultSelection).toEqual({ ...first, directoryVersion: 1 })
+    expect((await serverSnapshot(app.url, auth, sessionId)).modelSelection).toEqual({ ...first, directoryVersion: 1 })
   } finally { reject.mockRestore() }
 })
 
@@ -3242,7 +3237,7 @@ describe('Feature 4 personal extensions from the HTTP entry', () => {
           { message: { content: 'transformed' } }, { message: { content: [{ text: '模型完成' }] } },
         ] } })
         await vi.waitFor(async () => expect(await trace()).toEqual(['new', 'waiting', 'released', 'http 200',
-          'deepseek anthropic-messages deepseek-flash response', 'shutdown', 'resume']))
+          'deepseek openai-completions deepseek-flash response', 'shutdown', 'resume']))
       }
     } finally {
       await writeFile(release, '')

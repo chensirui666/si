@@ -2,6 +2,8 @@ import { test, expect } from '@playwright/experimental-ct-react'
 import { draftKey, recentSessionKey } from '../chat/drafts'
 import { ChatPageHarness } from '../test/ChatPageHarness'
 
+const hairline = /rgb\(222, 222, 219\) 0px 0px 0px 0\.5px inset/
+
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/settings/question-wait', route => route.fulfill({ json: { timeout: 120 } }))
   await page.route('**/api/web/settings', route => route.fulfill({
@@ -15,7 +17,6 @@ test.beforeEach(async ({ page }) => {
 test('桌面切换分类保持弹窗尺寸，窄屏铺满窗口且长内容独立滚动', async ({ mount, page }) => {
   await mount(<ChatPageHarness />)
   const home = page.getByRole('combobox', { name: '内容区', exact: true })
-  const hairline = /rgb\(222, 222, 219\) 0px 0px 0px 0\.5px inset/
   await expect(home).toHaveCSS('box-shadow', hairline)
   await page.getByRole('button', { name: '设置', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '设置' })
@@ -107,7 +108,7 @@ test('设置弹窗约束键盘焦点，Escape 关闭后返回入口并清空 Key
   await dialog.getByRole('combobox', { name: '提供方', exact: true }).click()
   await page.getByRole('option', { name: 'DeepSeek', exact: true }).click()
   await expect(dialog.getByRole('combobox', { name: '提供方', exact: true })).toBeFocused()
-  const key = page.getByLabel('API Key', { exact: true })
+  const key = page.getByLabel('API 密钥', { exact: true })
   await key.fill('fake-browser-private-key')
   await expect(key).toHaveAttribute('type', 'password')
   for (let i = 0; i < 8; i++) {
@@ -176,6 +177,10 @@ test('网页工具分别选择能力服务商，保存共用 Key 后再编辑没
   await search.click()
   await page.getByRole('option', { name: '测试搜索' }).click()
   await expect.poll(() => view.searchProvider).toBe('search-only')
+  const toast = page.locator('.feedback-toast')
+  await expect(toast).toHaveText('网页服务商选择已保存在本机')
+  await expect(toast).toHaveCSS('z-index', '30')
+  await expect(toast).toHaveCount(0, { timeout: 5000 })
   const edit = card.getByRole('button', { name: '编辑 Tavily' })
   await expect(edit).toHaveCSS('background-color', 'rgb(240, 240, 238)')
   await expect(edit).toHaveCSS('color', 'rgb(26, 26, 26)')
@@ -185,7 +190,7 @@ test('网页工具分别选择能力服务商，保存共用 Key 后再编辑没
   const key = page.getByLabel('API Key', { exact: true })
   await key.fill('example-tavily-key')
   await page.getByRole('button', { name: '保存', exact: true }).click()
-  await expect(page.getByText('已保存在本机，尚未验证远端有效性')).toBeVisible()
+  await expect(toast).toHaveText('已保存在本机，尚未验证远端有效性')
   await expect(card.getByRole('img', { name: '已配置' })).toHaveCSS('background-color', 'rgb(22, 117, 68)')
   await expect(card.getByText('已配置', { exact: true })).toHaveCount(0)
   await expect(key).toHaveValue('')
@@ -209,6 +214,8 @@ test('网页工具分别选择能力服务商，保存共用 Key 后再编辑没
   blockCheck = false
   await check.click()
   await expect(confirm).toHaveCount(0)
+  await expect(toast).toHaveText('已删除本机配置')
+  await expect(page.locator('.settings-dialog .configuration-success')).toHaveCount(0)
   expect(deletes).toBe(1)
   await expect(card.getByRole('img', { name: '未配置' })).toBeVisible()
   await expect(edit).toBeFocused()
@@ -481,4 +488,141 @@ test('个人摘要保存未确认，关闭再打开仍可核对原草稿', async
   await expect(dialog.getByRole('status')).toContainText('摘要已保存')
   await expect(editor).toHaveValue('本次编辑的内容')
   expect(writes).toBe(1)
+})
+
+test('09/16 自定义表单保留探测失败与版本冲突前的草稿，刷新版本后可以保存', async ({ mount, page }) => {
+  const provider = { id: 'lab', name: 'Lab', kind: 'custom', authMethods: ['api_key'], authSource: 'file', authType: 'api_key',
+    status: { state: 'configured' }, definition: { baseUrl: 'http://localhost:9000/v1', api: 'openai-completions',
+      models: [{ id: 'old-model', contextWindow: 128000, maxTokens: 16384 }] } }
+  let version = 'first'
+  const saves: unknown[] = []
+  await page.route('**/api/models', route => route.fulfill({ json: { configVersion: version, models: [], providers: [provider] } }))
+  await page.route('**/api/providers/discover-models', route => {
+    expect(route.request().postDataJSON()).toEqual({ baseUrl: 'http://localhost:9000/v1', api: 'openai-completions', reuseCredentialFor: 'lab' })
+    return route.fulfill({ status: 502, json: { error: 'Endpoint does not provide a model list.' } })
+  })
+  await page.route('**/api/custom-providers/lab', route => {
+    const input = route.request().postDataJSON()
+    saves.push(input)
+    if (input.configVersion !== version) return route.fulfill({ status: 409, json: { error: 'Conflict' } })
+    return route.fulfill({ json: { configVersion: version, models: [], providers: [provider] } })
+  })
+  await mount(<ChatPageHarness useModelApi />)
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('button', { name: '模型', exact: true }).click()
+  const card = page.getByRole('article', { name: 'Lab' })
+  await expect(card).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+  await expect(card).toHaveCSS('border-color', 'rgb(222, 222, 219)')
+  await card.getByRole('button', { name: '编辑' }).click()
+  await expect(card).toHaveCSS('background-color', 'rgb(247, 247, 245)')
+  await expect(card).toHaveCSS('border-color', 'rgba(0, 0, 0, 0)')
+  await expect(card).toHaveCSS('border-radius', '16px')
+  await expect(card).toHaveCSS('padding', '16px')
+  await expect(card).toHaveCSS('gap', '14px')
+  const form = card.getByRole('form', { name: '编辑自定义提供方' })
+  await expect(form).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  const protocolLabel = form.getByText('协议', { exact: true })
+  await expect(protocolLabel).toHaveCSS('font-size', '12px')
+  await expect(protocolLabel).toHaveCSS('line-height', '18px')
+  await expect(protocolLabel).toHaveCSS('font-weight', '500')
+  await expect(protocolLabel).toHaveCSS('color', 'rgb(97, 102, 107)')
+  const protocol = form.getByRole('combobox', { name: '协议' })
+  await expect(protocol).toHaveAttribute('data-slot', 'select-trigger')
+  await expect(protocol).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+  await expect(protocol).toHaveCSS('border-color', 'rgba(0, 0, 0, 0)')
+  await expect(protocol).toHaveCSS('box-shadow', hairline)
+  await expect(protocol).toHaveCSS('height', '36px')
+  await expect(protocol).toHaveCSS('font-size', '13px')
+  await expect(protocol).toHaveCSS('line-height', '20px')
+  await expect(protocol).toHaveCSS('font-weight', '400')
+  await protocol.click()
+  await expect(page.getByRole('listbox')).toHaveCSS('z-index', '21')
+  await page.getByRole('option', { name: 'openai-completions' }).click()
+  await expect(form.getByLabel('提供方 ID')).toHaveAttribute('readonly', '')
+  await expect(form.getByLabel('提供方 ID')).toHaveCSS('box-shadow', hairline)
+  await expect(form.getByRole('group', { name: '模型 1' })).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+  await expect(form.getByRole('group', { name: '模型 1' })).toHaveCSS('border-radius', '12px')
+  await expect(form.getByLabel('API 密钥', { exact: true })).toHaveCount(0)
+  await form.getByLabel('模型 ID', { exact: true }).fill('manual-model')
+  await form.getByLabel('API 地址').fill('http://LOCALHOST:9000/v1/')
+  await form.getByRole('button', { name: '获取可用模型' }).click()
+  await expect(form.getByRole('alert')).toContainText('Endpoint does not provide a model list.')
+  await expect(form.getByLabel('模型 ID', { exact: true })).toHaveValue('manual-model')
+  version = 'external'
+  const save = form.getByRole('button', { name: '保存', exact: true })
+  await save.click()
+  await expect(form.getByRole('alert').filter({ hasText: '当前草稿会保留' })).toBeVisible()
+  await expect(save).toBeDisabled()
+  await form.getByRole('button', { name: '读取最新配置版本' }).click()
+  await expect(form.getByLabel('模型 ID', { exact: true })).toHaveValue('manual-model')
+  await save.click()
+  await expect(page.locator('.feedback-toast')).toHaveText('自定义提供方已保存。')
+  expect(saves).toEqual(['first', 'external'].map(configVersion => ({
+    mode: 'edit', configVersion, key: { action: 'keep' },
+    definition: { baseUrl: 'http://localhost:9000/v1', api: 'openai-completions',
+      models: [{ id: 'manual-model', contextWindow: 128000, maxTokens: 16384 }] },
+  })))
+})
+
+test('08 配置损坏时保留内置认证入口', async ({ mount, page }) => {
+  await page.route('**/api/models', route => route.fulfill({ json: {
+    configVersion: 'invalid', configError: 'models.json contains invalid JSON.', models: [],
+    providers: [{ id: 'openai', name: 'OpenAI', kind: 'builtin', authMethods: ['api_key'], status: { state: 'missing' } }],
+  } }))
+  await mount(<ChatPageHarness useModelApi />)
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: '设置' })
+  await settings.getByRole('button', { name: '模型', exact: true }).click()
+  await expect(settings.getByRole('alert')).toContainText('请先修复 models.json')
+  await expect(settings.getByRole('button', { name: '添加自定义提供方' })).toBeDisabled()
+  await settings.getByRole('button', { name: '添加提供方', exact: true }).click()
+  await expect(settings.getByRole('searchbox')).toHaveCount(0)
+  const providerChoice = settings.getByRole('combobox', { name: '提供方', exact: true })
+  await expect(providerChoice).toHaveText('OpenAI')
+  await expect(providerChoice).toHaveCSS('width', '240px')
+  const providerLabel = settings.getByText('提供方', { exact: true })
+  expect((await providerChoice.boundingBox())!.y).toBeGreaterThan((await providerLabel.boundingBox())!.y)
+  const key = settings.getByLabel('API 密钥', { exact: true })
+  await expect(key).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+  await expect(key).toHaveCSS('box-shadow', hairline)
+  await expect(settings.getByRole('button', { name: '使用浏览器登录' })).toHaveCount(0)
+})
+
+test('自定义模型候选列表滚动时，搜索与加入按钮留在弹窗可见区域', async ({ mount, page }) => {
+  await page.setViewportSize({ width: 390, height: 360 })
+  await page.route('**/api/models', route => route.fulfill({ json: { configVersion: 'missing', models: [], providers: [] } }))
+  await page.route('**/api/providers/discover-models', route => route.fulfill({ json: {
+    models: Array.from({ length: 40 }, (_, index) => ({ id: 'local/model-' + index, name: 'Candidate ' + index })),
+  } }))
+  await mount(<ChatPageHarness useModelApi />)
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: '设置' })
+  await settings.getByRole('button', { name: '模型', exact: true }).click()
+  await settings.getByRole('button', { name: '添加自定义提供方' }).click()
+  const form = settings.getByRole('form', { name: '添加自定义提供方' })
+  await expect(form).toHaveCSS('background-color', 'rgb(247, 247, 245)')
+  await expect(form.locator('.custom-model-empty')).toHaveCSS('border-top-color', 'rgb(222, 222, 219)')
+  await form.getByLabel('API 地址').fill('http://localhost:9000/v1')
+  await form.getByRole('button', { name: '获取可用模型' }).click()
+  const chooser = page.getByRole('dialog', { name: '选择模型' })
+  const search = chooser.getByRole('searchbox')
+  const list = chooser.locator('.discovered-models-list')
+  await expect(search).toBeFocused()
+  await expect(chooser.getByRole('button', { name: '加入所选 (0)' })).toBeInViewport({ ratio: 1 })
+  const scroll = await list.evaluate(node => {
+    node.scrollTop = node.scrollHeight
+    return node.scrollTop
+  })
+  expect(scroll).toBeGreaterThan(0)
+  await expect(search).toBeInViewport({ ratio: 1 })
+  await search.fill('local/model-39')
+  const checkbox = chooser.getByRole('checkbox', { name: /Candidate 39/ })
+  await expect(checkbox).toHaveAttribute('data-slot', 'checkbox')
+  await checkbox.focus()
+  await checkbox.press('Space')
+  await expect(checkbox).toBeChecked()
+  await chooser.getByRole('button', { name: '加入所选 (1)' }).click()
+  await expect(chooser).toHaveCount(0)
+  await expect(form.getByLabel('模型 ID')).toHaveValue('local/model-39')
+  await expect(form.getByRole('button', { name: '获取可用模型' })).toBeFocused()
 })

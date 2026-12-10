@@ -33,7 +33,8 @@ import { Button } from '../components/ui/button'
 import { InlineFeedback, RegionFeedback, ToastProvider, useToast } from '../components/ui/feedback'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select'
 import { Sidebar, SidebarDismiss, SidebarProvider, SidebarTrigger, useSidebar } from '../components/ui/sidebar'
-import { initialState, mergeSubmissions, settleSubmission, type Subscribe, type Subscription } from '../chat/state'
+import { initialState, mergeSubmissions, settleSubmission, type Subscribe, type SubscribeModelOAuth, type Subscription } from '../chat/state'
+import { availableModel, legacyModelSelection } from '../chat/model-settings'
 import { useChatScroll } from '../chat/scroll'
 import { useSessionResultReads } from '../chat/session-result-reads'
 import { ConnectionFeedback, useConnectionRecovery } from '../components/ConnectionFeedback'
@@ -163,6 +164,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
   const [allSubmissions, setSubmissions] = useState<LocalSubmission[]>([])
   const submissionsRef = useRef(allSubmissions)
   const subscription = useRef<Subscription | null>(null)
+  const [subscribeModelOAuth, setSubscribeModelOAuth] = useState<SubscribeModelOAuth>()
   const [aborts, setAborts] = useState(new Map<string, AbortState>())
   const abortRef = useRef(aborts)
   const updateAbort = useCallback((sessionId: string, next: AbortState | null) => {
@@ -731,6 +733,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
     }, refreshModels, refreshWorkspaces, refreshWebSettings, refreshSessionDirectory, refreshPermission,
     showExtensionNotices, () => { refreshPlugins(); invalidateSkills() }, refreshSessions)
     subscription.current = stop
+    setSubscribeModelOAuth(() => stop.subscribeModelOAuth)
     stop.setSession(selected.current)
     return () => {
       mounted.current = false
@@ -851,11 +854,9 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
       : undefined)
   }
 
-  const selection = state.snapshot?.modelSelection ?? discovery?.defaultSelection
-  const selectedModel = discovery?.models.find(model => model.id === selection?.modelId && model.provider === selection.provider)
-  const hasModel = (choice = selection) => !savingSelection.current && !!choice && discoveryRef.current?.models.some(model =>
-    model.id === choice.modelId && model.provider === choice.provider
-    && (model.reasoningEfforts ? model.reasoningEfforts.some(level => level === choice.reasoningEffort) : choice.reasoningEffort === undefined))
+  const selection = displaySnapshot?.modelSelection ?? discovery?.defaultSelection
+  const selectedModel = availableModel(discovery, selection)
+  const hasModel = (choice = selection) => !savingSelection.current && !!availableModel(discoveryRef.current, choice)
 
   const expectedSelection = selectionError?.expected
   useEffect(() => {
@@ -867,7 +868,9 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
   async function selectModel(next: ModelSelection) {
     if (savingSelection.current || stateRef.current.connection !== 'ready' || selected.current !== sessionId
       || (sessionId ? !stateRef.current.snapshot : !!firstSend.current)) return
-    if (next.provider === selection?.provider && next.modelId === selection.modelId && next.reasoningEffort === selection.reasoningEffort) return
+    if (!availableModel(discoveryRef.current, next)) return
+    if (!legacyModelSelection(selection) && next.provider === selection?.provider && next.modelId === selection.modelId
+      && next.reasoningEffort === selection.reasoningEffort) return
     savingSelection.current = true
     setSelectionBusy(true)
     setSelectionError(undefined)
@@ -1034,6 +1037,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
       const rejected = saveRejected || selectionChanged || typeof status === 'number' && status >= 400 && status < 500
         && !(retry && retryRejectionLeavesOutcomeUnknown(error))
       if (rejected) {
+        if (status === 400) void refreshModels()
         forgetPendingSend(id)
         const notice = errorNotice(saveRejected ? 'request.saveFailed' : selectionChanged ? 'model.selectionChanged' : 'chat.sendFailed', cause)
         if (saveRejected || selectionChanged || status === 400 && Boolean(input.referenceSessionIds?.length) !== Boolean(input.attachmentIds?.length)) {
@@ -1109,6 +1113,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
           sent.failed = true
           persistPendingSends()
         }
+        if (status === 400) void refreshModels()
         void refreshWorkspaces()
         if (status === 404) void refreshSessions()
       } else syncConversation(sessionId)
@@ -1293,16 +1298,19 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
   const status = statusKey ? t(statusKey) : ''
 
   const alternateModels = Boolean(discovery?.models.length)
-  const providerIssue = discovery?.providers.find(item => item.id === selection?.provider && item.status.state === 'error')
+  const providerIssue = discovery?.providers.find(item => item.id === selection?.provider
+    && (item.status.state === 'error' || item.status.state === 'needs-confirmation'))
     ?? (!selection && !alternateModels ? discovery?.providers.find(item => item.status.state === 'error') : undefined)
   const modelMissing = discovery && !hasModel() && !selectionBusy
   let modelNotice: Notice | undefined
   if (!modelError && modelMissing) {
-    if (providerIssue?.status.state === 'error') modelNotice = { key: 'model.providerUnavailable', detail: providerIssue.status.message }
-    else if (selection) modelNotice = { key: alternateModels ? 'model.unavailable' : 'model.currentUnavailable' }
+    if (legacyModelSelection(selection)) modelNotice = { key: 'model.legacySelection' }
+    else if (providerIssue?.status.state === 'needs-confirmation') modelNotice = { key: 'model.confirmProvider' }
+    else if (providerIssue?.status.state === 'error') modelNotice = { key: 'model.providerUnavailable' }
+    else if (selection || sessionId && displaySnapshot) modelNotice = { key: alternateModels ? 'model.unavailable' : 'model.currentUnavailable' }
   }
   const openModelSettings = !modelError && (providerIssue || !alternateModels)
-  const modelSelect = <ModelPicker triggerRef={modelPicker} discovery={discovery} selection={selection} model={selectedModel}
+  const modelSelect = <ModelPicker triggerRef={modelPicker} discovery={discovery} selection={selectedModel ? selection : undefined} model={selectedModel}
     disabled={!discovery?.models.length || selectionBusy || state.connection !== 'ready' || (isNew ? firstPhase !== null : !state.snapshot)}
     placeholder={t(modelError ? 'model.label' : selection ? 'model.reselect' : discovery ? 'model.none' : 'model.loading')}
     onSelect={next => { void selectModel(next) }} />
@@ -1392,7 +1400,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
         readError: permissionReadError, saveError: defaultPermissionError?.notice,
         onSelect: changeDefaultPermission, onRetry: () => { void retryDefaultPermission() },
       }} showQuestionWait discovery={discovery ?? settingsDiscovery.current} modelReadError={modelError}
-        onRetryModels={refreshModels} onChange={applyModels} webSettings={webSettings} webSettingsError={webSettingsError}
+        onRetryModels={refreshModels} subscribeModelOAuth={subscribeModelOAuth} onChange={applyModels} webSettings={webSettings} webSettingsError={webSettingsError}
         onRetryWebSettings={() => refreshWebSettings({ requireCurrent: true })} onWebSettingsChange={result => {
         if (!mounted.current) return
         applyWebSettings(result)
@@ -1571,6 +1579,8 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
                     setSettingsOpen(true)
                   } else modelPicker.current?.click()
                 }}>{t(openModelSettings ? 'model.openSettings' : 'model.chooseAnother')}</Button>
+                {providerIssue && alternateModels && <Button type="button" size="sm" variant="secondary"
+                  onClick={() => modelPicker.current?.click()}>{t('model.chooseAnother')}</Button>}
               </div>}
               {selectionError?.sessionId === sessionId && <InlineFeedback role="alert"><NoticeText notice={selectionError.message} /></InlineFeedback>}
               {isNew && !draftPermission && !pendingInput && permissionReadError &&

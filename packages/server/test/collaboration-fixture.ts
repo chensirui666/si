@@ -13,7 +13,7 @@ import type { ConversationSnapshot, ServerFrame, SubmitMessageRequest } from '..
 const fixturePath = fileURLToPath(new URL('../../../web/tests/e2e/server-fixture.mjs', import.meta.url))
 const fixtureKey = 'controlled-stage3-key'
 export const deepseek = { modelId: 'deepseek-flash' }
-export const vision = { provider: 'qwen', modelId: 'qwen3.6-plus', reasoningEffort: 'high' } as const
+export const vision = { provider: 'qwen-token-plan-cn', modelId: 'qwen3.6-plus', reasoningEffort: 'high' } as const
 const cleanup: (() => Promise<unknown>)[] = []
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
 

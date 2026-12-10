@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Type } from 'typebox'
-import { piModels } from '../src/catalog.js'
+import { ModelRegistry } from '../src/catalog.js'
 import { toPiContext } from '../src/context.js'
 import * as modelApi from '../src/index.js'
 import type { AssistantMessage, ModelContext, ToolResultMessage } from '../src/index.js'
@@ -244,7 +244,7 @@ describe('model-visible context estimates', () => {
 
 
 it('replays foreign Gemini 4 tool history as text and preserves native call and result pairs', () => {
-  const gemini = piModels.getModel('google', 'gemini-4-hydrogen')!
+  const gemini = new ModelRegistry().snapshot.models.getModel('google', 'gemini-4-hydrogen')!
   const foreignCall: AssistantMessage = {
     ...assistant, stopReason: 'toolUse',
     content: [{ type: 'toolCall', id: 'foreign', name: 'read', arguments: { path: 'index.txt' } }],

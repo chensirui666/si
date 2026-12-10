@@ -5,9 +5,10 @@ import { ModelPicker } from './ModelPicker'
 const first = { provider: 'a', modelId: 'first', reasoningEffort: 'high' } as const
 const second = { provider: 'b', modelId: 'second' } as const
 const discovery: ModelDiscovery = {
+  configVersion: 'test-version',
   providers: [
-    { id: 'a', name: 'Provider A', status: { state: 'configured' } },
-    { id: 'b', name: 'Provider B', status: { state: 'configured' } },
+    { id: 'a', name: 'Provider A', kind: 'builtin' as const, authMethods: ['api_key' as const], authType: 'api_key' as const, authSource: 'file' as const, status: { state: 'configured' } },
+    { id: 'b', name: 'Provider B', kind: 'builtin' as const, authMethods: ['api_key' as const], authType: 'api_key' as const, authSource: 'file' as const, status: { state: 'configured' } },
   ],
   models: [
     { id: 'first', name: 'Model A', provider: 'a', api: 'test', contextWindow: 8000, maxTokens: 1000,
@@ -41,7 +42,7 @@ test('模型搜索按提供方分组，目标没有推理档位时选择只包�
   await search.fill('second')
   await expect(page.getByRole('group', { name: 'Provider A' })).toHaveCount(0)
   await page.getByRole('group', { name: 'Provider B' }).getByRole('button', { name: 'Model B' }).click()
-  await expect.poll(() => selected).toEqual([second])
+  await expect.poll(() => selected).toEqual([{ ...second, directoryVersion: 1 }])
   await component.update(<ModelPicker {...props} selection={second} model={discovery.models[1]} />)
   await expect(model).toHaveText('Model B')
   await expect(effort).toHaveCount(0)

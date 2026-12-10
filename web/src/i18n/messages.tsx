@@ -1,4 +1,6 @@
 import type { SkillSource, UserQuestionBatch } from '@agent-learning/server/protocol'
+import type { AssistantMessage } from '@agent-learning/model'
+import { isModelInteractionErrorCode } from '@agent-learning/model/selection'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { i18n } from './copy'
@@ -19,10 +21,14 @@ export function questionStatusKey(batch: UserQuestionBatch): CopyKey {
   return batch.replyKind === 'late' ? 'question.lateReply' : `question.status.${batch.status}`
 }
 
-export type Notice = { key: CopyKey; detail?: string; label?: CopyKey; status?: number }
+export type Notice = { key: CopyKey; detail?: string; label?: CopyKey; status?: number; upstreamStatus?: number }
 
 export function noticeSummary(t: TFunction, notice: Notice) {
-  return t(notice.key, { label: notice.label ? t(notice.label) : '', status: notice.status })
+  return t(notice.key, { label: notice.label ? t(notice.label) : '', status: notice.status, upstreamStatus: notice.upstreamStatus })
+}
+
+export function assistantErrorText(t: TFunction, message: AssistantMessage) {
+  return isModelInteractionErrorCode(message.errorCode) ? t(`model.error.${message.errorCode}`) : message.errorMessage
 }
 
 export class RequestError extends Error {

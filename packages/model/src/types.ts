@@ -2,6 +2,7 @@ import type { CacheRetention, ModelThinkingLevel } from '@earendil-works/pi-ai'
 export type { CacheRetention } from '@earendil-works/pi-ai'
 import type { CredentialStatus } from '@agent-learning/credentials'
 import type { TSchema } from 'typebox'
+import type { CustomProviderDefinition } from './models-config.js'
 
 export type ModelMessage = SystemMessage | UserMessage | AssistantMessage | ToolResultMessage
 
@@ -34,7 +35,7 @@ export type AssistantMessage = {
   providerThinkingLevel?: string
   stopReason: 'pending' | ModelStopReason
   errorMessage?: string
-  errorCode?: 'context_overflow'
+  errorCode?: 'context_overflow' | import('./selection.js').ModelInteractionErrorCode
   failure?: ModelFailureInfo & { attempts?: 5 }
   usage?: ModelUsage
   timestamp: number
@@ -122,6 +123,7 @@ export type ModelInfo = {
 export type ReasoningEffort = ModelThinkingLevel
 
 export type ModelSelection = {
+  directoryVersion?: 1
   provider: string
   modelId: string
   reasoningEffort?: ReasoningEffort
@@ -156,8 +158,23 @@ export type ModelRequestProgress = Omit<ModelRequest, 'stopReason'> & { stopReas
 
 export type ModelDiscovery = {
   models: ModelInfo[]
-  providers: { id: string; name: string; status: CredentialStatus }[]
+  providers: ModelProviderInfo[]
   defaultSelection?: ModelSelection
+  configVersion: string
+  configError?: string
+  credentialFileError?: 'unreadable'
+  reservedProviderIds?: string[]
+}
+
+export type ModelProviderInfo = {
+  id: string
+  name: string
+  kind: 'builtin' | 'custom'
+  authMethods: ('api_key' | 'oauth')[]
+  authSource?: 'file' | 'environment' | 'local'
+  authType?: 'api_key' | 'oauth'
+  status: CredentialStatus
+  definition?: CustomProviderDefinition
 }
 
 export type ContextEstimate = {
@@ -173,6 +190,7 @@ export type ModelContext = {
   tools?: Tool[]
   omittedToolImageResults?: ReadonlySet<string>
   currentUserMessageId?: string
+  currentTurnUserMessageIds?: readonly string[]
 }
 
 export type Tool<TParameters extends TSchema = TSchema> = {
