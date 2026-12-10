@@ -12,6 +12,10 @@
       "types": "./dist/file-change.d.ts",
       "default": "./dist/file-change.js"
     },
+    "./presented-files": {
+      "types": "./dist/presented-files.d.ts",
+      "default": "./dist/presented-files.js"
+    },
     "./permissions": "./dist/permissions.js"
   },
   "scripts": {

@@ -57,7 +57,7 @@ test('阶段三 SDK 流式对话、历史与生成恢复', async ({ page, contex
     expect(new URL(first.path!, provider.baseURL).pathname).toMatch(/\/v1\/chat\/completions$/)
     expect(first.authorized).toBe(true)
     expect(first.body).toMatchObject({ model: 'deepseek-flash', stream: true, thinking: { type: 'enabled' }, reasoning_effort: 'high' })
-    expect(first.body.tools).toHaveLength(16)
+    expect(first.body.tools).toHaveLength(17)
     expect(first.body.tools).toEqual(expect.arrayContaining([
       expect.objectContaining({ function: expect.objectContaining({ name: 'subagent' }) }),
       expect.objectContaining({ function: expect.objectContaining({ name: 'todo_write' }) }),

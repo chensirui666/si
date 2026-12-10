@@ -14,6 +14,8 @@ export class IncrementalMarkdownParser {
   private frozen: MarkdownBlock[] = []
   private result: MarkdownBlock[] = []
 
+  get stableCount() { return this.frozen.length }
+
   update(text: string): MarkdownBlock[] {
     if (text === this.previous) return this.result
     if (!text.startsWith(this.previous)) { this.tailStart = 0; this.frozen = [] }

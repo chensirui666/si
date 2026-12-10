@@ -1,6 +1,6 @@
 import { NoticeText, skillSourceKey } from '../i18n/messages'
 import { useTranslation } from 'react-i18next'
-import { useRef } from 'react'
+import { useMemo, useRef } from 'react'
 import { Clock3Icon } from 'lucide-react'
 import type { ActiveContent, ConversationMessage, ConversationSnapshot, NestedToolCallRecord, RunRecord, RunningState, SaveFailure, SkillInvocationView, PendingMessage, UserQuestionBatch } from '@agent-learning/server/protocol'
 import type { LocalSubmission } from '../types'
@@ -11,13 +11,16 @@ import { SaveFailureNotice } from './SaveFailureNotice'
 import { SubmissionRetryButton, type SubmissionRetry } from './SubmissionRetryButton'
 import { FileChangesSummary } from './FileChangesSummary'
 import { groupFileChanges } from '../chat/file-changes'
+import { sessionFileUrl } from '../chat/client'
+import { collectDeliverables, matchDeliverable, parseFileLink, type OpenFile } from '../chat/deliverables'
+import { PresentedFiles, type FileCardAction } from './PresentedFiles'
 import { QuoteSelection } from './QuoteSelection'
 
 type MessageRow =
   | { type: 'user'; id: string; text: string; local?: LocalSubmission; pendingSteering?: true; goalContinuation?: true; runId?: string; clientMessageId?: string; skill?: SkillInvocationView; attachments?: ConversationMessage['attachments']; references?: LocalSubmission['references'] }
   | { type: 'assistant'; id: string; userId: string; goalRound: boolean; messages: AssistantEntry[] }
 
-export function MessageList({ messages, activeContent = [], running = null, showRetry = true, runs = [], saveFailures = [], delegationOutputs = [], nestedToolCalls, steering = [], questions = [], onOpenQuestion, onQuote, ...retry }: SubmissionRetry & {
+export function MessageList({ messages, activeContent = [], running = null, showRetry = true, runs = [], saveFailures = [], delegationOutputs = [], nestedToolCalls, steering = [], questions = [], onOpenQuestion, onQuote, fileSessionId, fileDirectory, onOpenFile, onFileAction, ...retry }: SubmissionRetry & {
   messages: readonly (ConversationMessage | LocalSubmission)[]
   activeContent?: readonly ActiveContent[]
   running?: RunningState
@@ -30,8 +33,17 @@ export function MessageList({ messages, activeContent = [], running = null, show
   questions?: readonly UserQuestionBatch[]
   onOpenQuestion?: (batch: UserQuestionBatch) => void
   onQuote?: (text: string) => void
+  fileSessionId?: string
+  fileDirectory?: string
+  onOpenFile?: OpenFile
+  onFileAction?: FileCardAction
 }) {
   const { t } = useTranslation()
+  const markdownFiles = useMemo(() => fileSessionId && onOpenFile ? {
+    link: parseFileLink,
+    open: onOpenFile,
+    url: (path: string, image?: boolean) => sessionFileUrl(fileSessionId, image ? 'content' : 'download', path, { image }),
+  } : undefined, [fileSessionId, onOpenFile])
   const list = useRef<HTMLElement>(null)
   const rows: MessageRow[] = []
   const toolResults = new Map<string, Map<number, ConversationMessage>>()
@@ -51,6 +63,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
   }
   const taskRuns = new Map(runs.filter(run => run.kind === 'task').map(run => [run.id, run]))
   const assistantRuns = new Map<string, string>()
+  const argumentPaths = new Map<string, string>()
   let latestRunId: string | undefined
   let userId = ''
   let goalRound = false
@@ -83,6 +96,10 @@ export function MessageList({ messages, activeContent = [], running = null, show
       const entry = { id, message }
       const runId = item.runId ?? userId
       assistantRuns.set(id, runId)
+      if (onOpenFile) message.content.forEach((block, index) => {
+        if (block.type === 'toolCall' && (block.name === 'write' || block.name === 'edit') &&
+          typeof block.arguments.path === 'string') argumentPaths.set(`${id}:${index}`, block.arguments.path)
+      })
       if (previous?.type === 'assistant' && previous.userId === runId) previous.messages.push(entry)
       else rows.push({ type: 'assistant', id, userId: runId, goalRound, messages: [entry] })
     } else if (message.role === 'toolResult' && toolCall) {
@@ -105,6 +122,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
   }
   const answered = new Set(rows.flatMap(row => row.type === 'assistant' ? [row.userId] : []))
   const lastAssistant = new Map(rows.flatMap(row => row.type === 'assistant' ? [[row.userId, row.id] as const] : []))
+  const deliverables = onOpenFile ? collectDeliverables(toolResultsById.values(), assistantRuns, argumentPaths, fileDirectory) : new Map()
   const shown = new Set<string>()
   const summaryRow = latestRunId && !(running?.kind === 'task' && running.runId === latestRunId)
     && taskRuns.get(latestRunId)?.status !== 'running' ? lastAssistant.get(latestRunId) : undefined
@@ -121,6 +139,11 @@ export function MessageList({ messages, activeContent = [], running = null, show
             const isLatest = row.type === 'assistant' && (lastAssistant.get(runId) === row.id || !row.messages.length)
             const isRunning = running?.kind === 'task' && isLatest && row.userId === running.runId
             const run = runs.find(item => item.id === runId)
+            const turn = deliverables.get(runId)
+            const settled = running?.runId !== runId && run?.status !== 'running'
+            const files = markdownFiles && settled && turn
+              ? { ...markdownFiles, match: (value: string) => matchDeliverable(value, turn, fileDirectory) }
+              : markdownFiles
             const failure = saveFailures.find(item => item.runId === runId)
             const next = displayedRows[index + 1]
             const endsTurn = row.type === 'assistant' ? isLatest : !answered.has(runId) && (next?.type !== 'assistant' || next.userId !== runId)
@@ -142,7 +165,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
             const layout = row.type === 'assistant' ? ' message-item-assistant' : ''
             return <li className={`message-item${layout}`} key={first ? `run:${runId}` : row.type === 'user' ? row.clientMessageId ?? row.id : row.id} data-message-id={row.id} data-run-status={run?.status}>
             {row.type === 'assistant'
-              ? <AssistantMessage showRetry={showRetry} messages={row.messages} activeContent={activeContent} toolResults={toolResults} nestedToolCalls={row.messages.flatMap(entry => nestedByAssistant.get(entry.id) ?? [])} completedOutputs={completedOutputs} restored={run?.restored} saveFailure={failure} run={activity}
+              ? <AssistantMessage showRetry={showRetry} messages={row.messages} activeContent={activeContent} toolResults={toolResults} nestedToolCalls={row.messages.flatMap(entry => nestedByAssistant.get(entry.id) ?? [])} completedOutputs={completedOutputs} restored={run?.restored} saveFailure={failure} run={activity} files={files} onOpenFile={onOpenFile}
                 running={isRunning ? running : null} goalRound={row.goalRound} goalEvidence={goalEvidence} toolQuestions={questionsByAssistant} onOpenQuestion={onOpenQuestion} />
               : <>
                 {lateReply ? <QuestionReply batch={lateReply} />
@@ -169,7 +192,9 @@ export function MessageList({ messages, activeContent = [], running = null, show
                   <SubmissionRetryButton local={local} {...retry} />
                 </div>}
               </>}
-            {row.type === 'assistant' && row.id === summaryRow && changedFiles.length > 0 && <FileChangesSummary files={changedFiles} />}
+            {row.type === 'assistant' && isLatest && settled && turn && onOpenFile &&
+              <PresentedFiles files={turn.files} onOpenFile={onOpenFile} onFileAction={onFileAction} />}
+            {row.type === 'assistant' && row.id === summaryRow && changedFiles.length > 0 && <FileChangesSummary files={changedFiles} onOpenFile={onOpenFile} />}
             {endsTurn && failure && <SaveFailureNotice failure={failure} />}
           </li>})}
         </ol>

@@ -1,0 +1,71 @@
+.chat-view { display: flex; min-height: 0; flex: 1; }
+.chat-view > .chat-main-frame { min-width: 0; }
+
+.presented-files { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.presented-file {
+  display: flex; align-items: stretch; min-width: 0; max-width: 100%;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--background);
+}
+.presented-file .presented-file-preview {
+  flex: 1; height: auto; min-width: 0; justify-content: flex-start; gap: 9px;
+  padding: 8px 11px; color: var(--foreground); text-align: start;
+}
+.presented-file-preview > svg { color: var(--secondary-text); }
+.presented-file-actions { display: flex; align-items: center; gap: 2px; padding-inline: 2px 5px; }
+.presented-file-copy { display: grid; min-width: 0; font: var(--type-detail); color: var(--secondary-text); }
+.presented-file-copy > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.presented-file-copy > strong { font: var(--type-support); font-weight: 600; color: var(--foreground); }
+
+.markdown-text .file-code-link {
+  display: inline; height: auto; border: 0; padding: 0; font: inherit; color: inherit;
+  background: transparent; text-align: inherit; vertical-align: baseline; white-space: normal;
+}
+.markdown-text .file-code-link[data-slot="button"]::after { bottom: -3px; }
+.file-code-link > code { text-decoration: underline; text-underline-offset: 3px; }
+.file-code-link:hover, .file-markdown-link:hover { color: var(--secondary-text); }
+.file-shortcut-row { position: relative; }
+.file-shortcut-row > details > summary { padding-inline-end: 34px; }
+.file-shortcut-row > .file-shortcut { position: absolute; inset: 2px 1px auto auto; color: var(--secondary-text); }
+
+.file-preview-panel, .dialog-content.file-preview-dialog { display: flex; flex-direction: column; min-width: 0; }
+.file-preview-panel {
+  flex: 0 0 clamp(340px, 34vw, 640px); border-inline-start: 1px solid var(--border); background: var(--background);
+  animation: file-preview-enter 140ms ease-out;
+}
+@keyframes file-preview-enter { from { opacity: 0; translate: 10px 0; } to { opacity: 1; translate: 0 0; } }
+@media (prefers-reduced-motion: reduce) { .file-preview-panel { animation: none; } }
+.dialog-content.file-preview-dialog {
+  width: min(720px, calc(100vw - 24px)); max-height: calc(100dvh - 24px);
+  border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 40px #0002;
+}
+.file-preview-dialog .dialog-close { position: absolute; top: 7px; right: 7px; }
+.file-preview-header {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px;
+  padding: 7px 10px 7px 14px; border-bottom: 1px solid var(--border);
+}
+.file-preview-dialog .file-preview-header { padding-inline-end: 42px; }
+.file-preview-header h2 {
+  flex: 1 1 120px; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: var(--type-section-title);
+}
+.file-preview-header h2:focus { outline: none; }
+.file-preview-actions, .file-preview-controls, .file-preview-modes { display: flex; align-items: center; gap: 2px; }
+.file-preview-actions { flex-wrap: wrap; }
+.file-preview-controls { min-height: 38px; padding-inline: 10px; border-bottom: 1px solid var(--border); }
+.file-preview-modes { margin-inline-end: auto; }
+.file-preview-zoom { min-width: 48px; font-variant-numeric: tabular-nums; }
+.file-preview-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.file-preview-body > .markdown-text { min-width: 0; padding: 12px 16px 20px; overflow-wrap: anywhere; }
+.file-preview-body > .markdown-text img { height: auto; }
+.file-preview-image { display: block; max-width: none; height: auto; }
+.file-preview-notice { margin: 10px; }
+.file-preview-source { display: grid; grid-template-columns: max-content minmax(max-content, 1fr); min-width: 100%; width: max-content; }
+.file-preview-source pre { margin: 0; padding-block: 10px 18px; font: var(--type-code); white-space: pre; tab-size: 4; }
+.file-preview-source code { font: inherit; }
+.file-preview-source .file-preview-numbers {
+  position: sticky; left: 0; z-index: 1; text-align: end; user-select: none;
+  color: var(--secondary-text); background: var(--surface); border-inline-end: 1px solid var(--border);
+}
+.file-preview-code { padding-inline: 12px; }
+.file-preview-numbers { padding-inline: 10px; font-variant-numeric: tabular-nums; }
+.file-preview-highlight { color: inherit; background: #f6e8ad; }

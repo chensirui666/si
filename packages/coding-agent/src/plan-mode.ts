@@ -1,11 +1,12 @@
 import type { ConversationMessage, PlanState } from './types.js'
+import { PRESENT_TOOL } from './presented-files.js'
 
 export function planCommandArgument(text: string): string | undefined {
   const match = /^\/plan(?:\s+([\s\S]+))?$/u.exec(text.trim())
   return match ? match[1] ?? '' : undefined
 }
 
-export const planReadTools = new Set(['read', 'grep', 'find', 'ls', 'web_search', 'web_fetch'])
+export const planReadTools = new Set(['read', 'grep', 'find', 'ls', 'web_search', 'web_fetch', PRESENT_TOOL])
 export const planBashDescription = 'Bash accepts only git status and git diff with allowed read-only options in plan mode.'
 
 export const planInstruction = `Plan mode is active. Investigate with read-only tools and ask clarifying questions if needed.

@@ -1,4 +1,5 @@
 import { isFileChangeResult, type FileChange } from './file-change.js'
+import { isPresentedFilesResult, PRESENT_TOOL, type PresentedFile } from './presented-files.js'
 import type { ModelInteractionErrorCode } from '@agent-learning/model/selection'
 import { applyGoalVerdict, goalArgument, goalCheck, goalConclusionText, goalView, judgeGoal, type GoalControlInput, type GoalRecord, type GoalRun, type GoalWork } from './goals.js'
 import { Check } from 'typebox/value'
@@ -104,7 +105,7 @@ type QuestionWaiter = {
   confirm(saved: boolean): void
 }
 
-const readOnlyTools = new Set(['read', 'grep', 'find', 'ls'])
+const readOnlyTools = new Set(['read', 'grep', 'find', 'ls', PRESENT_TOOL])
 
 const capacityError = '当前模型容量不足，无法继续这轮，请切换模型重新压缩。'
 const staleSelection = '模型设置已更新，请确认后再发送。'
@@ -385,12 +386,12 @@ export class AgentSession {
     const collaboration = (name: string) => name === SUBAGENT_TOOL || name === TEAM_TOOL
     const local = [...tools, ...(this.runtime?.tools() ?? []).filter(tool => tool.name !== ASK_USER_QUESTION_TOOL_NAME)].filter(tool =>
       (!scheduled || tool.name !== CRONJOB_TOOL_NAME) && (!effective.planning || tool.name !== TODO_WRITE_TOOL_NAME)
-      && (!child || tool.name === TEAM_TOOL || child.allowedTools.includes(tool.name)))
+      && (!child || tool.name === TEAM_TOOL || tool.name !== PRESENT_TOOL && child.allowedTools.includes(tool.name)))
     if (effective.readOnly) return { local: local.filter(tool => tool.name === CODEMODE_TOOL || collaboration(tool.name) || readOnlyTools.has(tool.name) || tool.name === ASK_USER_QUESTION_TOOL_NAME || this.isMemorySourceTool(tool.name)) }
     const mcp = this.options.mcp
     if (child) {
       const allowed = new Set(child.mcpToolKeys)
-      const bindings = mcp?.listToolsForAgent(this).filter(binding => child.allowedTools.includes(binding.name)
+      const bindings = mcp?.listToolsForAgent(this).filter(binding => binding.name !== PRESENT_TOOL && child.allowedTools.includes(binding.name)
         && allowed.has(mcpToolKey(mcpToolIdentity(binding))))
       const remote = mcp && bindings?.length ? createMcpTools(local, bindings, mcp, (name, args) => {
         const denial = this.toolDenial(name, args, Boolean(this.state.plan), false)
@@ -430,6 +431,9 @@ export class AgentSession {
   private toolDenial(name: string, args: JsonObject, planning: boolean, planBash: boolean) {
     const effective = this.effectiveToolPolicy(planning)
     if (effective.unconfirmed) return { code: 'permission_denied', message: 'Permissions could not be confirmed. The tool did not run. Restart the server and verify permissions.' }
+    if (name === PRESENT_TOOL && this.options.persistence?.summary.subagent) {
+      return { code: 'permission_denied', message: 'Only the main conversation can present files.' }
+    }
     if (name === CODEMODE_TOOL || name === SUBAGENT_TOOL || name === TEAM_TOOL || name === ASK_USER_QUESTION_TOOL_NAME || this.isMemorySourceTool(name)) return
     if (effective.readOnly && !readOnlyTools.has(name)) {
       return { code: 'permission_denied', message: 'This tool is unavailable in read-only mode.' }
@@ -2046,6 +2050,7 @@ export class AgentSession {
     const memoryReadAccess = () => ({ enabled: this.memoryEnabled, project: memoryProject })
     const turnTools = tools.map(tool => {
       if (tool.name === 'read' && memoryStore) return protectMemoryRead(tool, cwd, memoryStore, memoryReadAccess)
+      if (memoryStore && tool.withPresentProtection) return tool.withPresentProtection(memoryStore.root)
       return tool.withEditPreview?.(async (target, actual, signal) => {
         // A preview has no separate read call for extensions to review.
         if (!roundTools.some(candidate => candidate.name === 'read') || this.toolDenial('read', {}, Boolean(this.state.plan), false)
@@ -2087,7 +2092,10 @@ export class AgentSession {
       if (roundPlanning) {
         sections.plan = planInstruction
         if (previous && (!roundReadOnly || previous.sections?.permission === readOnlyInstruction)) {
-          this.configuration.tools = previous.toolsAdded
+          const present = this.configuration.tools?.find(tool => tool.name === PRESENT_TOOL)
+          const previousTools = previous.toolsAdded?.filter(tool => present || tool.name !== PRESENT_TOOL)
+          this.configuration.tools = present && !previousTools?.some(tool => tool.name === PRESENT_TOOL)
+            ? [...previousTools ?? [], present] : previousTools
           for (const name of ['tools', 'edit', 'write', 'mcp']) {
             const value = previous.sections?.[name]
             if (value) sections[name] = value
@@ -2318,15 +2326,15 @@ export class AgentSession {
     const resolveNestedTools = (): CodingTool[] => {
       const policy = this.effectiveToolPolicy(roundPlanning || Boolean(this.state.plan))
       if (policy.unconfirmed) return []
-      const excluded = new Set([CODEMODE_TOOL, MCP_TOOL_SEARCH_NAME, ASK_USER_QUESTION_TOOL_NAME, CRONJOB_TOOL_NAME, TEAM_TOOL, TODO_WRITE_TOOL_NAME])
+      const excluded = new Set([CODEMODE_TOOL, MCP_TOOL_SEARCH_NAME, ASK_USER_QUESTION_TOOL_NAME, CRONJOB_TOOL_NAME, TEAM_TOOL, TODO_WRITE_TOOL_NAME, PRESENT_TOOL])
       const local = roundTools.filter(tool => !excluded.has(tool.name) && !tool.mcpBinding
         && (!policy.readOnly || tool.name === SUBAGENT_TOOL || readOnlyTools.has(tool.name) || this.isMemorySourceTool(tool.name))
         && (!policy.planning || tool.name === SUBAGENT_TOOL || planReadTools.has(tool.name) || this.isMemorySourceTool(tool.name)
           || roundPlanning && tool.name === 'bash'))
       if (!mcp || policy.readOnly || policy.planning) return local
       const child = this.options.persistence?.summary.subagent
-      const bindings = mcp.listToolsForAgent(this).filter(binding => !child
-        || child.allowedTools.includes(binding.name) && child.mcpToolKeys?.includes(mcpToolKey(mcpToolIdentity(binding))))
+      const bindings = mcp.listToolsForAgent(this).filter(binding => binding.name !== PRESENT_TOOL && (!child
+        || child.allowedTools.includes(binding.name) && child.mcpToolKeys?.includes(mcpToolKey(mcpToolIdentity(binding)))))
       return [...local, ...createMcpTools(local, bindings, mcp, (name, args) => {
         const denial = this.toolDenial(name, args, Boolean(this.state.plan), false)
         if (denial) throw Object.assign(new Error(denial.message), { code: denial.code })
@@ -2404,6 +2412,7 @@ export class AgentSession {
     } })
     const uncommittedArchives = new Map<ToolResultMessage, string>()
     const fileChanges = new WeakMap<ToolResultMessage, FileChange>()
+    const presentedFiles = new WeakMap<ToolResultMessage, PresentedFile[]>()
     const toolDisplays = new WeakMap<ToolResultMessage, string>()
     const assistantEntry = (message: AssistantMessage): ConversationMessage => ({
       id: messageId, message, ...(memoryStore && !this.memoryEnabled && { memoryExcluded: true }),
@@ -2474,7 +2483,7 @@ export class AgentSession {
       }
       const assistantIndex = this.state.messages.findIndex(entry => entry.id === messageId)
       const preceding = this.state.messages.filter(entry => entry.toolCall?.assistantMessageId === messageId && entry.toolCall.contentIndex < event.contentIndex).length
-      const result = savedToolResult ?? this.toolResult(messageId, event, toolDisplays.get(event.result), fileChanges.get(event.result))
+      const result = savedToolResult ?? this.toolResult(messageId, event, toolDisplays.get(event.result), fileChanges.get(event.result), presentedFiles.get(event.result))
       if (result.todoList) latestTodos = result.todoList
       this.updateTask(currentTask(), result, assistantIndex + 1 + preceding)
       savedToolResult = undefined
@@ -2508,7 +2517,7 @@ export class AgentSession {
         try { saveReply(assistantEntry(checkpoint.message)) }
         catch (error) { this.noteFailure(error, 'tool-call'); throw error }
       } else {
-        let result = this.toolResult(messageId, checkpoint, toolDisplays.get(checkpoint.result), fileChanges.get(checkpoint.result))
+        let result = this.toolResult(messageId, checkpoint, toolDisplays.get(checkpoint.result), fileChanges.get(checkpoint.result), presentedFiles.get(checkpoint.result))
         const waiter = [...this.questionWaiters.values()].find(({ batch }) => batch.assistantMessageId === messageId
           && batch.toolCallId === checkpoint.result.toolCallId)
         const matches = checkpoint.result.toolName === MCP_TOOL_SEARCH_NAME && !checkpoint.result.isError
@@ -2629,6 +2638,15 @@ export class AgentSession {
             const display = getDelegationDisplay(result, finalized, details)
             if (display !== undefined) toolDisplays.set(finalized, display)
             if (!rewrittenToolDetails.has(details) && !finalized.isError) {
+              if (finalized.toolName === PRESENT_TOOL) {
+                for (const detail of details) {
+                  if (object(detail) && isPresentedFilesResult(detail.presentedFiles, finalized)
+                    && !detail.presentedFiles.some(file => memoryStore?.isManagedPath(file.path))) {
+                    presentedFiles.set(finalized, detail.presentedFiles)
+                    break
+                  }
+                }
+              }
               for (const detail of details) {
                 if (!object(detail) || typeof detail.actualPath !== 'string' || !isFileChangeResult(detail.fileChange, finalized)) continue
                 const operation = details.find(isFileOperation)
@@ -2758,7 +2776,8 @@ export class AgentSession {
     return decision.continue && preview(decision.entries).canContinue
   }
 
-  private toolResult(messageId: string, event: Extract<AgentEvent, { type: 'tool_result' }>, toolDisplay?: string, fileChange?: FileChange): ConversationMessage {
+  private toolResult(messageId: string, event: Extract<AgentEvent, { type: 'tool_result' }>, toolDisplay?: string,
+    fileChange?: FileChange, presentedFiles?: PresentedFile[]): ConversationMessage {
     const fileOperation = event.details.find(isFileOperation)
     const todoList = !event.result.isError && event.result.toolName === TODO_WRITE_TOOL_NAME ? todoDetails(event.details) : undefined
     return {
@@ -2767,6 +2786,7 @@ export class AgentSession {
       ...(event.result.isError && (event.errorCode === 'interrupted' || event.errorCode === 'permission_denied' || event.errorCode === 'hook_blocked') && { toolErrorCode: event.errorCode }),
       ...(fileOperation && { fileOperation }),
       ...(fileChange && !event.result.isError && !event.errorCode && { fileChange }),
+      ...(presentedFiles && !event.result.isError && !event.errorCode && { presentedFiles }),
       ...(todoList && { todoList }),
       ...(toolDisplay !== undefined && { toolDisplay }),
     }

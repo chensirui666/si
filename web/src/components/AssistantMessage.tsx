@@ -4,6 +4,8 @@ import { assistantErrorText, NoticeText } from '../i18n/messages'
 import { useRef, useState, type ReactElement, type ReactNode } from 'react'
 import type { ActiveContent, ConversationMessage, GoalCheck, NestedToolCallRecord, RunRecord, RunningState, SaveFailure, UserQuestionBatch } from '@agent-learning/server/protocol'
 import type { AssistantMessage as Message, ToolCall } from '@agent-learning/model'
+import type { MarkdownFiles, OpenFile } from '../chat/deliverables'
+import { FileShortcut } from './PresentedFiles'
 import { MarkdownText } from './markdown/MarkdownText'
 import { CopyMarkdownButton } from './markdown/CopyMarkdownButton'
 import { ModelRequestDetail } from './ModelRequestDetail'
@@ -44,7 +46,7 @@ function ProcessGroup({ running, run, children }: { running: boolean; run?: RunR
   </details>
 }
 
-function ToolBlock({ block, argumentsText, running, executing, result, completedOutput, stopped, failure, unknown, unsaved, nested }: {
+function ToolBlock({ block, argumentsText, running, executing, result, completedOutput, stopped, failure, unknown, unsaved, nested, onOpenFile }: {
   block: ToolCall
   argumentsText?: string
   running: boolean
@@ -55,6 +57,7 @@ function ToolBlock({ block, argumentsText, running, executing, result, completed
   failure?: string
   unknown?: boolean
   nested?: NestedToolCallRecord
+  onOpenFile?: OpenFile
   unsaved?: SaveFailure['reason']
 }) {
   const { t } = useTranslation()
@@ -82,7 +85,7 @@ function ToolBlock({ block, argumentsText, running, executing, result, completed
     : state === 'unknown' ? t('tool.noSavedResult')
     : state === 'stopped' ? t('tool.cancelled')
     : failure ?? t('tool.noResult')
-  return <details className={successfulFileTool ? 'tool-block file-change-tool' : 'tool-block'} onToggle={event => setExpanded(event.currentTarget.open)}>
+  const details = <details className={successfulFileTool ? 'tool-block file-change-tool' : 'tool-block'} onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary aria-expanded={successfulFileTool ? expanded : undefined}>
       {fileTool && <FileChangeIcon operation={change?.operation ?? (block.name === 'edit' ? 'edit' : 'overwrite')} />}
       {successfulFileTool ? <>
@@ -105,6 +108,11 @@ function ToolBlock({ block, argumentsText, running, executing, result, completed
       </>}
     </div>}
   </details>
+  const shortcutPath = nested ? nested.fileOperation?.path :
+    block.name === 'read' || fileTool ? result?.fileOperation?.path ?? filePath : undefined
+  return shortcutPath && onOpenFile ? <div className="file-shortcut-row">
+    {details}<FileShortcut path={shortcutPath} onOpenFile={onOpenFile} />
+  </div> : details
 }
 
 function GoalCheckRow({ check, evidence }: { check: GoalCheck; evidence: readonly ConversationMessage[] }) {
@@ -133,7 +141,7 @@ function GoalCheckRow({ check, evidence }: { check: GoalCheck; evidence: readonl
   </details>
 }
 
-export function AssistantMessage({ messages, activeContent = [], running = null, run, showRetry = true, toolResults, goalRound = false, goalEvidence = [], nestedToolCalls = [], completedOutputs, toolQuestions, onOpenQuestion, restored, saveFailure }: {
+export function AssistantMessage({ messages, activeContent = [], running = null, run, showRetry = true, toolResults, goalRound = false, goalEvidence = [], nestedToolCalls = [], completedOutputs, toolQuestions, onOpenQuestion, restored, saveFailure, files, onOpenFile }: {
   messages: readonly AssistantEntry[]
   activeContent?: readonly ActiveContent[]
   running?: Extract<RunningState, { kind: 'task' }> | null
@@ -148,6 +156,8 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
   onOpenQuestion?: (batch: UserQuestionBatch) => void
   restored?: true
   saveFailure?: SaveFailure
+  files?: MarkdownFiles
+  onOpenFile?: OpenFile
 }) {
   const { t } = useTranslation()
   const response = useRef<HTMLDivElement>(null)
@@ -190,7 +200,7 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
           return
         }
         reply.push(block.text)
-        const text = <MarkdownText key={key} text={block.text} streaming={streaming} response />
+        const text = <MarkdownText key={key} text={block.text} streaming={streaming} files={files} response />
         if (goalRound) goalAnswer.push(text)
         else {
           flushProcess()
@@ -228,13 +238,13 @@ export function AssistantMessage({ messages, activeContent = [], running = null,
           unsaved={unsaved?.assistantMessageId === id && unsaved.contentIndex === index ? saveFailure?.reason : undefined}
           stopped={!running && terminal?.stopReason === 'aborted'}
           failure={message.stopReason === 'length' ? t('tool.truncated') : !running && terminal?.stopReason === 'error' ? t('tool.taskFailed') : undefined}
-          result={result} completedOutput={block.name === 'subagent' ? completedOutputs?.get(id)?.get(index) : undefined} />)
+          result={result} onOpenFile={onOpenFile} completedOutput={block.name === 'subagent' ? completedOutputs?.get(id)?.get(index) : undefined} />)
         if (block.name === 'codemode') {
           const children = nestedToolCalls.filter(call => call.parent.assistantMessageId === id && call.parent.contentIndex === index)
           if (children.length) process.push(<div className="nested-tool-calls" key={`${key}:nested`}>
             {children.map(call => <ToolBlock key={call.id} nested={call.status === 'running' && !running ? { ...call, status: 'unknown' } : call}
               block={{ type: 'toolCall', id: call.id, name: call.name, arguments: call.argumentsPreview }}
-              running={false} executing={false} stopped={false} />)}
+              running={false} executing={false} stopped={false} onOpenFile={onOpenFile} />)}
           </div>)
         }
       }

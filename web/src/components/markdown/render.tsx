@@ -1,15 +1,17 @@
 import type { TFunction } from 'i18next'
 import { createElement, Fragment, type ReactNode } from 'react'
 import type { Definition, FootnoteDefinition, Nodes, Table } from 'mdast'
+import type { MarkdownFiles } from '../../chat/deliverables'
 import { CodeBlock } from './CodeBlock'
 import { MarkdownTable } from './MarkdownTable'
+import { Button } from '../ui/button'
 
 export type RenderContext = {
   definitions: Map<string, Definition>; footnotes: Map<string, FootnoteDefinition>;
-  prefix: string; t: TFunction; source: string; sourceOffset: number; inTable?: boolean
+  prefix: string; t: TFunction; source: string; sourceOffset: number; inTable?: boolean; inLink?: boolean; files?: MarkdownFiles; filesReady: boolean
 }
-export function createContext(nodes: readonly Nodes[], prefix: string, t: TFunction, source: string): RenderContext {
-  const context: RenderContext = { definitions: new Map(), footnotes: new Map(), prefix, t, source, sourceOffset: 0 }
+export function createContext(nodes: readonly Nodes[], prefix: string, t: TFunction, source: string, files?: MarkdownFiles, filesReady = true): RenderContext {
+  const context: RenderContext = { definitions: new Map(), footnotes: new Map(), prefix, t, source, sourceOffset: 0, files, filesReady }
   const visit = (node: Nodes) => {
     if (node.type === 'definition') context.definitions.set(node.identifier.toLowerCase(), node)
     else if (node.type === 'footnoteDefinition') context.footnotes.set(node.identifier.toLowerCase(), node)
@@ -28,7 +30,8 @@ function safeUrl(url: string, image = false): string | undefined {
 
 export function renderNode(node: Nodes, key: string | number, context: RenderContext): ReactNode {
   if (node.type === 'table') return renderTable(node, key, context)
-  const children = 'children' in node ? node.children.map((child, index) => renderNode(child, index, context)) : null
+  const childContext = node.type === 'link' || node.type === 'linkReference' ? { ...context, inLink: true } : context
+  const children = 'children' in node ? node.children.map((child, index) => renderNode(child, index, childContext)) : null
   switch (node.type) {
     case 'text': return node.value
     case 'paragraph': return <p key={key}>{children}</p>
@@ -36,9 +39,15 @@ export function renderNode(node: Nodes, key: string | number, context: RenderCon
     case 'strong': return <strong key={key}>{children}</strong>
     case 'emphasis': return <em key={key}>{children}</em>
     case 'delete': return <del key={key}>{children}</del>
-    case 'inlineCode': return <code key={key}>{context.inTable
-      ? node.value.split(/(?<=[/\\-])/).map((part, index) => <Fragment key={index}>{index > 0 && <wbr />}{part}</Fragment>)
-      : node.value}</code>
+    case 'inlineCode': {
+      const code = <code key={key}>{context.inTable
+        ? node.value.split(/(?<=[/\\-])/).map((part, index) => <Fragment key={index}>{index > 0 && <wbr />}{part}</Fragment>)
+        : node.value}</code>
+      const files = context.files
+      const path = context.filesReady && !context.inLink ? files?.match?.(node.value) : undefined
+      return path && files ? <Button key={key} type="button" size="xs" variant="ghost" className="file-code-link" title={path}
+        onClick={event => files.open({ path }, event.currentTarget)}>{code}</Button> : code
+    }
     case 'code': return <CodeBlock key={key} code={node.value} language={node.lang} />
     case 'blockquote': return <blockquote key={key}>{children}</blockquote>
     case 'break': return <br key={key} />
@@ -46,11 +55,20 @@ export function renderNode(node: Nodes, key: string | number, context: RenderCon
     case 'list': return node.ordered ? <ol key={key} start={node.start ?? undefined}>{children}</ol> : <ul key={key}>{children}</ul>
     case 'listItem': return <li key={key}>{node.checked !== null && node.checked !== undefined && <input type="checkbox" checked={node.checked} disabled aria-label={context.t(node.checked ? 'markdown.checked' : 'markdown.unchecked')} />}{children}</li>
     case 'link': {
+      const files = context.files
+      const target = files?.link(node.url)
+      if (target && files) return context.filesReady
+        ? <a key={key} className="file-markdown-link" href={files.url(target.path)} title={node.title ?? target.path} onClick={event => {
+          event.preventDefault()
+          files.open(target, event.currentTarget)
+        }}>{children}</a>
+        : <span key={key}>{children}</span>
       const href = safeUrl(node.url)
       return href ? <a key={key} href={href} title={node.title ?? undefined} target="_blank" rel="noopener noreferrer">{children}</a> : <span key={key}>{children}</span>
     }
     case 'image': {
-      const src = safeUrl(node.url, true)
+      const target = context.files?.link(node.url)
+      const src = target ? context.filesReady && context.files?.url(target.path, true) : safeUrl(node.url, true)
       return src ? <img key={key} src={src} alt={node.alt ?? ''} title={node.title ?? undefined} loading="lazy" referrerPolicy="no-referrer" /> : <span key={key}>{node.alt}</span>
     }
     case 'linkReference': {

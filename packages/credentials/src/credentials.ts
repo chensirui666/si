@@ -132,6 +132,8 @@ export class Credentials {
 
   private get migrationMarker() { return `${this.filename}.native-providers-v1`; }
 
+  get migrationBackupPath() { return `${this.filename}.before-native-providers-v1`; }
+
   private async migrated(): Promise<boolean> {
     const marker = await readCredentialFile(this.migrationMarker);
     if (marker !== undefined && marker !== '1\n') throw new Error('Invalid provider migration state.');
@@ -234,7 +236,7 @@ export class Credentials {
       const contents = await readCredentialFile(this.filename);
       const file = parseAuthFile(contents);
       if (contents !== undefined) {
-        const backup = `${this.filename}.before-native-providers-v1`;
+        const backup = this.migrationBackupPath;
         if (await readCredentialFile(backup) === undefined) await writeCredentialFile(backup, contents);
       }
       const legacy = (['qwen', 'zai'] as const).filter(id => {

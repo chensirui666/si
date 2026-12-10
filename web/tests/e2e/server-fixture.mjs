@@ -1,4 +1,5 @@
 import { WebServer } from '@agent-learning/server'
+import { appendFile } from 'node:fs/promises'
 import { mock } from 'node:test'
 import { dirname, join } from 'node:path'
 
@@ -12,6 +13,11 @@ const options = {
   workspacePath: join(dirname(process.argv[3]), 'workspaces.json'),
   webSettingsPath: join(dirname(process.argv[3]), 'settings.json'),
   directoryPicker: async () => dirname(process.argv[3]),
+  ...(process.env.AGENT_LEARNING_E2E_DESKTOP_LOG && {
+    fileDesktop: async (command, args) => {
+      await appendFile(process.env.AGENT_LEARNING_E2E_DESKTOP_LOG, JSON.stringify({ command, args }) + '\n')
+    },
+  }),
   ...(process.env.AGENT_LEARNING_E2E_MODEL_BASE_URL
     ? { modelOptions: { baseURL: process.env.AGENT_LEARNING_E2E_MODEL_BASE_URL } }
     : {}),

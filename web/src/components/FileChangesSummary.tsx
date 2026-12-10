@@ -1,12 +1,14 @@
 import { useState } from 'react'
 import { ChevronRightIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import type { OpenFile } from '../chat/deliverables'
+import { FileShortcut } from './PresentedFiles'
 import type { ChangedFile } from '../chat/file-changes'
 import { FileChangeIcon, FileChangePath, FileChangeStats, FileDiff } from './FileDiff'
 
-function FileRow({ file }: { file: ChangedFile }) {
+function FileRow({ file, onOpenFile }: { file: ChangedFile; onOpenFile?: OpenFile }) {
   const [open, setOpen] = useState(false)
-  return <details className="file-change-entry" onToggle={event => setOpen(event.currentTarget.open)}>
+  const details = <details className="file-change-entry" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary aria-expanded={open}>
       <ChevronRightIcon className="file-change-chevron" aria-hidden="true" />
       <FileChangeIcon operation={file.changes[0]?.change.operation} />
@@ -15,9 +17,12 @@ function FileRow({ file }: { file: ChangedFile }) {
     </summary>
     {open && <FileDiff embedded changes={file.changes.map(({ change }) => change)} />}
   </details>
+  return onOpenFile ? <div className="file-shortcut-row">
+    {details}<FileShortcut path={file.displayPath} onOpenFile={onOpenFile} />
+  </div> : details
 }
 
-export function FileChangesSummary({ files }: { files: ChangedFile[] }) {
+export function FileChangesSummary({ files, onOpenFile }: { files: ChangedFile[]; onOpenFile?: OpenFile }) {
   const { t } = useTranslation()
   const label = t(files.length === 1 ? 'fileChange.summaryOne' : 'fileChange.summary', { count: files.length })
   const totals = files.every(file => file.hasTotals) ? files.reduce(({ added, removed }, file) => ({
@@ -29,7 +34,7 @@ export function FileChangesSummary({ files }: { files: ChangedFile[] }) {
       {totals && <FileChangeStats {...totals} />}
     </div>
     <div className="file-changes-list">
-      {files.map(file => <FileRow key={file.key} file={file} />)}
+      {files.map(file => <FileRow key={file.key} file={file} onOpenFile={onOpenFile} />)}
     </div>
   </section>
 }

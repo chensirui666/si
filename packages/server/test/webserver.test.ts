@@ -1968,7 +1968,7 @@ it('取消不写入登记，旧登记兼容，符号链接复用目录，目录�
   for (const request of requests) {
     expect(request.messages[0].content).toContain('## Record Long-Term Memory')
     expect(request.messages[0].content).toBe(systemPrompt)
-    expect(request.tools).toHaveLength(16)
+    expect(request.tools).toHaveLength(17)
     expect(JSON.stringify(request.tools)).not.toMatch(/\p{Script=Han}/u)
     expect(request.messages).toContainEqual(expect.objectContaining({ role: 'user', content: '写入' }))
     expect(request.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'ask_user_question' }) }))
@@ -2925,7 +2925,7 @@ it('permission settings persist and initialize only new sessions', async () => {
 })
 
 describe('权限管理', () => {
-  const readOnly = ['codemode', 'find', 'grep', 'ls', 'read']
+  const readOnly = ['codemode', 'find', 'grep', 'ls', 'present', 'read']
   const edit = { type: 'toolCall' as const, id: 'edit-1', name: 'edit',
     arguments: { path: 'README.md', edits: [{ oldText: '青禾原文', newText: '改过' }] } }
   const read = { type: 'toolCall' as const, id: 'read-1', name: 'read', arguments: { path: 'README.md' } }
@@ -2994,7 +2994,7 @@ describe('权限管理', () => {
     expect((await app.change(input.clientMessageId, 'normal')).status).toBe(200)
     expect((await app.send(input.clientMessageId)).status).toBe(202)
     const second = await app.idle(input.clientMessageId)
-    expect(app.provider.calls[2]?.tools?.map(tool => tool.name)).toEqual(['read', 'find', 'grep', 'ls', 'codemode', 'bash', 'process', 'edit', 'write', 'web_search', 'web_fetch', 'todo_write'])
+    expect(app.provider.calls[2]?.tools?.map(tool => tool.name)).toEqual(['read', 'find', 'grep', 'ls', 'codemode', 'bash', 'process', 'edit', 'write', 'web_search', 'web_fetch', 'present', 'todo_write'])
     expect(await readFile(app.path, 'utf8')).toBe('改过')
     expect(second.messages.find(entry => entry.message.role === 'toolResult' && entry.message.toolCallId === 'bash-1')?.message)
       .toMatchObject({ isError: false, content: [{ text: expect.stringContaining('改过') }] })

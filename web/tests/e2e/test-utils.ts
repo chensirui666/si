@@ -46,9 +46,10 @@ function waitForStart(child: ChildProcess): Promise<Started> {
   })
 }
 
-export async function startBackend(secretPath: string, port = 0, modelBaseURL = '', modelClock = false) {
+export async function startBackend(secretPath: string, port = 0, modelBaseURL = '', modelClock = false, desktopLog?: string) {
   const child = fork(fixturePath, [String(port), secretPath], {
-    env: backendEnvironment(dirname(secretPath), modelBaseURL, modelClock),
+    env: { ...backendEnvironment(dirname(secretPath), modelBaseURL, modelClock),
+      ...(desktopLog && { AGENT_LEARNING_E2E_DESKTOP_LOG: desktopLog }) },
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   })
   try { return { child, result: await waitForStart(child) } }

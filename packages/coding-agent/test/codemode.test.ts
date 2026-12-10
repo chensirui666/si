@@ -120,6 +120,15 @@ it('02 exposes only allowed script bindings and no MCP tools in read-only mode',
   expect(JSON.parse(outer.content[0].text)).toMatchObject({ names: ['read', 'find', 'grep', 'ls'], remote: [] })
 })
 
+it('keeps presentation in the main conversation instead of Code Mode child calls', async () => {
+  const fixture = await setup('return ALL_TOOLS.some(tool => tool.name === "present");')
+  await fixture.start()
+  const history = await fixture.idle()
+  const outer = history.messages.find(entry => entry.message.role === 'toolResult')
+  expect(outer?.message).toMatchObject({ toolName: 'codemode', isError: false, content: [{ text: 'false' }] })
+  expect(outer?.presentedFiles).toBeUndefined()
+})
+
 it('03 checks plan Git arguments for every internal Bash call', async () => {
   const fixture = await setup(`
     text(await tools.bash({command:"git status --short"}));

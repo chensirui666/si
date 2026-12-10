@@ -63,7 +63,7 @@ describe('tool declarations through Anthropic Messages and the real SDK', () => 
 
     expect(message.stopReason).toBe('stop')
     expect(requestPath).toBe('/v1/messages')
-    expect(defaultTools.map(tool => tool.name)).toEqual(['read', 'bash', 'process', 'edit', 'write', 'find', 'grep', 'ls', 'web_search', 'web_fetch'])
+    expect(defaultTools.map(tool => tool.name)).toEqual(['read', 'bash', 'process', 'edit', 'write', 'find', 'grep', 'ls', 'web_search', 'web_fetch', 'present'])
     const declarations = requestBody!.tools as { name: string; description: string; input_schema: { required?: string[] } }[]
     expect(JSON.stringify(declarations)).not.toMatch(/\p{Script=Han}/u)
     const normalized = declarations.filter(tool => tool.name !== '__pi_deferred_placeholder__').map(({ name, description, input_schema: { required, ...schema } }) => ({

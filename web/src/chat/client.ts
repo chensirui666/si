@@ -5,7 +5,7 @@ import { isModelOAuthErrorCode, isPermissionMode, isSettingsErrorCode } from '@a
 import type { BashJobsView, StopBashJobResult, WorkspaceSkills, PermissionMode, PermissionSettings, SessionPermission, SaveModelSelectionRequest, AbortRequest, AbortResult, ClientFrame, InterfaceLanguage, McpOAuthStartView, McpServerView, ManagedSkillView, PluginView, SaveMcpServerRequest, SessionList, SessionSummary, StartSessionResult, StartSessionRequest, SubmitMessageAccepted, SubmitMessageRequest, SubmitMessageResult, WebSettingsView, WorkspacePick, WorkspaceView } from '@agent-learning/server/protocol'
 import type { QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult } from '@agent-learning/server/protocol'
 import type { AppConnectionCancel, AppConnectionStart, AppConnectionView, ComposioSettingsView } from '@agent-learning/server/protocol'
-import type { GoalControlInput, GoalView } from '@agent-learning/server/protocol'
+import type { GoalControlInput, GoalView, SessionFileActionResult, SessionFileErrorCode, SessionFileMetadata } from '@agent-learning/server/protocol'
 import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, ProjectMemoryView, ScheduledRunView, SchedulePatch, ScheduleView, UserMemoryView } from '@agent-learning/server/protocol'
 import { RequestError } from '../i18n/messages'
 import type { CopyKey } from '../i18n/en'
@@ -953,4 +953,59 @@ export async function reviewPlan(sessionId: string, planId: string, action: Plan
     status: record(value) && value.code === 'save_rejected' ? undefined : response.status,
     detail: record(value) && typeof value.error === 'string' ? value.error : undefined,
   })
+}
+
+export function sessionFileUrl(sessionId: string, action: 'metadata' | 'content' | 'download', path: string, options?: {
+  image?: boolean; version?: string; imageRevision?: number
+}) {
+  const query = new URLSearchParams({ path })
+  if (options?.image) query.set('image', '1')
+  if (options?.version) query.set('v', options.version)
+  if (options?.imageRevision) query.set('r', String(options.imageRevision))
+  return `/api/sessions/${encodeURIComponent(sessionId)}/files/${action}?${query}`
+}
+
+const sessionFileErrors = new Set([
+  'invalid_path', 'not_found', 'symlink', 'not_file', 'protected_path', 'unreadable', 'too_large',
+  'unsupported_content', 'open_blocked', 'open_failed', 'changed', 'invalid_origin', 'request_failed',
+] satisfies SessionFileErrorCode[])
+
+async function requestSessionFile(path: string, signal: AbortSignal, options?: RequestInit) {
+  const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options, signal })
+  if (response.ok) return response
+  const error: unknown = await response.json().catch(() => undefined)
+  if (record(error) && typeof error.code === 'string' && sessionFileErrors.has(error.code as SessionFileErrorCode)) {
+    throw new RequestError({ key: `file.error.${error.code as SessionFileErrorCode}`, status: response.status })
+  }
+  throw new RequestError({ key: response.status === 401 ? 'request.unauthorized'
+    : response.status === 403 ? 'request.forbidden' : 'file.error.request_failed', status: response.status })
+}
+
+export async function getSessionFileMetadata(sessionId: string, path: string, signal: AbortSignal): Promise<SessionFileMetadata> {
+  const response = await requestSessionFile(sessionFileUrl(sessionId, 'metadata', path), signal)
+  const value: unknown = await response.json()
+  if (!record(value) || typeof value.path !== 'string' || !value.path.startsWith('/') || typeof value.name !== 'string' ||
+    typeof value.version !== 'string' || typeof value.size !== 'number' || !Number.isSafeInteger(value.size) || value.size < 0 ||
+    typeof value.canOpen !== 'boolean' || typeof value.desktopAvailable !== 'boolean' ||
+    !['markdown', 'text', 'image', 'external', 'unsupported'].some(kind => kind === value.kind)) {
+    throw new RequestError({ key: 'file.error.request_failed' })
+  }
+  return value as SessionFileMetadata
+}
+
+export async function getSessionFileContent(sessionId: string, file: SessionFileMetadata, signal: AbortSignal) {
+  const image = file.kind === 'image'
+  const response = await requestSessionFile(sessionFileUrl(sessionId, 'content', file.path, { image, version: file.version }), signal)
+  return image ? response.blob() : response.text()
+}
+
+export async function actOnSessionFile(sessionId: string, action: 'open' | 'reveal', path: string, signal: AbortSignal): Promise<SessionFileActionResult> {
+  const response = await requestSessionFile(`/api/sessions/${encodeURIComponent(sessionId)}/files/${action}`, signal, postJson({ path }))
+  const value: unknown = await response.json()
+  const expected = action === 'open' ? 'opened' : 'revealed'
+  if (record(value)) {
+    if (value.status === 'download') return { status: 'download' }
+    if (value.status === expected) return { status: expected }
+  }
+  throw new RequestError({ key: 'file.error.request_failed' })
 }

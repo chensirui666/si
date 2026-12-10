@@ -9,6 +9,7 @@ import type { MemoryProject, MemoryStore } from './memory-store.js'
 import type { McpToolBinding } from './mcp/manager.js'
 import type { WebTools } from './web-tools.js'
 import { planBashDescription, planGitArgs } from './plan-mode.js'
+import { presentDeclaration, presentFiles } from './present-tool.js'
 
 const readParameters = Type.Object({
   path: Type.String({ description: 'Local file path' }),
@@ -110,6 +111,7 @@ const declarations = {
   ls: { name: 'ls', description: 'List direct directory entries, including hidden ones. Directories end in /.', parameters: lsParameters },
   web_search: { name: 'web_search', description: 'Search the web for titles, links, and relevant snippets.', parameters: webSearchParameters },
   web_fetch: { name: 'web_fetch', description: 'Fetch the text of a web page.', parameters: webFetchParameters },
+  present: presentDeclaration,
 } satisfies Record<string, Tool>
 
 export type CodingTool = ExecutableTool & {
@@ -119,6 +121,7 @@ export type CodingTool = ExecutableTool & {
   mcpBinding?: McpToolBinding
   withReadAccess?: (check: ReadAccessCheck) => CodingTool
   withEditPreview?: (canRead: EditPreviewPermission) => CodingTool
+  withPresentProtection?: (directory: string) => CodingTool
 }
 
 export function protectMemoryRead(tool: CodingTool, cwd: string, store: MemoryStore, access: () => { enabled: boolean; project?: MemoryProject }): CodingTool {
@@ -165,7 +168,7 @@ export type WebFetchParams = Static<typeof webFetchParameters>
 
 function executable<Schema extends TSchema>(
   declaration: Tool<Schema>,
-  execute: (params: Static<Schema>, context: LocalToolContext & { recordDetails: (details: unknown) => void }) => Promise<string | ToolResultMessage['content']>,
+  execute: (params: Static<Schema>, context: LocalToolContext & { recordDetails: (details: unknown) => void; nestedToolCallId?: string }) => Promise<string | ToolResultMessage['content']>,
   cwd: string,
   fileKind?: 'read' | 'modified',
   retainOutput = false,
@@ -178,7 +181,7 @@ function executable<Schema extends TSchema>(
       try {
         signal.throwIfAborted()
         if (!Check(declaration.parameters, args)) throw new Error(`${declaration.name} arguments do not match the schema`)
-        return await execute(args, { cwd, signal, recordDetails, registerExecution, startExecution,
+        return await execute(args, { cwd, signal, recordDetails, nestedToolCallId, registerExecution, startExecution,
           ...(fileKind && { recordFileOperation: path => recordDetails({ kind: fileKind, path }) }),
           ...(fileKind === 'modified' && nestedToolCallId === undefined && {
             recordFileChange: (fileChange, actualPath) => recordDetails({ fileChange, actualPath }),
@@ -198,13 +201,18 @@ function executable<Schema extends TSchema>(
   }
 }
 
-export function createTools(runtime: ToolRuntime, web: WebTools, cwd: string, sessionId?: string, toolResultsRoot?: string, fileVersions?: FileVersions): CodingTool[] {
+export function createTools(runtime: ToolRuntime, web: WebTools, cwd: string, sessionId?: string, toolResultsRoot?: string,
+  fileVersions?: FileVersions, protectedPaths: readonly string[] = []): CodingTool[] {
   const local = createLocalTools(runtime, sessionId, toolResultsRoot, fileVersions)
   const bindRead = (checkReadAccess?: ReadAccessCheck) =>
     executable(declarations.read, (args, context) => local.read(args, { ...context, checkReadAccess }), cwd, 'read')
   const bindEdit = (canReadEditPreview?: EditPreviewPermission): CodingTool => ({
     ...executable(declarations.edit, (args, context) => local.edit(args, { ...context, canReadEditPreview }), cwd, 'modified'),
     prepareArguments: prepareEditArguments,
+  })
+  const bindPresent = (paths: readonly string[]): CodingTool => ({
+    ...executable(declarations.present, (args, context) => presentFiles(args, context, paths), cwd),
+    withPresentProtection: directory => bindPresent([...paths, directory]),
   })
   const retainOutput = toolResultsRoot !== undefined
   const planBash = executable(declarations.bash, async ({ command, timeout }, { cwd, signal, recordOutputFile }) => {
@@ -224,5 +232,6 @@ export function createTools(runtime: ToolRuntime, web: WebTools, cwd: string, se
     executable(declarations.ls, local.ls, cwd),
     executable(declarations.web_search, web.web_search, cwd),
     executable(declarations.web_fetch, web.web_fetch, cwd),
+    bindPresent(protectedPaths),
   ]
 }

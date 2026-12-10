@@ -176,7 +176,7 @@ function availableError() {
 }
 
 export class MemoryStore {
-  private readonly root: string
+  readonly root: string
   private readonly userPath: string
   private readonly projectsPath: string
   private readonly canonicalRoot: string

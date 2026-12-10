@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, extname, join, resolve, sep } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { WebSocketServer, WebSocket } from 'ws'
 import {
@@ -33,6 +34,7 @@ import { ModelSettings } from './model-settings.js'
 import { ModelOAuth, ModelOAuthError } from './model-oauth.js'
 import { classifyScheduleHandoffError } from './schedule-handoff.js'
 import { formatSessionExport, isSessionExportFormat } from './session-export.js'
+import { desktopSessionFile, downloadSessionFile, fileContentCsp, SessionFileError, sessionFileContent, sessionFileMetadata, type FileDesktopExecutor } from './session-files.js'
 import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, ScheduleView, UserMemoryView } from './protocol.js'
 import type { BashJobsView, StopBashJobResult, GoalControlInput, ClientFrame, ConversationMessage as BrowserMessage, LanguageSettings, PermissionSettings, SessionPermission, ServerFrame, StartSessionResult, StartSessionRequest, WorkspaceSkills } from './protocol.js'
 
@@ -125,6 +127,7 @@ export type WebServerOptions = {
   skillHome?: string
   extensionsDirectory?: string
   directoryPicker?: DirectoryPicker
+  fileDesktop?: FileDesktopExecutor | false
   webProviders?: WebProvider[]
   createSession?: (resolveDirectory: () => Promise<string>, persistence?: SessionPersistence, permissionMode?: PermissionMode) => SessionTarget
   modelOptions?: Parameters<typeof createModelStream>[1]
@@ -134,6 +137,10 @@ export type WebServerOptions = {
 }
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' }
 const maxBufferedBytes = 1024 * 1024
+const sessionFileRoute = /^\/api\/sessions\/([^/]+)\/files\/(metadata|content|download|open|reveal)$/
+const responseSecurityHeaders = {
+  'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
+}
 const memoryErrorStatus: Partial<Record<string, number>> = {
   version_conflict: 409, capacity_exceeded: 422, invalid_request: 400,
 }
@@ -240,6 +247,8 @@ export class WebServer {
   private modelOAuth: ModelOAuth
   private readonly workspaces: Workspaces
   private readonly sessionPath: string
+  private readonly mcpConfigDirectory: string
+  private readonly protectedFilePaths: string[]
   private readonly attachments: SessionAttachments
   private attachmentCleanup?: ReturnType<typeof setInterval>
   private readonly memorySettings: MemorySettings
@@ -261,10 +270,19 @@ export class WebServer {
       () => this.store?.getDefaultSelection(), provider => this.modelOAuth.beginCredentialWrite(provider))
     this.modelOAuth = this.createModelOAuth()
     const appData = options.globalContextDirectory ?? (options.webSettingsPath ? dirname(options.webSettingsPath) : join(homedir(), '.agent-learning'))
-    this.memoryStore = new MemoryStore(options.memoryDirectory ?? join(appData, 'memory'), options.now)
+    const memoryDirectory = options.memoryDirectory ?? join(appData, 'memory')
+    this.memoryStore = new MemoryStore(memoryDirectory, options.now)
     this.memorySettings = new MemorySettings(options.webSettingsPath)
     this.workspaces = new Workspaces(options.workspacePath)
     this.sessionPath = options.sessionPath ?? join(homedir(), '.agent-learning', 'sessions.sqlite')
+    this.mcpConfigDirectory = options.mcpConfigDirectory ?? dirname(resolve(this.credentials.filename))
+    this.protectedFilePaths = [
+      memoryDirectory, this.credentials.filename, this.credentials.migrationBackupPath, this.modelRegistry.filename,
+      this.sessionPath, this.sessionPath + '-wal', this.sessionPath + '-shm', this.sessionPath + '-journal', this.sessionPath + '.files',
+      ...['mcp-auth.json', 'mcp.json', 'app-connections.json', 'plugins', 'cache'].map(name => join(this.mcpConfigDirectory, name)),
+      ...[options.browserSecretPath, options.globalContextDirectory, options.mcpConfigDirectory,
+        options.webSettingsPath, options.workspacePath].filter((path): path is string => path !== undefined),
+    ]
     this.attachments = new SessionAttachments(resolve(this.sessionPath + '.files', 'attachments'))
     this.webSettings = new WebSettings(webProviders, this.credentials, options.webSettingsPath)
   }
@@ -289,7 +307,7 @@ export class WebServer {
       createSession: this.options.createSession ?? ((resolveDirectory, persistence, permissionMode, sessionId) => new AgentSession({
         resolveDirectory, persistence, permissionMode, sessionId, extensions, modelRegistry: this.modelRegistry, stream, subagents: () => this.sessions.subagents, discoverModels: () => this.modelDiscovery(),
         toolResultsRoot,
-        tools: (cwd, fileVersions) => createTools(runtime, createWebTools(this.webSettings, runtime, sessionId), cwd, sessionId, toolResultsRoot, fileVersions),
+        tools: (cwd, fileVersions) => createTools(runtime, createWebTools(this.webSettings, runtime, sessionId), cwd, sessionId, toolResultsRoot, fileVersions, this.protectedFilePaths),
         compaction: this.options.compaction,
         mcp: this.mcp, pluginSkills: () => this.plugins?.skillSnapshot(), questionWait: () => this.readQuestionWaitSettings(),
         memory: {
@@ -378,8 +396,7 @@ export class WebServer {
       const port = await listenOnLoopback(server, this.options.port)
       if (this.server !== server) throw new Error('服务启动已取消')
       const url = `http://127.0.0.1:${port}`
-      const { mcpConfigDirectory, modelAuthPath } = this.options
-      const configDirectory = mcpConfigDirectory ?? (modelAuthPath ? dirname(resolve(modelAuthPath)) : join(homedir(), '.agent-learning'))
+      const configDirectory = this.mcpConfigDirectory
       const mcp = this.mcp = new McpManager(configDirectory, mcpClientMetadataDocuments(this.options.mcpClientMetadataBaseUrl), this.options.appConnections?.fetch)
       const stopChanges = mcp.subscribe(() => this.notify('mcp_settings_changed'))
       const stopCatalog = mcp.subscribeToolCatalog(catalog => this.store?.reconcileMcpToolLoads(catalog))
@@ -501,7 +518,7 @@ export class WebServer {
     return this.auth!.authenticated(req.headers.host!, req.headers.cookie) ? 200 : 401
   }
   private respond(res: ServerResponse, status: number, text: string | Buffer, headers: Record<string, string> = {}) {
-    res.writeHead(status, { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'content-type': 'text/plain; charset=utf-8', ...headers })
+    res.writeHead(status, { ...responseSecurityHeaders, 'content-type': 'text/plain; charset=utf-8', ...headers })
     res.end(text)
   }
   private async handleHttp(req: IncomingMessage, res: ServerResponse, onRelease: (release: () => void) => void): Promise<void> {
@@ -512,8 +529,15 @@ export class WebServer {
       this.respond(res, ok ? 200 : 400, ok ? 'MCP 授权成功。请返回插件页查看连接状态。' : 'MCP 授权未完成。请返回插件页重新登录。')
       return
     }
-    if (!trustedRequest(req.headers, this.listenOrigin)) { this.respond(res, 403, '访问地址或来源不可信'); return }
+    if (!trustedRequest(req.headers, this.listenOrigin)) {
+      if (sessionFileRoute.test(target.split('?', 1)[0]!)) this.respond(res, 403, JSON.stringify({ code: 'invalid_origin' }), {
+        'content-type': 'application/json; charset=utf-8', 'content-security-policy': fileContentCsp,
+      })
+      else this.respond(res, 403, '访问地址或来源不可信')
+      return
+    }
     const url = new URL(target, 'http://local.invalid')
+    const files = sessionFileRoute.exec(url.pathname)
     const tokens = url.searchParams.getAll('token')
     if (url.pathname === '/' && req.method === 'GET' && tokens.length) {
       if (tokens.length === 1 && this.auth!.matchesToken(tokens[0]!)) {
@@ -524,6 +548,7 @@ export class WebServer {
     }
     if (this.admit(req) !== 200) { this.respond(res, 401, '需要网页授权，请重新打开终端中的启动链接。'); return }
     if (this.closing) { this.json(res, 503, { error: '服务正在关闭' }); return }
+    if (files) { await this.handleSessionFile(req, res, url, files[1]!, files[2]!); return }
     if (isAppConnectionPath(url.pathname)) {
       try {
         if (!this.appConnections) throw new InputError(503, '应用连接设置暂时不可用。')
@@ -870,6 +895,60 @@ export class WebServer {
     } catch { this.respond(res, 404, '未找到页面或资源，请先运行 npm run build。') }
   }
   private modelDiscovery() { return this.modelSettings.view() }
+
+  private async handleSessionFile(req: IncomingMessage, res: ServerResponse, url: URL, segment: string, action: string) {
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    res.once('close', abort)
+    if (res.destroyed) abort()
+    const csp = { 'content-security-policy': fileContentCsp }
+    const json = (status: number, body: unknown) => this.respond(res, status, JSON.stringify(body), { ...csp, 'content-type': 'application/json; charset=utf-8' })
+    try {
+      const desktop = action === 'open' || action === 'reveal'
+      if (req.method !== (desktop ? 'POST' : 'GET')) {
+        req.resume()
+        throw new SessionFileError(405, 'request_failed')
+      }
+      let path: string
+      if (desktop) {
+        if (req.headers.origin !== this.listenOrigin) {
+          req.resume()
+          throw new SessionFileError(403, 'invalid_origin')
+        }
+        const value = await readJson(req)
+        if (!isSettingsObject(value) || typeof value.path !== 'string' || Object.keys(value).length !== 1) throw new SessionFileError(400, 'invalid_path')
+        path = value.path
+      } else {
+        const paths = url.searchParams.getAll('path')
+        if (paths.length !== 1) throw new SessionFileError(400, 'invalid_path')
+        path = paths[0]!
+      }
+      const id = checkedPathId(segment)
+      const session = this.store ? this.store.readSessionSummary(id) : this.sessions.list().find(item => item.id === id)
+      if (!session || session.subagent) throw new SessionFileError(404, 'not_found')
+      const cwd = await this.workspaces.resolveDirectory(session.workspaceId)
+      const input = { cwd, path, protectedPaths: this.protectedFilePaths, desktop: this.options.fileDesktop, signal: controller.signal }
+      if (desktop) json(200, await desktopSessionFile(input, action))
+      else if (action === 'metadata') json(200, await sessionFileMetadata(input))
+      else if (action === 'download') {
+        await downloadSessionFile(input, async ({ headers, stream }) => {
+          if (!stream) { this.respond(res, 200, '', { ...headers, ...csp }); return }
+          res.writeHead(200, { ...responseSecurityHeaders, ...headers, ...csp })
+          await pipeline(stream, res)
+        })
+      } else {
+        const { body, headers } = await sessionFileContent(input, url.searchParams.get('image') === '1', url.searchParams.get('v') ?? undefined)
+        this.respond(res, 200, body, { ...headers, ...csp })
+      }
+    } catch (error) {
+      if (res.destroyed) return
+      if (res.headersSent) { res.destroy(); return }
+      if (error instanceof SessionFileError) json(error.status, { code: error.code })
+      else if (error instanceof InputError) json(error.status, { code: error.status === 413 ? 'too_large' : 'invalid_path' })
+      else if (error instanceof WorkspaceBindingError) json(409, { code: 'unreadable' })
+      else json(500, { code: 'request_failed' })
+    } finally { res.off('close', abort) }
+  }
 
   private async handleModelSettings(path: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const method = req.method

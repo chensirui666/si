@@ -1,5 +1,7 @@
 export { isFileChangeResult, NO_FINAL_NEWLINE } from '@agent-learning/coding-agent/file-change'
 export type { FileChange } from '@agent-learning/coding-agent/file-change'
+export { isPresentedFilesResult } from '@agent-learning/coding-agent/presented-files'
+export type { PresentedFile } from '@agent-learning/coding-agent/presented-files'
 import type { ModelSelection } from '@agent-learning/model'
 import type {
   ConversationMessage as StoredMessage, ConversationSnapshot as StoredSnapshot, ConversationUpdate as StoredUpdate,
@@ -35,6 +37,18 @@ export type ConversationMessage = Omit<StoredMessage, 'skillInvocation' | 'refer
   agentSource?: Omit<NonNullable<StoredMessage['agentSource']>, 'modelText'>
 }
 export type ConversationSnapshot = Omit<StoredSnapshot, 'messages'> & { messages: ConversationMessage[] }
+export type SessionFileMetadata = {
+  path: string
+  name: string
+  kind: 'markdown' | 'text' | 'image' | 'external' | 'unsupported'
+  size: number
+  version: string
+  desktopAvailable: boolean
+  canOpen: boolean
+}
+export type SessionFileActionResult = { status: 'opened' | 'revealed' | 'download' }
+export type SessionFileErrorCode = 'invalid_path' | 'not_found' | 'symlink' | 'not_file' | 'protected_path' | 'unreadable'
+  | 'too_large' | 'unsupported_content' | 'open_blocked' | 'open_failed' | 'changed' | 'invalid_origin' | 'request_failed'
 type Change = StoredUpdate['change']
 type Accepted = Extract<Change, { type: 'accepted' }>
 type GoalChange = Extract<Change, { type: 'goal' }>

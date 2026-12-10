@@ -413,8 +413,8 @@ it('33 switching child permissions back to normal still obeys its read-only pare
     projectEnabled: async () => true, models: async () => ({ models: [], providers: [] }), stopBash: async () => [],
   })
   const childSummary = { ...summary, id: 'child', subagent: {
-    parentSessionId: summary.id, cwd, allowedTools: ['read', 'write'], mcpToolKeys: [],
-    role: { name: 'writer', source: 'project' as const, workspaceId: summary.workspaceId, systemPrompt: 'Check the note.', tools: ['read', 'write'] },
+    parentSessionId: summary.id, cwd, allowedTools: ['read', 'write', 'present'], mcpToolKeys: [],
+    role: { name: 'writer', source: 'project' as const, workspaceId: summary.workspaceId, systemPrompt: 'Check the note.', tools: ['read', 'write', 'present'] },
   } }
   store.save(childSummary.id, { summary: childSummary })
   const contexts: ModelContext[] = []
@@ -422,17 +422,26 @@ it('33 switching child permissions back to normal still obeys its read-only pare
     persistence: { store, summary: childSummary }, subagents: () => manager, permissionMode: 'read-only',
     stream: (_model, context) => {
       contexts.push(context)
-      return contexts.length === 1 ? done(toolReply(call('child-write', 'write', { path: 'denied.txt', content: 'blocked' }))) : done(reply('ok'))
+      return contexts.length === 1 ? done(toolReply(
+        call('child-write', 'write', { path: 'denied.txt', content: 'blocked' }),
+        call('child-present', 'present', { files: [{ path: 'report.md' }] }),
+      )) : done(reply('ok'))
     },
   })
+  await writeFile(join(cwd, 'report.md'), '# Report')
   child.selectPermissionMode('normal')
   await child.submit(message)
   const view = await settle(child)
   expect(view.permissionMode).toBe('normal')
   expect(contexts[0].tools?.map(tool => tool.name)).not.toContain('write')
+  expect(contexts[0].tools?.map(tool => tool.name)).not.toContain('present')
+  expect(JSON.stringify(contexts[0].messages)).not.toContain('call present')
   expect(view.messages).toContainEqual(expect.objectContaining({
     toolErrorCode: 'permission_denied', message: expect.objectContaining({ role: 'toolResult', toolCallId: 'child-write', isError: true }),
   }))
+  const rejected = view.messages.find(entry => entry.message.role === 'toolResult' && entry.message.toolCallId === 'child-present')
+  expect(rejected).toMatchObject({ toolErrorCode: 'permission_denied', message: { isError: true } })
+  expect(rejected?.presentedFiles).toBeUndefined()
   await expect(readFile(join(cwd, 'denied.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 

@@ -1,4 +1,5 @@
 import { isFileChangeResult } from './file-change.js'
+import { isPresentedFilesResult } from './presented-files.js'
 import type { ContextEstimate, ModelSelection } from '@agent-learning/model'
 import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -1089,6 +1090,8 @@ export class SessionStore {
         if (entry.todoList !== undefined && (message.role !== 'toolResult' || message.toolName !== TODO_WRITE_TOOL_NAME
           || message.isError || !isTodoList(entry.todoList))) delete entry.todoList
         if (entry.fileChange !== undefined && !isFileChangeResult(entry.fileChange, message, entry.toolErrorCode)) delete entry.fileChange
+        if (entry.presentedFiles !== undefined && (summary.subagent
+          || !isPresentedFilesResult(entry.presentedFiles, message, entry.toolErrorCode))) delete entry.presentedFiles
         const restored = storedMessage(entry)
         seen.set(entry.id, { entry: restored, runId: run.id, index })
         lastId = entry.id

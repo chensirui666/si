@@ -21,6 +21,8 @@ import { SessionUsageMeter } from '../components/SessionUsageMeter'
 import { CompactionRecords } from '../components/CompactionRecords'
 import { MessageQueue } from '../components/MessageQueue'
 import { QuestionComposer } from '../components/QuestionComposer'
+import { FilePreview } from '../components/FilePreview'
+import { useFilePreview } from '../chat/file-preview'
 import { MessageList } from '../components/MessageList'
 import { BackgroundTasks } from '../components/BackgroundTasks'
 import { SessionExport } from '../components/SessionExport'
@@ -159,6 +161,8 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
   const showingScheduledChat = section === 'scheduled' && selectedSchedule?.sessionId === sessionId
   const restoringScheduled = scheduleId !== undefined && (!scheduleCatalog.view || selectedSchedule !== undefined)
   const displaySnapshot = state.snapshot ?? retainedSnapshot
+  const fileSessionId = section === 'home' || showingScheduledChat ? sessionId : null
+  const filePreview = useFilePreview(fileSessionId, displaySnapshot?.running)
   const { scrollRef, showToBottom, updatePosition, scrollToBottom, followFirstSend } = useChatScroll(sessionId, displaySnapshot !== null)
   const stateRef = useRef(state)
   const [allSubmissions, setSubmissions] = useState<LocalSubmission[]>([])
@@ -1455,6 +1459,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
             stopDisabled={state.connection !== 'ready' || stopPending} onSync={() => syncConversation(sessionId)} />}
         </div>
       </header>}
+      <div className="chat-view">
       <div className="chat-main-frame">
       {section === 'home' && isNew && <NewChatParticles />}
       <main ref={scrollRef} className="chat-main" onScroll={updatePosition}>
@@ -1468,7 +1473,10 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
           revision={scheduleRevision} onOpenSession={id => openSession(id, 'home')} />}
         {!isNew && sessionError && <RegionFeedback className="chat-history-feedback" notice={sessionError}
           populated={messages.length > 0 || Boolean(displaySnapshot?.activeContent.length)} onRetry={() => syncConversation(sessionId)} />}
-        {!isNew && <MessageList key={sessionId} messages={messages} showRetry={state.connection === 'ready'} activeContent={displaySnapshot?.activeContent} running={displaySnapshot?.running} runs={displaySnapshot?.runs} saveFailures={displaySnapshot?.saveFailures}
+        {!isNew && <MessageList key={sessionId} messages={messages}
+          fileSessionId={fileSessionId ?? undefined} fileDirectory={workspace?.path}
+          onOpenFile={fileSessionId ? filePreview.open : undefined} onFileAction={fileSessionId ? filePreview.runAction : undefined}
+          showRetry={state.connection === 'ready'} activeContent={displaySnapshot?.activeContent} running={displaySnapshot?.running} runs={displaySnapshot?.runs} saveFailures={displaySnapshot?.saveFailures}
           delegationOutputs={displaySnapshot?.delegationOutputs} nestedToolCalls={displaySnapshot?.nestedToolCalls} steering={displaySnapshot?.interaction?.steering} questions={displaySnapshot?.interaction?.questions}
           onOpenQuestion={batch => {
             if (!sessionId) return
@@ -1631,6 +1639,8 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
           {!isNew && <SessionUsageMeter usage={displaySnapshot?.modelUsage} />}
         </div>
       </main>
+      </div>
+      <FilePreview {...filePreview} />
       </div>
       </div>
       </div>

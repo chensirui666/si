@@ -382,3 +382,28 @@ it('keeps the conversation and strips malformed file changes from snapshots and 
   expect(received.state.snapshot?.messages).toHaveLength(3)
   expect(received.state.snapshot?.messages[2]).not.toHaveProperty('fileChange')
 })
+
+it('keeps presentation details from successful present results and ignores corrupt details', () => {
+  const target = { sessionId, subscriptionId: 'current' }
+  const apply = (state: Parameters<typeof applyFrame>[0], frame: unknown) => applyFrame(state, { ...target, ...(frame as object) }, 'current')
+  const user = { id: 'u', message: { role: 'user', content: 'Present a report', timestamp: 0 } }
+  const assistant = { id: 'a', message: { role: 'assistant', api: 'openai-completions', provider: 'deepseek', model: 'deepseek-flash',
+    timestamp: 1, stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'call', name: 'present', arguments: {} }] } }
+  const result = { id: 'r', runId: 'u', toolCall: { assistantMessageId: 'a', contentIndex: 0 },
+    presentedFiles: [{ path: '/tmp/report.md', description: 'Report' }], message: {
+      role: 'toolResult', toolCallId: 'call', toolName: 'present', timestamp: 2, isError: false, content: [{ type: 'text', text: 'Presented 1 file.' }],
+    } }
+  const messages = [user, assistant, result]
+  expect(apply(initialState, { type: 'snapshot', snapshot: { ...empty, messages } }).state.snapshot?.messages).toEqual(messages)
+
+  const running = { kind: 'task', runId: 'u', assistantMessageId: 'a', phase: 'tools', activeTools: [result.toolCall] }
+  const live = apply(initialState, { type: 'snapshot', snapshot: { ...empty, running, messages: [user, assistant] } }).state
+  const corrupt = { ...result, presentedFiles: [{ path: '/tmp/report.md', description: { invalid: true } }] }
+  for (const entry of [corrupt, { ...result, message: { ...result.message, isError: true } }]) {
+    const received = apply(live, { type: 'update', update: {
+      seq: 1, change: { type: 'task', running: null, messageIndex: 2, message: entry },
+    } })
+    expect(received.resubscribe).toBe(false)
+    expect(received.state.snapshot?.messages[2]).not.toHaveProperty('presentedFiles')
+  }
+})
