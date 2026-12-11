@@ -1,6 +1,6 @@
 import type { FileChange } from '@agent-learning/server/protocol'
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { FileChangesSummary } from './FileChangesSummary'
 import { FileChangeIcon, FileChangeStats, FileDiff } from './FileDiff'
 
@@ -45,6 +45,19 @@ it('shows a total only when every file has complete counts', () => {
   expect(within(region).getByText('+2', { exact: true })).toBeVisible()
 })
 
+it('opens the changed file from its name and lets the remaining row toggle the diff', () => {
+  const change = { operation: 'create', displayPath: 'src/note.txt', key: 'a', added: 1, removed: 0, truncated: false,
+    hunks: [{ oldStart: 1, newStart: 1, lines: ['+new line'] }] } satisfies FileChange
+  const onOpenFile = vi.fn()
+  const { container } = render(<FileChangesSummary files={[{ ...change, hasTotals: true, changes: [{ id: 'a', change }] }]} onOpenFile={onOpenFile} />)
+  const name = screen.getByRole('button', { name: 'note.txt' })
+  const details = container.querySelector('details')!
+  fireEvent.click(name)
+  expect(onOpenFile).toHaveBeenCalledWith({ path: 'src/note.txt' }, name)
+  expect(details).not.toHaveAttribute('open')
+  fireEvent.click(container.querySelector('summary')!)
+  expect(details).toHaveAttribute('open')
+})
 
 const editWithGap = {
   operation: 'edit', displayPath: 'src/note.txt', key: 'note', added: 3, removed: 2, truncated: false,

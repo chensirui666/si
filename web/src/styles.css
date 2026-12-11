@@ -789,6 +789,12 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .file-change-icon, .file-change-chevron { width: 15px; height: 15px; flex: none; color: #646a70; }
 .file-change-path { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; }
 .file-change-name { max-width: 100%; flex: none; overflow: hidden; text-overflow: ellipsis; color: #252723; font-weight: 600; }
+.file-change-path .file-change-open {
+  display: block; height: auto; padding: 1px 2px; margin-inline: -2px 0; font: inherit; font-weight: 600;
+  text-decoration: underline; text-underline-offset: 3px;
+}
+.file-change-open:focus-visible { background: var(--accent); }
+.file-change-open[data-slot="button"]::after { bottom: 0; }
 .file-change-directory { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: #6b7278; font-size: 12px; }
 .file-change-stats { display: inline-flex; gap: 6px; flex: none; white-space: nowrap; font: var(--type-detail); font-variant-numeric: tabular-nums; }
 .file-change-stats [data-kind="+"] { color: #16803c; }
@@ -804,7 +810,6 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .file-diff-header, .file-diff-footer, .file-changes-heading { display: flex; align-items: center; gap: 8px; font: var(--type-support); }
 .file-diff-header, .file-changes-heading { background: #f8f8f6; }
 .file-diff-header { min-height: 34px; padding: 0 7px 0 10px; border-bottom: 1px solid rgb(0 0 0 / 5%); }
-.file-diff-copy { margin-inline-start: auto; color: #575d63; }
 .file-diff-created { flex: none; padding: 0 5px; border-radius: 4px; background: #eceee8; color: #535b50; font-size: 11px; line-height: 16px; }
 .file-diff-body { position: relative; }
 .file-diff-body[data-folded="true"]::after {
@@ -864,8 +869,6 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .file-change-entry[open] > summary .file-change-chevron { transform: rotate(90deg); }
 .file-change-entry > summary .file-change-stats { margin-inline-start: auto; }
 .file-diff-embedded { margin: 0 7px 4px; border: 0; border-radius: 0; box-shadow: none; }
-.file-diff-embedded .file-diff-header { min-height: 28px; padding-inline-end: 0; background: #fff; }
-
 .file-change-tool > summary { gap: 6px; margin-inline: -6px; padding-inline: 6px; border-radius: 7px; }
 .file-change-tool-action { flex: none; }
 .file-change-tool > summary .file-change-stats { margin-inline-start: auto; }

@@ -1,9 +1,9 @@
-import { useEffect, useId, useMemo, useState, type CSSProperties } from 'react'
-import { CheckIcon, CopyIcon, FilePenLineIcon, FilePlus2Icon } from 'lucide-react'
+import { useId, useMemo, useState, type CSSProperties } from 'react'
+import { FilePenLineIcon, FilePlus2Icon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { NO_FINAL_NEWLINE, type FileChange } from '@agent-learning/server/protocol'
+import type { OpenFile } from '../chat/deliverables'
 import { Button } from './ui/button'
-import { useToast } from './ui/feedback'
 
 const PREVIEW_ROWS = 16
 const MAX_UNFOLDED_ROWS = 20
@@ -49,10 +49,16 @@ export function FileChangeStats({ added, removed }: { added: number; removed: nu
   </span>
 }
 
-export function FileChangePath({ path }: { path: string }) {
+export function FileChangePath({ path, openPath = path, onOpenFile }: { path: string; openPath?: string; onOpenFile?: OpenFile }) {
   const separator = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+  const name = path.slice(separator + 1)
   return <span className="file-change-path" title={path} dir="ltr">
-    <span className="file-change-name">{path.slice(separator + 1)}</span>
+    {onOpenFile ? <Button type="button" variant="ghost" size="xs" className="file-change-name file-change-open"
+      title={openPath} onClick={event => {
+        event.preventDefault()
+        event.stopPropagation()
+        onOpenFile({ path: openPath }, event.currentTarget)
+      }}>{name}</Button> : <span className="file-change-name">{name}</span>}
     {separator >= 0 && <span className="file-change-directory">{path.slice(0, Math.max(1, separator))}</span>}
   </span>
 }
@@ -66,16 +72,8 @@ type FileDiffProps = { change: FileChange; embedded?: false } | { changes: reado
 
 export function FileDiff(props: FileDiffProps) {
   const { t } = useTranslation()
-  const toast = useToast()
   const scrollId = useId()
   const [expanded, setExpanded] = useState(false)
-  const [copiedAt, setCopiedAt] = useState<number>()
-  const copied = copiedAt !== undefined
-  useEffect(() => {
-    if (copiedAt === undefined) return
-    const timer = window.setTimeout(() => setCopiedAt(undefined), 1500)
-    return () => window.clearTimeout(timer)
-  }, [copiedAt])
 
   const single = props.embedded ? undefined : props.change
   const group = props.embedded ? props.changes : undefined
@@ -92,40 +90,13 @@ export function FileDiff(props: FileDiffProps) {
       : omittedReason === 'non-text' ? t('fileChange.nonText')
         : truncated ? t('fileChange.truncated')
           : added === 0 && removed === 0 ? t(operation === 'create' ? 'fileChange.emptyCreated' : 'fileChange.unchanged') : undefined)
-  const copyLabel = t(copied ? 'fileChange.copied' : 'fileChange.copy')
-  const CopyStateIcon = copied ? CheckIcon : CopyIcon
-
-  async function copy() {
-    const text = changes.map(({ hunks }, index) => {
-      const linesToCopy = (hunks ?? []).flatMap(({ oldStart, newStart, lines }) => {
-        const oldCount = lines.filter(line => line[0] === '-' || line[0] === ' ').length
-        const newCount = lines.filter(line => line[0] === '+' || line[0] === ' ').length
-        return [`@@ -${oldCount ? oldStart : oldStart - 1},${oldCount} +${newCount ? newStart : newStart - 1},${newCount} @@`, ...lines]
-      })
-      if (notices[index]) linesToCopy.push(`[${notices[index]}]`)
-      return linesToCopy.join('\n')
-    }).join('\n\n')
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopiedAt(Date.now())
-    } catch {
-      setCopiedAt(undefined)
-      toast(t('markdown.copyContentFailed'), { tone: 'error' })
-    }
-  }
 
   return <div className={props.embedded ? 'file-diff file-diff-embedded' : 'file-diff'}>
-    <div className="file-diff-header">
-      {single && <>
-        <FileChangeIcon operation={single.operation} />
-        <FileChangePath path={single.displayPath} />
-        {single.operation === 'create' && <span className="file-diff-created">{t('fileChange.created')}</span>}
-      </>}
-      <Button type="button" variant="ghost" size="icon-xs" className="file-diff-copy" aria-label={copyLabel} title={copyLabel} onClick={() => { void copy() }}>
-        <CopyStateIcon aria-hidden="true" />
-      </Button>
-      <span role="status" className="sr-only">{copied ? t('fileChange.copied') : ''}</span>
-    </div>
+    {single && <div className="file-diff-header">
+      <FileChangeIcon operation={single.operation} />
+      <FileChangePath path={single.displayPath} />
+      {single.operation === 'create' && <span className="file-diff-created">{t('fileChange.created')}</span>}
+    </div>}
     {visible.length > 0 && <div className="file-diff-body" data-folded={folded}>
       <div className="file-diff-scroll" id={scrollId} role="region" aria-label={t('fileChange.diff')} tabIndex={0}>
         <div className="file-diff-lines" style={lineStyle}>

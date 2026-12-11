@@ -4,10 +4,11 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '../ui/button'
 import { useToast } from '../ui/feedback'
 
-export function CopyMarkdownButton({ label, markdown, getElements }: {
+export function CopyMarkdownButton({ label, markdown, getElements, size = 'icon-sm' }: {
   label: string
   markdown: string
   getElements: () => Iterable<Element>
+  size?: 'icon-sm' | 'icon-xs'
 }) {
   const { t } = useTranslation()
   const toast = useToast()
@@ -39,7 +40,7 @@ export function CopyMarkdownButton({ label, markdown, getElements }: {
   const Icon = copied ? CheckIcon : CopyIcon
   const title = copied ? t('markdown.copied') : label
   return <span className="markdown-copy" data-copy-exclude>
-    <Button type="button" variant="ghost" size="icon-sm" aria-label={title} title={title} onClick={() => { void copy() }}>
+    <Button type="button" variant="ghost" size={size} aria-label={title} title={title} onClick={() => { void copy() }}>
       <Icon aria-hidden="true" />
     </Button>
     <span className="sr-only" role="status">{copied ? t('markdown.copied') : ''}</span>

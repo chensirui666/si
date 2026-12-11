@@ -5,7 +5,6 @@ import { useRef, useState, type ReactElement, type ReactNode } from 'react'
 import type { ActiveContent, ConversationMessage, GoalCheck, NestedToolCallRecord, RunRecord, RunningState, SaveFailure, UserQuestionBatch } from '@agent-learning/server/protocol'
 import type { AssistantMessage as Message, ToolCall } from '@agent-learning/model'
 import type { MarkdownFiles, OpenFile } from '../chat/deliverables'
-import { FileShortcut } from './PresentedFiles'
 import { MarkdownText } from './markdown/MarkdownText'
 import { CopyMarkdownButton } from './markdown/CopyMarkdownButton'
 import { ModelRequestDetail } from './ModelRequestDetail'
@@ -79,18 +78,19 @@ function ToolBlock({ block, argumentsText, running, executing, result, completed
   const fileTool = block.name === 'edit' || block.name === 'write'
   const successfulFileTool = state === 'ok' && !nested && fileTool
   const change = successfulFileTool ? result?.fileChange : undefined
-  const filePath = change?.displayPath ?? label
+  const openPath = nested?.fileOperation?.path ?? result?.fileOperation?.path
+  const filePath = change?.displayPath ?? label ?? openPath
   const output = nested?.resultPreview ?? completedOutput ?? outcome?.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n')
   const reason = output !== undefined || state === 'preparing' || state === 'running' ? undefined
     : state === 'unknown' ? t('tool.noSavedResult')
     : state === 'stopped' ? t('tool.cancelled')
     : failure ?? t('tool.noResult')
-  const details = <details className={successfulFileTool ? 'tool-block file-change-tool' : 'tool-block'} onToggle={event => setExpanded(event.currentTarget.open)}>
+  return <details className={successfulFileTool ? 'tool-block file-change-tool' : 'tool-block'} onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary aria-expanded={successfulFileTool ? expanded : undefined}>
       {fileTool && <FileChangeIcon operation={change?.operation ?? (block.name === 'edit' ? 'edit' : 'overwrite')} />}
-      {successfulFileTool ? <>
+      {fileTool && filePath ? <>
         <span className="file-change-tool-action">{action}</span>
-        {filePath && <FileChangePath path={filePath} />}
+        <FileChangePath path={filePath} openPath={openPath} onOpenFile={onOpenFile} />
       </> : <span className="process-preview">{action}{label && ` · ${label}`}</span>}
       {change?.added !== undefined && <FileChangeStats added={change.added} removed={change.removed} />}
       <span className="tool-status" data-state={state} data-result={state === 'ok' ? 'success' : state === 'error' ? 'failure' : undefined}>{t(`tool.status.${state}`)}</span>
@@ -108,11 +108,6 @@ function ToolBlock({ block, argumentsText, running, executing, result, completed
       </>}
     </div>}
   </details>
-  const shortcutPath = nested ? nested.fileOperation?.path :
-    block.name === 'read' || fileTool ? result?.fileOperation?.path ?? filePath : undefined
-  return shortcutPath && onOpenFile ? <div className="file-shortcut-row">
-    {details}<FileShortcut path={shortcutPath} onOpenFile={onOpenFile} />
-  </div> : details
 }
 
 function GoalCheckRow({ check, evidence }: { check: GoalCheck; evidence: readonly ConversationMessage[] }) {

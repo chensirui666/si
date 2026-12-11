@@ -3,9 +3,10 @@ import { QuoteIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from './ui/button'
 
-export function QuoteSelection({ list, onQuote }: {
+export function QuoteSelection({ list, onQuote, positionWithin }: {
   list: RefObject<HTMLElement | null>
   onQuote: (text: string) => void
+  positionWithin?: RefObject<HTMLElement | null>
 }) {
   const { t } = useTranslation()
   const [selection, setSelection] = useState<{ text: string; x: number; y: number } | null>(null)
@@ -13,8 +14,8 @@ export function QuoteSelection({ list, onQuote }: {
   useEffect(() => {
     const root = list.current
     if (!root) return
-    const scroll = root.closest('.chat-main') ?? root
-    const composer = scroll.querySelector('.composer-stack')
+    const scroll = positionWithin ? root : root.closest('.chat-main') ?? root
+    const composer = positionWithin ? null : scroll.querySelector('.composer-stack')
     function update() {
       const selected = window.getSelection()
       if (!selected || selected.isCollapsed || !selected.rangeCount) return setSelection(null)
@@ -32,11 +33,16 @@ export function QuoteSelection({ list, onQuote }: {
         && rect.bottom > bounds.top && rect.top < bottom)
       if (!visible) return setSelection(null)
       const center = (Math.max(visible.left, bounds.left) + Math.min(visible.right, bounds.right)) / 2
-      setSelection({
-        text,
-        x: Math.max(84, Math.min(innerWidth - 84, center)),
-        y: visible.top - bounds.top >= 52 ? visible.top - 50 : visible.bottom + 4,
-      })
+      const above = visible.top - bounds.top >= 52
+      const y = above ? visible.top - 50 : visible.bottom + 4
+      const host = positionWithin?.current?.getBoundingClientRect()
+      if (host) {
+        const left = Math.max(0, bounds.left)
+        const right = Math.min(innerWidth, bounds.right)
+        const inset = Math.min(84, (right - left) / 2)
+        setSelection({ text, x: Math.max(left + inset, Math.min(right - inset, center)) - host.left,
+          y: Math.max(bounds.top, Math.min(bottom - 48, y)) - host.top })
+      } else setSelection({ text, x: Math.max(84, Math.min(innerWidth - 84, center)), y })
     }
     document.addEventListener('selectionchange', update)
     document.addEventListener('scroll', update, true)
@@ -46,10 +52,10 @@ export function QuoteSelection({ list, onQuote }: {
       document.removeEventListener('scroll', update, true)
       window.removeEventListener('resize', update)
     }
-  }, [list])
+  }, [list, positionWithin])
 
   if (!selection) return null
-  return <div className="quote-selection" style={{ left: selection.x, top: selection.y }} data-copy-exclude>
+  return <div className="quote-selection" style={{ position: positionWithin ? 'absolute' : undefined, left: selection.x, top: selection.y }} data-copy-exclude>
     <Button type="button" variant="ghost" size="sm"
       onPointerDown={event => event.preventDefault()}
       onKeyDown={event => {

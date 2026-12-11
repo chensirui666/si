@@ -1338,6 +1338,11 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
   } : undefined
   const pluginCatalog = { plugins, selection: pluginSelection, onSelect: setPluginSelection }
 
+  const quoteText = (text: string) => {
+    if (sessionId === null) return
+    setQuotes(current => ({ ...current, [sessionId]: text }))
+    editor.current?.focus({ preventScroll: true })
+  }
 
   return (
     <>
@@ -1486,10 +1491,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
             } else setSelectedQuestion({ sessionId, batchId: batch.id })
           }}
           retryDisabled={retryDisabled} canRetrySubmission={canRetrySubmission} onRetrySubmission={retrySubmission}
-          onQuote={text => {
-            setQuotes(current => ({ ...current, [sessionId]: text }))
-            editor.current?.focus({ preventScroll: true })
-          }} />}
+          onQuote={quoteText} />}
         <div className="composer-stack">
           {section === 'scheduled' && selectedSchedule && openCreatedSession && <ScheduleCreationFeedback onOpen={openCreatedSession} />}
           {!isNew && showToBottom && <Button type="button" className="chat-to-bottom" variant="outline" size="icon"
@@ -1640,7 +1642,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
         </div>
       </main>
       </div>
-      <FilePreview {...filePreview} />
+      <FilePreview {...filePreview} workspace={workspace?.path} onQuote={quoteText} />
       </div>
       </div>
       </div>

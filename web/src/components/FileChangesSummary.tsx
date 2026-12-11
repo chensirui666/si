@@ -2,24 +2,20 @@ import { useState } from 'react'
 import { ChevronRightIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { OpenFile } from '../chat/deliverables'
-import { FileShortcut } from './PresentedFiles'
 import type { ChangedFile } from '../chat/file-changes'
 import { FileChangeIcon, FileChangePath, FileChangeStats, FileDiff } from './FileDiff'
 
 function FileRow({ file, onOpenFile }: { file: ChangedFile; onOpenFile?: OpenFile }) {
   const [open, setOpen] = useState(false)
-  const details = <details className="file-change-entry" onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details className="file-change-entry" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary aria-expanded={open}>
       <ChevronRightIcon className="file-change-chevron" aria-hidden="true" />
       <FileChangeIcon operation={file.changes[0]?.change.operation} />
-      <FileChangePath path={file.displayPath} />
+      <FileChangePath path={file.displayPath} onOpenFile={onOpenFile} />
       {file.hasTotals && <FileChangeStats added={file.added} removed={file.removed} />}
     </summary>
     {open && <FileDiff embedded changes={file.changes.map(({ change }) => change)} />}
   </details>
-  return onOpenFile ? <div className="file-shortcut-row">
-    {details}<FileShortcut path={file.displayPath} onOpenFile={onOpenFile} />
-  </div> : details
 }
 
 export function FileChangesSummary({ files, onOpenFile }: { files: ChangedFile[]; onOpenFile?: OpenFile }) {

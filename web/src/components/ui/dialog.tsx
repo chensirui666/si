@@ -10,18 +10,19 @@ export const DialogTrigger = DialogPrimitive.Trigger
 export const DialogTitle = DialogPrimitive.Title
 export const DialogDescription = DialogPrimitive.Description
 
-export function DialogContent({ className, overlayClassName, closeLabel, children, ...props }: ComponentProps<typeof DialogPrimitive.Content> & {
+export function DialogContent({ className, overlayClassName, closeLabel, showClose = true, children, ...props }: ComponentProps<typeof DialogPrimitive.Content> & {
   overlayClassName?: string
   closeLabel?: string
+  showClose?: boolean
 }) {
   const { t } = useTranslation()
   return <DialogPrimitive.Portal>
     <DialogPrimitive.Overlay className={cn('dialog-overlay', overlayClassName)} />
     <DialogPrimitive.Content className={cn('dialog-content', className)} {...props}>
       {children}
-      <DialogPrimitive.Close asChild>
+      {showClose && <DialogPrimitive.Close asChild>
         <Button className="dialog-close" variant="ghost" size="icon-sm" aria-label={closeLabel ?? t('settings.close')}><XIcon aria-hidden="true" /></Button>
-      </DialogPrimitive.Close>
+      </DialogPrimitive.Close>}
     </DialogPrimitive.Content>
   </DialogPrimitive.Portal>
 }

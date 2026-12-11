@@ -42,12 +42,12 @@ export function useFilePreview(sessionId: string | null, running: RunningState |
     if (trigger.current?.isConnected) trigger.current.focus({ preventScroll: true })
   }, [])
 
-  const close = useCallback(() => {
+  const close = useCallback((focus = restoreFocus) => {
     request.current?.abort()
     versionRequest.current?.abort()
     actionRequest.current?.abort()
     setState(undefined)
-    requestAnimationFrame(restoreFocus)
+    requestAnimationFrame(focus)
   }, [restoreFocus])
 
   useLayoutEffect(() => () => {
