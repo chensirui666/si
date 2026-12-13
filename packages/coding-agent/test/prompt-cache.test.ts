@@ -7,6 +7,7 @@ import { createModelStream, findModel } from '@agent-learning/model'
 import { validateMcpArguments } from '@agent-learning/mcp'
 import { expect, it, vi } from 'vitest'
 import { AgentSession } from '../src/agent-session.js'
+import { COMPACTION_INSTRUCTION, isCompactionSummaryContext } from '../src/compaction.js'
 import type { McpToolBinding } from '../src/mcp/manager.js'
 import { SessionStore } from '../src/session-store.js'
 import { ToolRuntime } from '../src/tool-runtime.js'
@@ -533,7 +534,7 @@ it('28 工具批次开始后退出计划，Code Mode 和直接写入仍被拦截
   } finally { release.resolve(); await f.close() }
 }, 15_000)
 
-it('35 title, goal judgment and compaction use independent IDs and disable cache retention', async () => {
+it('35 title and goal judgment use independent IDs without cache retention; compaction reuses session prefix cache', async () => {
   const titles: (ModelStreamOptions | undefined)[] = []
   const f = await createFixture({
     compaction: { triggerTokens: 80_000, keepRecentTokens: 4 },
@@ -552,21 +553,30 @@ it('35 title, goal judgment and compaction use independent IDs and disable cache
     expect(judge.context.systemPrompt).toContain('GOAL_VERDICT')
     f.reply(judge, text('{"verdict":"done","reason":"Verified.","evidence":[]}'))
     await vi.waitFor(async () => expect((await f.readSnapshot()).goal?.status).toBe('done'), { timeout: 3000 })
+    const second = await f.turn('Keep a short recent turn.')
     await f.submit('/compact')
     const compact = await f.next()
-    expect(compact.context.systemPrompt).toContain('You summarize conversation history for a coding agent.')
+    expect(isCompactionSummaryContext(compact.context)).toBe(true)
+    expect(compact.context.messages.at(-1)).toEqual({ role: 'user', timestamp: 0, content: COMPACTION_INSTRUCTION })
+    const warmWire = await flashPayload(second)
+    const compactWire = await flashPayload(compact.context)
+    expect(compactWire.system).toEqual(warmWire.system)
+    expect(compactWire.tools).toEqual(warmWire.tools)
+    expect(compactWire.messages.slice(0, -1)).toEqual(warmWire.messages.slice(0, compactWire.messages.length - 1))
+    expect(compactWire.messages.at(-1)).toMatchObject({ role: 'user', content: COMPACTION_INSTRUCTION })
     f.reply(compact, text('Summary of the earlier project details.'))
     await f.idle()
     await f.submit('Follow up using the summary.')
     const followup = await f.next()
-    for (const request of [first, followup]) expect(request.options?.sessionId).toBe(summary.id)
+    for (const request of [first, compact, followup]) expect(request.options?.sessionId).toBe(summary.id)
+    expect(compact.options?.cacheRetention).toBeUndefined()
     expect(titles).toHaveLength(1)
-    const auxiliary = [titles[0], judge.options, compact.options]
-    expect(auxiliary.map(options => options?.cacheRetention)).toEqual(['none', 'none', 'none'])
-    expect(auxiliary.map(options => options?.sessionId)).toEqual([
-      expect.stringMatching(/^title:/), expect.stringMatching(/^goal-judge:/), expect.stringMatching(/^compaction:/),
+    const isolated = [titles[0], judge.options]
+    expect(isolated.map(options => options?.cacheRetention)).toEqual(['none', 'none'])
+    expect(isolated.map(options => options?.sessionId)).toEqual([
+      expect.stringMatching(/^title:/), expect.stringMatching(/^goal-judge:/),
     ])
-    expect(new Set(auxiliary.map(options => options?.sessionId)).size).toBe(3)
+    expect(new Set(isolated.map(options => options?.sessionId)).size).toBe(2)
     f.reply(followup, text())
     await f.idle()
   } finally { await f.close() }

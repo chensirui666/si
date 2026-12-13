@@ -91,9 +91,10 @@ it.each([true, false])('applies the same visibility to the compaction model inpu
   expect(preparation.status).toBe('ready')
   if (preparation.status !== 'ready') throw new Error('Expected earlier edits to be summarized')
   expect(preparation.firstKeptMessageId).toBe('later')
-  const input = JSON.stringify(createSummaryContext(preparation).messages)
-  expect(input).toContain('Tool result edit-1 edit error')
-  expect(input).toContain('Tool result script-1 codemode success')
+  const summaryMessages = createSummaryContext(preparation).messages
+  expect(summaryMessages).toContainEqual(expect.objectContaining({ role: 'toolResult', toolCallId: 'edit-1', toolName: 'edit', isError: true }))
+  expect(summaryMessages).toContainEqual(expect.objectContaining({ role: 'toolResult', toolCallId: 'script-1', toolName: 'codemode', isError: false }))
+  const input = JSON.stringify(summaryMessages)
   expect(input).toContain('offset=6')
   expect(input).toContain(publicOutput)
   if (enabled) {

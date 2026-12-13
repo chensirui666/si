@@ -773,6 +773,7 @@ export const zh = {
   'context.capacity': '对话容量 {{percentage}}%',
   'context.used': '下次主模型输入约占 {{percentage}}%',
   'context.knownUsed': '已知上下文约占 {{percentage}}%',
+  'context.autoCompactionLine': '自动压缩线：~{{tokens}} token（{{percentage}}%）',
   'context.system': '系统提示词',
   'context.tools': '工具定义',
   'context.messages': '对话消息',

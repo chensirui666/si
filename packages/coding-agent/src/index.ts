@@ -1,4 +1,5 @@
 export { AgentSession, SessionSubmitError } from './agent-session.js'
+export { COMPACTION_INSTRUCTION, isCompactionSummaryContext } from './compaction.js'
 export { Sessions, type SessionSummary } from './sessions.js'
 export { createTools } from './tools.js'
 export { DeliverablePathError, resolveDeliverablePath } from './deliverable-path.js'

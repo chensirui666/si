@@ -98,6 +98,7 @@ export type CompactionRecord = {
 export type ContextUsage = {
   tokens?: number
   contextWindow?: number
+  compactionTriggerTokens?: number
   breakdown: Partial<ContextEstimate> & Pick<ContextEstimate, 'messageTokens'>
 }
 

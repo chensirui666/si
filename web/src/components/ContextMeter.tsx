@@ -16,6 +16,11 @@ function KnownContextMeter({ usage, tokens, capacity }: { usage: ContextUsage; t
   const nextTouchOpen = useRef<boolean | null>(null)
   const percentage = Math.min(100, Math.round(tokens / capacity * 100))
   const fraction = Math.min(1, tokens / capacity)
+  const compactionTrigger = usage.compactionTriggerTokens !== undefined
+    && Number.isFinite(usage.compactionTriggerTokens) && usage.compactionTriggerTokens > 0
+    ? usage.compactionTriggerTokens : undefined
+  const compactionPercentage = compactionTrigger !== undefined
+    ? Math.min(100, Math.round(compactionTrigger / capacity * 100)) : undefined
   const partial = usage.breakdown.systemTokens === undefined || usage.breakdown.toolsTokens === undefined
   const label = t(partial ? 'context.knownUsed' : 'context.capacity', { percentage })
   const items = [
@@ -49,6 +54,14 @@ function KnownContextMeter({ usage, tokens, capacity }: { usage: ContextUsage; t
       <TooltipContent className="context-meter-panel" side="top" align="end" sideOffset={6} collisionPadding={8}>
         <strong>{partial ? label : t('context.used', { percentage })}</strong>
         <p>~{tokens.toLocaleString(i18n.language)} / {capacity.toLocaleString(i18n.language)} token</p>
+        {compactionTrigger !== undefined && compactionPercentage !== undefined && (
+          <p className="context-meter-compaction-line">
+            {t('context.autoCompactionLine', {
+              tokens: compactionTrigger.toLocaleString(i18n.language),
+              percentage: compactionPercentage,
+            })}
+          </p>
+        )}
         <div className="context-bar"><div className="context-bar-used" style={{ width: `${fraction * 100}%` }}>
           {items.map(([name, value], index) => value !== undefined && (
             <span key={name} className={`context-color-${index}`} style={{ width: total ? `${value / total * 100}%` : '0%' }} />

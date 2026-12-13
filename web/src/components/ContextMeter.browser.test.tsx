@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/experimental-ct-react'
 import { ContextMeter } from './ContextMeter'
 import { MessageInput } from './MessageInput'
 
-const usage = { tokens: 27300, contextWindow: 1048576, breakdown: { systemTokens: 1600, toolsTokens: 6500, messageTokens: 13400 } }
+const usage = { tokens: 27300, contextWindow: 1048576, compactionTriggerTokens: 838860, breakdown: { systemTokens: 1600, toolsTokens: 6500, messageTokens: 13400 } }
 
 test('悬停查看三类估算，压缩后立即下降，移出后关闭且不抢编辑焦点', async ({ mount, page }) => {
   const component = await mount(<div style={{ paddingTop: 240 }}><MessageInput sendDisabled={false} onSend={() => false} contextMeter={<ContextMeter usage={usage} />} /></div>)
@@ -13,6 +13,7 @@ test('悬停查看三类估算，压缩后立即下降，移出后关闭且不�
   const tooltip = page.locator('.context-meter-panel')
   await expect(tooltip).toContainText('下次主模型输入约占 3%')
   await expect(tooltip).toContainText('~27,300 / 1,048,576 token')
+  await expect(tooltip).toContainText('自动压缩线：~838,860 token（80%）')
   for (const name of ['系统提示词', '工具定义', '对话消息']) await expect(tooltip).toContainText(name)
   await expect(tooltip).toContainText('~6,500')
   await expect(tooltip).toContainText('总量会根据模型返回的用量校准，可能与本地估算的分项合计不同。')

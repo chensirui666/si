@@ -12,7 +12,7 @@ import { Type } from 'typebox'
 import WebSocket from 'ws'
 import { eventStream, fixtureReply, fixtureRequest, fixtureStream } from '../../../web/tests/e2e/model-wire.js'
 import { WebServer } from '../src/webserver/index.js'
-import { AgentSession, McpManager, MemoryStore, SessionStore, SessionWriteError, SessionReadError, ToolRuntime, createTools, type SessionSubscriptionEvent, type ConversationSnapshot, type SessionSummary } from '@agent-learning/coding-agent'
+import { AgentSession, McpManager, MemoryStore, SessionStore, SessionWriteError, SessionReadError, ToolRuntime, createTools, isCompactionSummaryContext, type SessionSubscriptionEvent, type ConversationSnapshot, type SessionSummary } from '@agent-learning/coding-agent'
 import { createModelStream, type ModelContext, type AssistantMessage, type ModelEvent } from '@agent-learning/model'
 
 vi.mock('node:fs/promises', { spy: true })
@@ -1619,7 +1619,7 @@ function summaryProvider() {
   const options = { id: 'controlled-compaction', model: 'deepseek-flash', usage: { prompt_tokens: 200, completion_tokens: 20, total_tokens: 220 } }
   const controlledFetch: typeof fetch = async (url, init) => {
     const body = fixtureRequest(url, String(init?.body))
-    if (String(body.messages[0]?.content).startsWith('You summarize conversation history for a coding agent.')) {
+    if (String(body.messages.at(-1)?.content).startsWith('You are now acting as a context compaction engine for a coding agent.')) {
       summaryCalls++
       return new Response(new ReadableStream<Uint8Array>({ start(controller) {
         summary = controller
@@ -2814,7 +2814,7 @@ describe('Feature 10 会话库', () => {
   it('15 新摘要的写入失败不替换原摘要，也不影响下一轮使用原上下文', async () => {
     let failCompaction = false
     const storage = writes(data => failCompaction && data.compaction?.status === 'success')
-    const provider = controlledStream(context => context.tools?.length || !context.systemPrompt?.startsWith('You summarize conversation history for a coding agent.')
+    const provider = controlledStream(context => !isCompactionSummaryContext(context)
       ? [{ type: 'text', text: '已记录。'.repeat(30) }] : [{ type: 'text', text: '旧事实是青禾。' }])
     const app = await setup({
       sessionPath: ':memory:',

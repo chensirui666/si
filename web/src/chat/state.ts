@@ -82,6 +82,7 @@ function sessionModelUsage(value: unknown): value is NonNullable<ConversationSna
 const contextUsage = (value: unknown) => value === null || record(value)
   && (value.tokens === undefined || nonnegative(value.tokens))
   && (value.contextWindow === undefined || nonnegative(value.contextWindow) && value.contextWindow > 0)
+  && (value.compactionTriggerTokens === undefined || nonnegative(value.compactionTriggerTokens) && value.compactionTriggerTokens > 0)
   && record(value.breakdown) && nonnegative(value.breakdown.messageTokens)
   && (value.breakdown.systemTokens === undefined || nonnegative(value.breakdown.systemTokens))
   && (value.breakdown.toolsTokens === undefined || nonnegative(value.breakdown.toolsTokens))

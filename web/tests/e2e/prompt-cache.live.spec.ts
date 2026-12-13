@@ -83,9 +83,11 @@ async function startLiveChat(page: Page) {
   let label = 'setup'
   const app = await cacheTestServer({ fetch: async (url, init) => {
     const body = JSON.parse(String(init?.body)) as Wire
-    const opening = String(fixtureRequest(url, String(init?.body)).messages[0]?.content)
+    const parsed = fixtureRequest(url, String(init?.body))
+    const opening = String(parsed.messages[0]?.content)
+    const closing = String(parsed.messages.at(-1)?.content)
     const purpose = opening.startsWith('GOAL_VERDICT') ? 'goal-judge'
-      : opening.startsWith('You summarize conversation history for a coding agent.') ? 'compaction'
+      : closing.startsWith('You are now acting as a context compaction engine for a coding agent.') ? 'compaction'
       : opening.startsWith('Use only the first user message') ? 'title' : 'main'
     const request: Exchange = {
       label, purpose, path: new URL(url instanceof Request ? url.url : String(url)).pathname, body,

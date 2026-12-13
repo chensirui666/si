@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { AssistantMessage, ModelMessage, ToolCall } from '@agent-learning/model'
-import { buildModelHistory, createSummaryContext, prepareCompaction } from '../src/compaction.js'
+import { buildModelHistory, COMPACTION_INSTRUCTION, createSummaryContext, isCompactionSummaryContext, prepareCompaction } from '../src/compaction.js'
 import type { CompactionPreparation } from '../src/compaction.js'
 import { approvedPlanInstruction } from '../src/plan-mode.js'
 import type { CompactionRecord, ConversationMessage } from '../src/types.js'
@@ -133,11 +133,14 @@ describe('compaction preparation', () => {
       assistant('a2', [{ type: 'text', text: '已确认更正' }]), user('u3', 'next task '.repeat(100))]
     const prepared = ready(prepareCompaction(entries, previous, 10, true))
     const context = createSummaryContext(prepared)
-    expect(context.systemPrompt).not.toMatch(/\p{Script=Han}/u)
-    expect(context.systemPrompt).toContain('Apply the latest explicit user corrections')
-    expect(context.systemPrompt).toContain('even if the new messages do not repeat them')
+    const instruction = context.messages.at(-1)
+    expect(instruction?.role).toBe('user')
+    expect(typeof instruction?.content === 'string' ? instruction.content : '').not.toMatch(/\p{Script=Han}/u)
+    expect(typeof instruction?.content === 'string' ? instruction.content : '').toContain('Apply the latest explicit user corrections')
+    expect(typeof instruction?.content === 'string' ? instruction.content : '').toContain('even if newer messages do not repeat them')
     expect(prepared.previousSummary).toBe(previous.summary)
     expect(prepared.firstKeptMessageId).toBe('u3')
+    expect(context.messages.slice(0, -1)).toEqual(buildModelHistory(entries, previous).slice(0, -1))
     expect(serialized(context.messages)).toContain('项目名称：青禾')
     expect(serialized(context.messages)).toContain('输出格式更正为 JSON')
     expect(serialized(context.messages)).not.toContain('replaced secret')
@@ -155,53 +158,38 @@ describe('summary context', () => {
     status: 'ready', messagesToSummarize: [message], firstKeptMessageId: 'kept', contextLastMessageId: 'last',
   })
 
-  it('uses independent instructions, omits thinking and retains task, progress and tool arguments', () => {
-    const entries = [user('u1', '只修改临时目录；下一步读取 note.txt'), assistant('a1', [
-      { type: 'thinking', thinking: 'PRIVATE_THINKING' }, { type: 'text', text: 'index.txt 已读取' }, call,
-    ], 'toolUse'), user('u2', 'recent '.repeat(100))]
+  it('replays the exact conversation prefix with tools and appends the compaction instruction as the trailing user message', () => {
+    const tools = [{ name: 'read', description: 'Read a file', parameters: { type: 'object' } }]
+    const opening: ConversationMessage = { id: 'opening', message: { role: 'system', content: 'Session rules.', toolsAdded: tools, timestamp: 0, snapshot: true } }
+    const entries = [opening, user('u1', '只修改临时目录；下一步读取 note.txt'), assistant('a1', [
+      { type: 'thinking', thinking: 'ORIGINAL_THINKING' }, { type: 'text', text: 'index.txt 已读取' }, call,
+    ], 'toolUse'), result('r1', 'index content'), user('u2', 'recent '.repeat(100))]
     const before = structuredClone(entries)
-    const context = createSummaryContext(ready(prepareCompaction(entries, undefined, 10, true)))
-    const text = serialized(context.messages)
+    const prepared = ready(prepareCompaction(entries, undefined, 10, true))
+    const context = createSummaryContext(prepared, { systemPrompt: 'Session rules.', tools })
     const promptDocument = readFileSync(new URL('../../../docs/prompts/compaction/systemPrompt.md', import.meta.url), 'utf8')
-    expect(context.systemPrompt).toBe(promptDocument.split('```text\n')[1].split('\n```')[0])
-    expect(context.tools).toBeUndefined()
-    expect(text).toContain('只修改临时目录')
-    expect(text).toContain('index.txt 已读取')
-    expect(text).toContain('note.txt')
-    expect(text).toContain('read-1')
-    expect(text).not.toContain('PRIVATE_THINKING')
+    expect(COMPACTION_INSTRUCTION).toBe(promptDocument.split('```text\n')[1].split('\n```')[0])
+    expect(isCompactionSummaryContext(context)).toBe(true)
+    expect(context.systemPrompt).toBe('Session rules.')
+    expect(context.tools).toEqual(tools)
+    expect(context.messages.slice(0, -1)).toEqual(buildModelHistory(entries).slice(0, -1))
+    expect(context.messages.at(-1)).toEqual({ role: 'user', timestamp: 0, content: COMPACTION_INSTRUCTION })
+    const raw = JSON.stringify(context.messages.slice(0, -1))
+    expect(raw).toContain('只修改临时目录')
+    expect(raw).toContain('index.txt 已读取')
+    expect(raw).toContain('note.txt')
+    expect(raw).toContain('read-1')
+    expect(raw).toContain('ORIGINAL_THINKING')
     expect(entries).toEqual(before)
   })
 
-  it.each(['项目青禾，退出码 0', '短'.repeat(2000), '😀'.repeat(2000)])('preserves a result of at most 2000 complete characters unchanged', text => {
-    const context = createSummaryContext(preparation(result('r1', text).message))
-    const rendered = serialized(context.messages)
-    expect(rendered).toContain(text)
-    expect(rendered).not.toContain('Middle of tool result truncated')
-  })
-
-  it('preserves a failed tool result as a failure rather than successful evidence', () => {
+  it('preserves tool results verbatim in the replayed prefix including failed status', () => {
     const failed = result('r1', 'permission denied').message
     if (failed.role !== 'toolResult') throw new Error('Missing tool result')
     failed.isError = true
-    const rendered = serialized(createSummaryContext(preparation(failed)).messages)
-    expect(rendered).toMatch(/Tool result read-1 read error/)
-    expect(rendered).toContain('permission denied')
-  })
-
-  it('keeps 1500 leading and 500 trailing Unicode characters with a truncation marker', () => {
-    const head = '项目青禾' + 'a'.repeat(1495) + '😀'
-    const tail = '🚀' + 'b'.repeat(494) + '退出码 0'
-    expect(Array.from(head)).toHaveLength(1500)
-    expect(Array.from(tail)).toHaveLength(500)
-    const text = head + 'MIDDLE_ONLY'.repeat(100) + tail
-    const context = createSummaryContext(preparation(result('r1', text).message))
-    const rendered = serialized(context.messages)
-    expect(rendered).toContain(head)
-    expect(rendered).toContain(tail)
-    expect(rendered).toContain('Middle of tool result truncated')
-    expect(rendered).not.toContain('MIDDLE_ONLY')
-    expect(rendered).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u)
+    const context = createSummaryContext(preparation(failed))
+    expect(context.messages[0]).toEqual(failed)
+    expect(context.messages[1]).toEqual({ role: 'user', timestamp: 0, content: COMPACTION_INSTRUCTION })
   })
 })
 

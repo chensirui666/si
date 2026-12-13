@@ -32,7 +32,7 @@ export type ContextMeterState = {
   selection: ModelSelection
   compactionId?: string
   lastMessageId?: string
-  usage: { tokens: number; contextWindow: number; breakdown: ContextEstimate }
+  usage: { tokens: number; contextWindow: number; compactionTriggerTokens?: number; breakdown: ContextEstimate }
   anchor?: { input: number; estimate: number; configFingerprint: string; messagesFingerprint: string; messageCount: number }
 }
 export type SessionHistory = {
@@ -294,7 +294,8 @@ function parseContextMeterState(raw: SQLOutputValue | undefined): ContextMeterSt
     || (state.compactionId !== undefined && !hasText(state.compactionId))
     || (state.lastMessageId !== undefined && !hasText(state.lastMessageId))) return
   const { usage } = state
-  if (!object(usage) || !isCount(usage.tokens) || !isCount(usage.contextWindow) || usage.contextWindow === 0) return
+  if (!object(usage) || !isCount(usage.tokens) || !isCount(usage.contextWindow) || usage.contextWindow === 0
+    || usage.compactionTriggerTokens !== undefined && (!isCount(usage.compactionTriggerTokens) || usage.compactionTriggerTokens === 0)) return
   const { breakdown } = usage
   if (!object(breakdown) || !isCount(breakdown.systemTokens) || !isCount(breakdown.toolsTokens) || !isCount(breakdown.messageTokens)) return
   const { anchor } = state

@@ -650,6 +650,7 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .context-meter-panel { width: min(292px, calc(100vw - 16px)); padding: 16px; border: 1px solid #e5e5e5; border-radius: 10px; box-shadow: 0 5px 24px #00000012; background: #fff; z-index: 20; color: #444; font: var(--type-detail); }
 .context-meter-panel strong { font: var(--type-support); font-weight: 500; }
 .context-meter-panel p { margin: 5px 0 10px; }
+.context-meter-panel .context-meter-compaction-line { margin: -6px 0 10px; color: #666; }
 .context-meter-panel dl { margin: 10px 0 0; }
 .context-meter-panel dl div { display: flex; justify-content: space-between; gap: 16px; margin-top: 6px; }
 .context-meter-panel dt { display: flex; align-items: center; gap: 7px; }

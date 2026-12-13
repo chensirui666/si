@@ -771,6 +771,7 @@ export const en = {
   'context.capacity': 'Context capacity {{percentage}}%',
   'context.used': 'Next main model input uses about {{percentage}}% of context',
   'context.knownUsed': 'Known context usage is about {{percentage}}%',
+  'context.autoCompactionLine': 'Auto-compaction at ~{{tokens}} tokens ({{percentage}}%)',
   'context.system': 'System prompt',
   'context.tools': 'Tool definitions',
   'context.messages': 'Chat messages',

@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import type { AssistantMessage, ModelContext, ModelEventStream, ToolCall } from '@agent-learning/model'
 import { createModelStream, findModel } from '@agent-learning/model'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { isCompactionSummaryContext } from '../src/compaction.js'
 import { AgentSession } from '../src/agent-session.js'
 import { foldSystemHistory } from '../src/system-history.js'
 import { approvedPlanInstruction, planExecutionEnded } from '../src/plan-mode.js'
@@ -236,7 +237,7 @@ it.each(['completed', 'aborted', 'failed'] as const)('clears approval after %s e
   const session = createSession({
     persistence: { store, summary }, compaction: { triggerTokens: 80_000, keepRecentTokens: 220 },
     stream: (_model, context, { signal } = {}) => {
-      if (context.systemPrompt?.startsWith('You summarize conversation history for a coding agent.')) return done(reply('Earlier work was completed.'))
+      if (isCompactionSummaryContext(context)) return done(reply('Earlier work was completed.'))
       contexts.push(structuredClone(context))
       const index = replies++
       if (index !== 2 || outcome === 'completed') return done(reply(index === 1 ? planText : 'A completed response.'))

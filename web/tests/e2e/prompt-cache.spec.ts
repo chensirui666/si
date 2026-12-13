@@ -11,9 +11,10 @@ test('23/34/35/37/40/42/43 重试、工具续步、模型切换与重启连续�
   const app = await cacheTestServer({ fetch: async (url, init) => {
     const request = fixtureRequest(url, String(init?.body))
     const opening = String(request.messages[0]?.content)
+    const closing = String(request.messages.at(-1)?.content)
     const purpose = opening.startsWith('GOAL_VERDICT') ? 'goal-judge'
       : opening.startsWith('Use only the first user message') ? 'title'
-      : opening.startsWith('You summarize conversation history for a coding agent.') ? 'compaction' : 'main'
+      : closing.startsWith('You are now acting as a context compaction engine for a coding agent.') ? 'compaction' : 'main'
     if (purpose === 'goal-judge') {
       const { results } = JSON.parse(String(request.messages.at(-1)?.content))
       expect(results).toContainEqual(expect.objectContaining({ tool: 'read', failed: false, output: expect.stringContaining('verified') }))

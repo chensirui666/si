@@ -6,6 +6,7 @@ import type { AssistantMessage, ModelContext, ModelEventStream, ToolCall } from 
 import { Type } from 'typebox'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
+import { isCompactionSummaryContext } from '../src/compaction.js'
 import { AgentSession } from '../src/agent-session.js'
 import { MemoryStore } from '../src/memory-store.js'
 import { SessionStore } from '../src/session-store.js'
@@ -91,7 +92,7 @@ it('keeps tool calls and a newly compacted summary usable with long-term memory 
   const compacted = '关闭记忆后生成的新任务摘要。'
   const { agent, contexts } = session((context, index) => {
     if (index === 0) return read
-    if (context.systemPrompt?.startsWith('You summarize conversation history for a coding agent.')) return compacted
+    if (isCompactionSummaryContext(context)) return compacted
     return '正常工作进度。'.repeat(120)
   }, { compaction: { keepRecentTokens: 30, triggerTokens: 100_000 } })
 
@@ -115,7 +116,7 @@ it.each(['continue', 'compact'] as const)('uses the retained boundary to %s when
   const oldUser = 'VERY-LARGE-OLD-PREFIX'
   const unsafeSummary = 'OLD-MEMORY-SUMMARY'
   const recent = 'RECENT-SAFE-USER-TASK'
-  const { agent, contexts } = session(context => context.systemPrompt?.startsWith('You summarize conversation history for a coding agent.')
+  const { agent, contexts } = session(context => isCompactionSummaryContext(context)
     ? settings.enabled ? unsafeSummary : '只根据近期材料生成的新摘要。'
     : '正常完成本轮。', { tools: () => [], compaction: { keepRecentTokens: 160, triggerTokens: 100_000 } })
 
@@ -340,7 +341,7 @@ it('27 第 201 条被拒绝，原调用收到容量原因后仍能继续执行�
 it('13/14 压缩成功使个人缓存刷新，关闭记忆的摘要请求省去旧笔记正文', async () => {
   const personal = await store.saveUser(userNote, 0)
   const note = await seedProject()
-  const { agent, contexts } = session((context, index) => !context.tools ? '概要。' : index === 0 ? call('read', { path: note.path }) : '终点'.repeat(600),
+  const { agent, contexts } = session((context, index) => isCompactionSummaryContext(context) ? '概要。' : index === 0 ? call('read', { path: note.path }) : '终点'.repeat(600),
     { compaction: { triggerTokens: 100_000, keepRecentTokens: 80 } })
   await turn(agent, 'one', '第一段编程请求。'.repeat(100))
   await turn(agent, 'two', '第二段编程请求。'.repeat(100))
@@ -350,7 +351,7 @@ it('13/14 压缩成功使个人缓存刷新，关闭记忆的摘要请求省去�
   await turn(agent, 'resume')
   expect(contexts.at(-1)?.systemPrompt).toContain(newUserNote)
 
-  const other = session((context, index) => !context.tools ? '概要。' : index === 0 ? call('read', { path: note.path }) : '终点'.repeat(600),
+  const other = session((context, index) => isCompactionSummaryContext(context) ? '概要。' : index === 0 ? call('read', { path: note.path }) : '终点'.repeat(600),
     { compaction: { triggerTokens: 100_000, keepRecentTokens: 80 } })
   await turn(other.agent, 'one', '第一段编程请求。'.repeat(100))
   await turn(other.agent, 'two', '第二段编程请求。'.repeat(100))

@@ -269,7 +269,7 @@ it('独立压缩记录与容量按序更新，成功收尾仍忙碌，重复帧�
   expect(result.resubscribe).toBe(false)
   state = result.state
   const success = { ...record, status: 'success', finishedAt: 2, summary: '摘要', firstKeptMessageId: 'u1', contextLastMessageId: 'a1', estimatedBefore: 1000, estimatedAfter: 400 }
-  const capacity = { tokens: 450, contextWindow: 10000, breakdown: { systemTokens: 50, toolsTokens: 100, messageTokens: 250 } }
+  const capacity = { tokens: 450, contextWindow: 10000, compactionTriggerTokens: 8000, breakdown: { systemTokens: 50, toolsTokens: 100, messageTokens: 250 } }
   const invalid = { ...success, fileOperations: { readFiles: [42], modifiedFiles: [] } }
   expect(push(2, { type: 'compaction', record: invalid, running }).resubscribe).toBe(true)
   const withFiles = { ...success, fileOperations: { readFiles: ['/work/note.txt'], modifiedFiles: [] } }
@@ -296,6 +296,8 @@ it('恢复快照接收只计算了对话消息的容量', () => {
 it.each([
   { tokens: -1, breakdown: { systemTokens: 0, toolsTokens: 0, messageTokens: 0 } },
   { tokens: 0, contextWindow: 0, breakdown: { systemTokens: 0, toolsTokens: 0, messageTokens: 0 } },
+  { tokens: 0, contextWindow: 10000, compactionTriggerTokens: 0, breakdown: { systemTokens: 0, toolsTokens: 0, messageTokens: 0 } },
+  { tokens: 0, contextWindow: 10000, compactionTriggerTokens: -1, breakdown: { systemTokens: 0, toolsTokens: 0, messageTokens: 0 } },
   { tokens: 10, breakdown: { systemTokens: 0, toolsTokens: '10', messageTokens: 0 } },
   { tokens: 10, breakdown: { systemTokens: 0 } },
 ])('无效容量更新请求重新同步，不污染已确认快照 %j', contextUsage => {

@@ -1419,16 +1419,17 @@ export class AgentSession {
     const save: NonNullable<ModelStreamOptions['onRequestProgress']> = request =>
       { this.options.persistence?.store.saveModelRequest(this.sessionId, { ...request, purpose, runId }) }
     return (model, context, options) => {
-      const sessionId = purpose + ':' + randomUUID()
+      const reusePrefixCache = purpose === 'compaction'
+      const sessionId = reusePrefixCache ? this.sessionId : purpose + ':' + randomUUID()
       const events = upstream(model, context, {
-        ...options, sessionId, cacheRetention: 'none',
+        ...options, sessionId, ...(!reusePrefixCache && { cacheRetention: 'none' as const }),
         onRequestProgress: save,
         onRequestSettled: request => {
           try { this.options.persistence?.store.saveModelRequest(this.sessionId, { ...request, purpose, runId }) }
           catch { console.error('无法保存辅助模型调用明细') }
         },
       })
-      void events.result().finally(() => cleanupSessionResources(sessionId)).catch(() => undefined)
+      if (!reusePrefixCache) void events.result().finally(() => cleanupSessionResources(sessionId)).catch(() => undefined)
       return events
     }
   }
@@ -1677,6 +1678,13 @@ export class AgentSession {
     this.meterHeader = { key: this.modelKey(model), systemTokens, toolsTokens }
   }
 
+  private compactionTriggerTokens(model: ModelInfo): number {
+    const inputBudget = Math.max(1, model.contextWindow - model.maxTokens)
+    const margin = Math.min(16_384, Math.floor(inputBudget / 8))
+    const defaultTrigger = Math.min(Math.floor(model.contextWindow * 0.8), inputBudget - margin)
+    return Math.max(1, Math.min(this.options.compaction?.triggerTokens ?? Infinity, defaultTrigger))
+  }
+
   private measureContext(context: ModelContext, model: ModelInfo, compacted = false): Pick<ContextMeterState, 'usage' | 'anchor'> {
     const breakdown = estimateContextTokens(context, model)
     // Admission assembles a provisional prompt and tool list. Keep the last complete header until a main request settles.
@@ -1686,12 +1694,13 @@ export class AgentSession {
       breakdown.toolsTokens = header.toolsTokens
     }
     const estimate = estimateTotal(breakdown)
+    const compactionTriggerTokens = this.compactionTriggerTokens(model)
     const sample = this.sample
     if (compacted || !this.matchesUsagePrefix(context, model, sample)) return {
-      usage: { tokens: estimate, contextWindow: model.contextWindow, breakdown },
+      usage: { tokens: estimate, contextWindow: model.contextWindow, compactionTriggerTokens, breakdown },
     }
     const { key: _key, estimated, ...anchor } = sample
-    return { usage: { tokens: Math.max(0, anchor.input + estimate - anchor.estimate), contextWindow: model.contextWindow, breakdown },
+    return { usage: { tokens: Math.max(0, anchor.input + estimate - anchor.estimate), contextWindow: model.contextWindow, compactionTriggerTokens, breakdown },
       ...(!estimated && { anchor }) }
   }
 
@@ -1708,9 +1717,10 @@ export class AgentSession {
     const model = this.meterModel()
     const lastMessageId = this.historyMessages().at(-1)?.id
     if (!model || !lastMessageId) return
+    const compactionTriggerTokens = this.compactionTriggerTokens(model)
     if (saved && sameSelection(saved.selection, this.state.modelSelection)
       && saved.lastMessageId === lastMessageId && saved.compactionId === this.latestCompaction()?.id) {
-      this.state.contextUsage = { ...saved.usage, contextWindow: model.contextWindow }
+      this.state.contextUsage = { ...saved.usage, contextWindow: model.contextWindow, compactionTriggerTokens }
       this.rememberMeterHeader(model, saved.usage.breakdown)
       const key = this.modelKey(model)
       if (saved.anchor) {
@@ -1729,7 +1739,7 @@ export class AgentSession {
     }
     // Older sessions can recover the effective messages, but have no saved prompt or tool estimates.
     const { messageTokens } = estimateContextTokens({ messages: context.messages }, model)
-    this.state.contextUsage = { tokens: messageTokens, contextWindow: model.contextWindow, breakdown: { messageTokens } }
+    this.state.contextUsage = { tokens: messageTokens, contextWindow: model.contextWindow, compactionTriggerTokens, breakdown: { messageTokens } }
   }
 
   private refreshUsage() {
@@ -1775,16 +1785,18 @@ export class AgentSession {
       const hiddenPath = this.hiddenMemoryPath()
       const history = this.historyMessages()
       const latest = this.latestCompaction()
+      const baseContext = requestContext()
+      const activeApproval = Boolean(latest && running.kind === 'task' && this.goalRun(running.runId)?.approvedPlanId)
       const prepare = (retainBoundary = false) => prepareCompaction(history, latest, this.options.compaction?.keepRecentTokens ?? 20_000,
-        Boolean(this.configuration.tools?.length), !!this.options.persistence, model, this.options.attachments, hiddenPath, this.state.nestedToolCalls, retainBoundary)
+        Boolean(this.configuration.tools?.length), !!this.options.persistence, model, this.options.attachments, hiddenPath, this.state.nestedToolCalls, retainBoundary, activeApproval)
       let preparation = prepare()
       if (preparation.status === 'ready' && latest && !replayableCompaction(latest, hiddenPath)
-        && this.estimate(createSummaryContext(preparation), model) + model.maxTokens > model.contextWindow) preparation = prepare(true)
+        && this.estimate(createSummaryContext(preparation, baseContext), model) + model.maxTokens > model.contextWindow) preparation = prepare(true)
       if (preparation.status === 'skipped') {
         final = { ...record, status: 'skipped', finishedAt: Date.now(), reason: preparation.reason === 'already_compacted' ? '刚压缩完成，尚无新内容。' : '没有可压缩的较早内容。' }
       } else {
-        const context = createSummaryContext(preparation)
-        if (this.estimate(context) + model.maxTokens > model.contextWindow) throw new Error('摘要请求预计超出模型容量。')
+        const context = createSummaryContext(preparation, baseContext)
+        if (this.estimate(context, model) + model.maxTokens > model.contextWindow) throw new Error('摘要请求预计超出模型容量。')
         let terminal: AssistantMessage | undefined
         try {
           for await (const event of this.auxiliaryStream('compaction', running.runId)(model, context, { signal, reasoningEffort, ...this.providerHooks(ctx, model, running.runId) })) {
@@ -2147,8 +2159,7 @@ export class AgentSession {
     const projectedCompaction = (compaction?: Extract<CompactionRecord, { status: 'success' }>) =>
       withTodoReminder(projectRound(this.context(compaction, stagedSteering.map(({ entry }) => entry))).context)
     const inputBudget = model.contextWindow - model.maxTokens
-    const margin = Math.min(16_384, Math.floor(inputBudget / 8))
-    const trigger = Math.min(this.options.compaction?.triggerTokens ?? Infinity, inputBudget - margin)
+    const trigger = this.compactionTriggerTokens(model)
     const autoCandidate = (source: ModelContext, projected: ModelContext) => {
       if (attemptedStep === stepId || this.pressure(projected, model) < trigger) return
       const fingerprint = JSON.stringify(source.messages)

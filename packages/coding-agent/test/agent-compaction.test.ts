@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { Type } from 'typebox'
 import { AgentSession } from '../src/agent-session.js'
+import { isCompactionSummaryContext } from '../src/compaction.js'
 import { SessionStore } from '../src/session-store.js'
 import type { ExecutableTool } from '@agent-learning/agent'
 import type { ConversationSnapshot } from '../src/types.js'
@@ -44,7 +45,7 @@ function setup(summary = reply('目标：继续任务；事实：项目青禾。
   const contexts: ModelContext[] = []
   const agent = createSession({ extensions, compaction: { triggerTokens, keepRecentTokens: 100 }, tools: [tool], stream: (_model, context) => {
     contexts.push(structuredClone(context))
-    return output(context.tools ? reply() : summary)
+    return output(isCompactionSummaryContext(context) ? summary : reply())
   } })
   return { agent, contexts }
 }
@@ -77,7 +78,7 @@ describe('AgentSession compaction', () => {
       },
       stream(_model, context) {
         contexts.push(structuredClone(context))
-        if (!context.tools) return output(reply('已完成 GitHub 工具搜索的摘要。'))
+        if (isCompactionSummaryContext(context)) return output(reply('已完成 GitHub 工具搜索的摘要。'))
         if (context.messages.at(-1)?.content !== input.text || contexts.length !== 1) return output(reply())
         return output(reply('', { stopReason: 'toolUse', content: [
           { type: 'toolCall', id: 'load-github', name: 'tool_search', arguments: { query: 'issue_read' } },
@@ -150,7 +151,7 @@ describe('AgentSession compaction', () => {
     const store = SessionStore.open(':memory:')
     const summary = { id: 'meter', workspaceId: 'project', name: '会话', createdAt: new Date().toISOString() }
     const upstream = vi.fn<NonNullable<ConstructorParameters<typeof AgentSession>[0]['stream']>>((_model, context) =>
-      output(context.tools ? reply(undefined, { usage: { input: 10_000, output: 40 } }) : reply('项目青禾。')))
+      output(isCompactionSummaryContext(context) ? reply('项目青禾。') : reply(undefined, { usage: { input: 10_000, output: 40 } })))
     const load = () => createSession({ tools: [tool], stream: upstream,
       compaction: { triggerTokens: 100_000, keepRecentTokens: 100 },
       persistence: { store, summary, history: store.loadSession(summary.id) } })
@@ -251,7 +252,7 @@ describe('AgentSession compaction', () => {
         }]
       },
       stream: (_model, context) => {
-        if (!context.tools) return output(reply('写入 note.txt 已完成。'))
+        if (isCompactionSummaryContext(context)) return output(reply('写入 note.txt 已完成。'))
         if (context.messages.at(-1)?.content !== '写入 note.txt') return output(reply())
         return output(reply('', { stopReason: 'toolUse', content: [
           { type: 'toolCall', id: 'write-note', name: 'write', arguments: { path: 'note.txt', content: '已保存' } },
@@ -298,7 +299,7 @@ describe('AgentSession compaction', () => {
     }))
     const agent = createSession({ tools, compaction: { triggerTokens: 10_000, keepRecentTokens: 100 }, stream: (_model, context) => {
       contexts.push(structuredClone(context))
-      if (!context.tools) return output(reply('继续未完成的工作。'))
+      if (isCompactionSummaryContext(context)) return output(reply('继续未完成的工作。'))
       const last = context.messages.at(-1)
       if (last?.role === 'user' && last.content === input.text) return output(reply('', {
         stopReason: 'toolUse', content: [call('read', 'guide.ts'), call('read', './guide.ts'), call('read', 'changed.ts'),
@@ -328,7 +329,8 @@ describe('AgentSession compaction', () => {
     expect(second).toMatchObject({ status: 'success', fileOperations: {
       readFiles: ['/tmp/project/later.ts'], modifiedFiles: ['/tmp/project/changed.ts', '/tmp/project/guide.ts'],
     } })
-    expect(JSON.stringify(contexts.at(-1)!.messages)).not.toContain('/tmp/project/changed.ts')
+    expect(isCompactionSummaryContext(contexts.at(-1)!)).toBe(true)
+    expect(contexts.at(-1)!.messages.slice(0, 2)).toEqual(contexts[resumed].messages.slice(0, 2))
 
     await agent.submit({ ...input, text: '续做' }); await idle(agent)
     const summaryMessage = contexts.at(-1)!.messages.find(message => message.role === 'user')?.content
@@ -382,7 +384,7 @@ describe('AgentSession compaction', () => {
       await seed(agent)
       const count = contexts.length
       await agent.submit({ ...input, text: '继续' + 'u'.repeat(700) }); await idle(agent)
-      expect(contexts.slice(count).map(context => Boolean(context.tools))).toEqual([false, true])
+      expect(contexts.slice(count).map(isCompactionSummaryContext)).toEqual([true, false])
       expect((await state(agent)).compactions.at(-1)).toMatchObject({ trigger: 'auto', status: fail ? 'failed' : 'success' })
     }
   })
@@ -396,7 +398,7 @@ describe('AgentSession compaction', () => {
       compaction: { triggerTokens: 2300, keepRecentTokens: 100 },
       stream: (_model, context) => {
         contexts.push(structuredClone(context))
-        if (context.tools) return output(reply())
+        if (!isCompactionSummaryContext(context)) return output(reply())
         return { result: async () => reply('旧事实青禾'), async *[Symbol.asyncIterator]() {
           started.resolve()
           await release.promise
@@ -412,7 +414,8 @@ describe('AgentSession compaction', () => {
       agent.selectPermissionMode('read-only')
     } finally { release.resolve() }
     await idle(agent)
-    expect(contexts.slice(count).map(context => context.tools?.map(tool => tool.name))).toEqual([undefined, ['read', 'codemode']])
+    expect(contexts.slice(count).map(isCompactionSummaryContext)).toEqual([true, false])
+    expect(contexts.slice(count).map(context => context.tools?.map(tool => tool.name))).toEqual([['read', 'edit', 'codemode'], ['read', 'codemode']])
     expect(contexts.at(-1)?.systemPrompt).toContain('- read: ')
     expect(contexts.at(-1)?.systemPrompt).not.toContain('- edit: ')
   })
@@ -421,7 +424,7 @@ describe('AgentSession compaction', () => {
     const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
     let compress = false
     const agent = createSession({ tools: [tool], compaction: { triggerTokens: 5000, keepRecentTokens: 100 }, stream: (_m, context, options) => {
-      if (!compress || context.tools) return output(reply())
+      if (!compress || !isCompactionSummaryContext(context)) return output(reply())
       return { result: () => new Promise(() => {}), async *[Symbol.asyncIterator]() {
         started.resolve()
         if (!options!.signal!.aborted) await new Promise<void>(resolve => options!.signal!.addEventListener('abort', () => resolve(), { once: true }))
@@ -467,7 +470,7 @@ describe('AgentSession compaction', () => {
       const agent = createSession({ tools: [tool], compaction: { triggerTokens: 5000, keepRecentTokens: 100 }, stream: (_m, context) => {
         if (mode === 'seed') return output(reply())
         calls++
-        return output(context.tools ? reply('', { stopReason: 'error', ...(overflow && { errorCode: 'context_overflow' }) }) : reply('项目青禾'))
+        return output(isCompactionSummaryContext(context) ? reply('项目青禾') : reply('', { stopReason: 'error', ...(overflow && { errorCode: 'context_overflow' }) }))
       } })
       await seed(agent); mode = 'fail'
       await agent.submit({ ...input, text: '继续' }); await idle(agent)
@@ -480,7 +483,7 @@ describe('AgentSession compaction', () => {
 
   it('first reported followup input references the summary used, never summary usage or missing input', async () => {
     let usage: AssistantMessage['usage'] = undefined
-    const agent = createSession({ tools: [tool], compaction: { triggerTokens: 5000, keepRecentTokens: 100 }, stream: (_m, context) => output(context.tools ? reply(undefined, { usage }) : reply('项目青禾', { usage: { input: 700 } })) })
+    const agent = createSession({ tools: [tool], compaction: { triggerTokens: 5000, keepRecentTokens: 100 }, stream: (_m, context) => output(isCompactionSummaryContext(context) ? reply('项目青禾', { usage: { input: 700 } }) : reply(undefined, { usage })) })
     await seed(agent)
     await agent.submit({ ...input, text: '/compact' }); await idle(agent)
     await agent.submit({ ...input, text: '继续' }); await idle(agent)
@@ -521,7 +524,7 @@ describe('AgentSession compaction', () => {
       else { secondStarted.resolve(); await release.promise }
       return '真实结果'.repeat(600)
     } }], stream: (_m, context) => {
-      if (!context.tools) { summaries++; return output(reply('原任务：读取两份文件；均已完成。')) }
+      if (isCompactionSummaryContext(context)) { summaries++; return output(reply('原任务：读取两份文件；均已完成。')) }
       normalCalls++
       return output(normalCalls === 1 ? reply('', { stopReason: 'toolUse', content: [
         { type: 'toolCall', id: 'one', name: 'read', arguments: {} }, { type: 'toolCall', id: 'two', name: 'read', arguments: {} },
@@ -551,7 +554,7 @@ describe('AgentSession compaction', () => {
       } }],
       stream: (_model, context, options) => {
         if (!overflowing) return output(reply())
-        if (context.tools) return output(reply('', { stopReason: 'error', errorCode: 'context_overflow' }))
+        if (!isCompactionSummaryContext(context)) return output(reply('', { stopReason: 'error', errorCode: 'context_overflow' }))
         const answer = reply('', { stopReason: 'aborted' })
         return { result: async () => answer, async *[Symbol.asyncIterator]() {
           const signal = options!.signal!
@@ -583,7 +586,7 @@ describe('AgentSession compaction', () => {
       let failing = false, normalCalls = 0, summaries = 0
       const agent = createSession({ tools: [tool], compaction: { triggerTokens: 5000, keepRecentTokens: 100 }, stream: (_m, context) => {
         if (!failing) return output(reply())
-        if (!context.tools) { summaries++; return output(reply('', { stopReason: 'error' })) }
+        if (isCompactionSummaryContext(context)) { summaries++; return output(reply('', { stopReason: 'error' })) }
         normalCalls++; return output(reply('', { stopReason: 'error', errorCode: 'context_overflow' }))
       } })
       if (seedHistory) await seed(agent)
@@ -609,7 +612,7 @@ describe('AgentSession compaction', () => {
       } }],
       stream: (_m, context) => {
       if (!failing) return output(reply())
-      if (!context.tools) { summaries++; return output(reply('项目青禾；继续完成任务。')) }
+      if (isCompactionSummaryContext(context)) { summaries++; return output(reply('项目青禾；继续完成任务。')) }
       normalCalls++
       normalInputs.push(context)
       if (normalCalls === 1 || normalCalls === 3) return output(reply('', { stopReason: 'error', errorCode: 'context_overflow' }))
@@ -654,7 +657,7 @@ describe('AgentSession compaction', () => {
   it('reported input corrects the next capacity gate; compaction invalidates that old gate sample', async () => {
     let useActual = false, tasks = 0
     const agent = createSession({ tools: [tool], compaction: { triggerTokens: 5000, keepRecentTokens: 100 }, stream: (_m, context) => {
-      if (!context.tools) return output(reply('项目青禾'))
+      if (isCompactionSummaryContext(context)) return output(reply('项目青禾'))
       tasks++
       return output(reply(undefined, useActual ? { usage: { input: 983_000 } } : {}))
     } })
@@ -675,7 +678,7 @@ describe('AgentSession compaction', () => {
       extensions: [{ path: 'manual-abort', entry(si) {
         si.on('session_compact_failed', async event => { observed(event, (await state(agent)).compactions.at(-1)) })
       } }], stream: (_m, context, options) => {
-      if (!compressing || context.tools) return output(reply())
+      if (!compressing || !isCompactionSummaryContext(context)) return output(reply())
       signal = options!.signal
       return { result: () => new Promise(() => {}), async *[Symbol.asyncIterator]() {
         ready.resolve(); await terminal.promise
@@ -701,7 +704,7 @@ describe('AgentSession compaction', () => {
     const before = (await state(agent)).messages
     const count = contexts.length
     await agent.submit({ ...input, text: 'x'.repeat(4_000_000) }); await idle(agent)
-    expect(contexts.slice(count).map(context => Boolean(context.tools))).toEqual([false])
+    expect(contexts.slice(count).map(context => isCompactionSummaryContext(context))).toEqual([true])
     const snapshot = await state(agent)
     expect(snapshot.compactions.at(-1)).toMatchObject({ trigger: 'auto', status: 'failed' })
     expect(snapshot.messages.slice(0, before.length)).toEqual(before)
@@ -737,7 +740,7 @@ describe('项目说明与压缩', () => {
       const agent = new AgentSession({ skillHome: directory, resolveDirectory: async () => cwd, tools: () => smallWindow ? [tool, extra] : [tool],
         compaction: { keepRecentTokens: 50, triggerTokens: 100_000 }, stream: (_model, context) => {
           calls.push(context)
-          return output(context.tools ? reply() : reply('Earlier work. '.repeat(190)))
+          return output(isCompactionSummaryContext(context) ? reply('Earlier work. '.repeat(190)) : reply())
         },
       })
       try {
@@ -746,7 +749,7 @@ describe('项目说明与压缩', () => {
         await writeFile(path, 'Latest rule: ' + 'b'.repeat(9800))
         await agent.submit({ ...input, clientMessageId: 'larger-rules', text: 'Use the new rules. '.repeat(50) }); await idle(agent)
         expect(calls).toHaveLength(3)
-        expect(calls.at(-1)?.tools).toBeUndefined()
+        expect(isCompactionSummaryContext(calls.at(-1)!)).toBe(true)
         const result = await state(agent)
         expect(result.compactions).toMatchObject([{ trigger: 'auto', status: 'failed', reason: '压缩后仍预计超出模型容量，保留原上下文。' }])
         expect(result.messages.at(-1)?.message).toMatchObject({ role: 'assistant', stopReason: 'error' })
@@ -761,7 +764,7 @@ describe('项目说明与压缩', () => {
       await writeFile(path, 'Opening project rules: ' + 'a'.repeat(9600))
       const agent = new AgentSession({ skillHome: directory, resolveDirectory: async () => cwd, tools: () => [tool],
         compaction: { triggerTokens, keepRecentTokens: 20 },
-        stream: (_m, context) => { contexts.push(context); return output(reply(context.tools ? 'Completed the current discussion.' : 'Summary of previous work.')) },
+        stream: (_m, context) => { contexts.push(context); return output(reply(isCompactionSummaryContext(context) ? 'Summary of previous work.' : 'Completed the current discussion.')) },
       })
       try {
         const turn = async (index: number) => {
@@ -788,7 +791,7 @@ describe('项目说明与压缩', () => {
       const agent = new AgentSession({ skillHome: directory,
         resolveDirectory: async () => cwd, tools: () => [tool],
         compaction: { triggerTokens: 5000, keepRecentTokens: 100 },
-        stream: (_m, context) => { contexts.push(context); return output(context.tools ? reply() : reply('旧任务摘要')) },
+        stream: (_m, context) => { contexts.push(context); return output(isCompactionSummaryContext(context) ? reply('旧任务摘要') : reply()) },
       })
       await seed(agent)
       const before = await state(agent)
@@ -796,9 +799,10 @@ describe('项目说明与压缩', () => {
       const after = await state(agent)
       expect(after.messages).toEqual(before.messages)
       expect(after.compactions[0]).toMatchObject({ trigger: 'manual', status: 'success' })
-      expect(contexts[2].systemPrompt).toBeTruthy()
-      expect(JSON.stringify(contexts[2])).not.toContain('project-rule-original')
-      expect(contexts[2].tools).toBeUndefined()
+      expect(isCompactionSummaryContext(contexts[2])).toBe(true)
+      expect(contexts[2].systemPrompt).toBe(contexts[0].systemPrompt)
+      expect(contexts[2].tools).toEqual(contexts[0].tools)
+      expect(JSON.stringify(contexts[2])).toContain('project-rule-original')
       await agent.submit({ ...input, text: '继续' }); await idle(agent)
       const next = contexts[3]
       expect(next.systemPrompt).toBe(contexts[0].systemPrompt)
@@ -815,7 +819,7 @@ describe('项目说明与压缩', () => {
       const agent = new AgentSession({ skillHome: directory,
         resolveDirectory: async () => cwd, tools: () => [tool],
         compaction: { triggerTokens, keepRecentTokens: 100 },
-        stream: (_m, context) => { contexts.push(context); return output(context.tools ? reply() : reply('已整理的旧聊天')) },
+        stream: (_m, context) => { contexts.push(context); return output(isCompactionSummaryContext(context) ? reply('已整理的旧聊天') : reply()) },
       })
       await seed(agent)
       const before = await state(agent)
@@ -826,8 +830,9 @@ describe('项目说明与压缩', () => {
       await agent.submit({ ...input, text: '继续' }); await idle(agent)
       expect(contexts).toHaveLength(4)
       const [summary, next] = contexts.slice(2)
-      expect(summary.tools).toBeUndefined()
-      expect(JSON.stringify(summary)).not.toContain('project-rule-')
+      expect(isCompactionSummaryContext(summary)).toBe(true)
+      expect(summary.tools).toEqual(contexts[0].tools)
+      expect(JSON.stringify(summary.messages.slice(0, -1))).not.toContain('project-rule-expanded')
       expect(next.systemPrompt).toContain(expanded)
       expect(JSON.stringify(next.messages)).toContain('已整理的旧聊天')
       const after = await state(agent)
@@ -850,7 +855,7 @@ describe('项目说明与压缩', () => {
           expect(model.provider).toBe(next.provider)
           expect(options?.reasoningEffort).toBe(next.reasoningEffort)
           contexts.push(context)
-          if (!context.tools) return {
+          if (isCompactionSummaryContext(context)) return {
             result: async () => reply('恢复摘要'),
             async *[Symbol.asyncIterator]() {
               await writeFile(path, 'project-rule-recovered')
@@ -869,7 +874,9 @@ describe('项目说明与压缩', () => {
       await agent.submit({ ...next, clientMessageId: 'switch-overflow', text: '继续任务' }); await idle(agent)
       expect(contexts).toHaveLength(4)
       expect(contexts[1].systemPrompt).toContain('project-rule-original')
-      expect(JSON.stringify(contexts[2])).not.toContain('project-rule-')
+      expect(isCompactionSummaryContext(contexts[2])).toBe(true)
+      expect(contexts[2].systemPrompt).toContain('project-rule-original')
+      expect(JSON.stringify(contexts[2])).not.toContain('project-rule-recovered')
       expect(contexts[3].systemPrompt).toContain('project-rule-recovered')
       expect(contexts[3].systemPrompt).not.toContain('project-rule-original')
       expect(JSON.stringify(contexts[3].messages)).toContain('恢复摘要')
@@ -909,7 +916,7 @@ describe('里程碑 2 Feature 1 模型切换与容量', () => {
 
   it.each([
     { contextWindow: 2000, summary: '简短摘要', reason: '摘要请求预计超出模型容量。', calls: 0 },
-    { contextWindow: 2500, summary: 's'.repeat(5900), reason: '压缩后仍预计超出模型容量，保留原上下文。', calls: 1 },
+    { contextWindow: 3100, summary: 's'.repeat(5900), reason: '压缩后仍预计超出模型容量，保留原上下文。', calls: 1 },
   ])('小容量模型失败后原历史仍可压缩和接续（$reason）', async ({ contextWindow, summary, reason, calls }) => {
     const models = await import('@agent-learning/model')
     const original = models.findModel
@@ -920,8 +927,9 @@ describe('里程碑 2 Feature 1 模型切换与容量', () => {
     const requests: { provider: string; effort?: string; summary: boolean }[] = []
     const agent = createSession({ tools: [tool], compaction: { triggerTokens: 2600, keepRecentTokens: 100 },
       stream: (model, context, options) => {
-        requests.push({ provider: model.provider, effort: options?.reasoningEffort, summary: !context.tools })
-        if (!context.tools) return output(reply(model.provider === next.provider ? summary : 'A 整理过的旧事实'))
+        const isSummary = isCompactionSummaryContext(context)
+        requests.push({ provider: model.provider, effort: options?.reasoningEffort, summary: isSummary })
+        if (isSummary) return output(reply(model.provider === next.provider ? summary : 'A 整理过的旧事实'))
         return output(reply())
       },
     })
@@ -949,8 +957,9 @@ describe('里程碑 2 Feature 1 模型切换与容量', () => {
     const requests: { provider: string; effort?: string; messages: ModelContext['messages']; compact: boolean }[] = []
     const agent = createSession({ tools: [tool], compaction: { triggerTokens: 2400, keepRecentTokens: 100 },
       stream: (model, context, options) => {
-        requests.push({ provider: model.provider, effort: options?.reasoningEffort, messages: context.messages, compact: !context.tools })
-        return output(context.tools ? reply() : reply('新模型的摘要'))
+        const compact = isCompactionSummaryContext(context)
+        requests.push({ provider: model.provider, effort: options?.reasoningEffort, messages: context.messages, compact })
+        return output(compact ? reply('新模型的摘要') : reply())
       },
     })
     try {
@@ -974,8 +983,9 @@ it('运行中改选模型后，当前工具回填和自动摘要继续用原模�
   const requests: { provider: string; effort?: string; compact: boolean; context: ModelContext }[] = []
   const agent = createSession({ tools: [{ ...tool, execute }], compaction: { triggerTokens: 4000, keepRecentTokens: 100 },
     stream: (model, context, options) => {
-      requests.push({ provider: model.provider, effort: options?.reasoningEffort, compact: !context.tools, context })
-      if (context.messages.at(-1)?.content === '现在调用工具') {
+      const compact = isCompactionSummaryContext(context)
+      requests.push({ provider: model.provider, effort: options?.reasoningEffort, compact, context })
+      if (!compact && context.messages.at(-1)?.content === '现在调用工具') {
         const call = reply('', { stopReason: 'toolUse', usage: { input: 5500 }, content: [
           { type: 'toolCall', id: 'once', name: 'read', arguments: {} },
         ] })
@@ -988,7 +998,7 @@ it('运行中改选模型后，当前工具回填和自动摘要继续用原模�
           },
         }
       }
-      return output(context.tools ? reply() : reply('原模型完成自动压缩'))
+      return output(compact ? reply('原模型完成自动压缩') : reply())
     },
   })
   try {
@@ -1009,4 +1019,56 @@ it('运行中改选模型后，当前工具回填和自动摘要继续用原模�
     await agent.submit({ ...next, clientMessageId: 'next', text: '现在用下一家' }); await idle(agent)
     expect(requests.at(-1)).toMatchObject({ provider: next.provider, effort: 'low' })
   } finally { release.resolve(); await agent.close() }
+})
+
+it('defaults auto-compaction trigger to 80% of contextWindow (clamped by safe input budget) and reports it in contextUsage', async () => {
+  const models = await import('@agent-learning/model')
+  const original = models.findModel
+  let reportedInput: number | undefined
+  let summaries = 0
+  let windowSize = 1_000_000
+  let maxOutput = 65_536
+  const lookup = vi.spyOn(models, 'findModel').mockImplementation((...args) => {
+    const model = original(...args)
+    return model ? { ...model, contextWindow: windowSize, maxTokens: maxOutput } : model
+  })
+  const agent = createSession({
+    tools: [tool],
+    stream: (_model, context) => {
+      if (isCompactionSummaryContext(context)) {
+        summaries++
+        return output(reply('已按 80% 线自动压缩。'))
+      }
+      return output(reply(undefined, reportedInput === undefined ? {} : { usage: { input: reportedInput } }))
+    },
+  })
+  try {
+    await agent.submit({ ...input, clientMessageId: 'first', text: '旧消息。'.repeat(12_000) }); await idle(agent)
+    const afterFirst = await state(agent)
+    expect(afterFirst.contextUsage?.contextWindow).toBe(1_000_000)
+    expect(afterFirst.contextUsage?.compactionTriggerTokens).toBe(800_000)
+    expect(summaries).toBe(0)
+
+    reportedInput = 750_000
+    await agent.submit({ ...input, clientMessageId: 'below-80', text: '继续靠近 80% 线。'.repeat(12_000) }); await idle(agent)
+    expect(summaries).toBe(0)
+
+    reportedInput = 805_000
+    await agent.submit({ ...input, clientMessageId: 'seed-over-80', text: '本轮跨过 80% 线。' }); await idle(agent)
+    expect(summaries).toBe(0)
+
+    reportedInput = undefined
+    await agent.submit({ ...input, clientMessageId: 'trigger-auto', text: '下一轮触发自动压缩。' }); await idle(agent)
+    expect(summaries).toBe(1)
+    expect((await state(agent)).compactions.at(-1)).toMatchObject({ trigger: 'auto', status: 'success' })
+
+    // When maxTokens consumes more than 20% of contextWindow, inputBudget - margin caps the trigger safely.
+    windowSize = 100_000
+    maxOutput = 50_000
+    await agent.submit({ ...input, clientMessageId: 'small-budget', text: '检查安全上限。' }); await idle(agent)
+    expect((await state(agent)).contextUsage?.compactionTriggerTokens).toBe(43_750)
+  } finally {
+    await agent.close()
+    lookup.mockRestore()
+  }
 })

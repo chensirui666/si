@@ -6,6 +6,7 @@ import type { AssistantMessage, JsonObject, ModelContext, ModelEventStream } fro
 import { Type } from 'typebox'
 import { expect, it, vi } from 'vitest'
 import { AgentSession } from '../src/agent-session.js'
+import { isCompactionSummaryContext } from '../src/compaction.js'
 import { SessionStore, SessionWriteError } from '../src/session-store.js'
 import type { ConversationSnapshot } from '../src/types.js'
 
@@ -182,7 +183,7 @@ it('reads the saved list once at settlement after compaction omits the original 
     await session.submit(input('Prepare release notes'))
     await reply(0, write('create', openTodos))
     await reply(1, call('read-spec', 'read'))
-    expect((await request(2)).context.tools).toBeUndefined()
+    expect(isCompactionSummaryContext((await request(2)).context)).toBe(true)
     await reply(2, text('Release notes task is underway.'))
     const regular = (await request(3)).context
     expect(JSON.stringify(regular.messages)).not.toContain('Verify the release notes')
@@ -213,7 +214,7 @@ it('keeps the original answer when permission changes during reminder preparatio
     await reply(0, write('create', openTodos))
     const draft = 'Draft is ready. '.repeat(1800)
     await reply(1, text(draft))
-    expect((await request(2)).context.tools).toBeUndefined()
+    expect(isCompactionSummaryContext((await request(2)).context)).toBe(true)
     session.selectPermissionMode('read-only')
     await reply(2, text('Summary'))
     await idle()
@@ -228,7 +229,7 @@ it('delivers steering accepted during reminder compaction before deciding again'
     await session.submit(input('Prepare release notes'))
     await reply(0, write('create', openTodos))
     await reply(1, text('Draft is ready. '.repeat(1800)))
-    expect((await request(2)).context.tools).toBeUndefined()
+    expect(isCompactionSummaryContext((await request(2)).context)).toBe(true)
     const steer = 'Include the supported route.'
     expect(await session.submit({ ...input(steer), mode: 'steer' })).toMatchObject({ kind: 'steering' })
     await reply(2, text('Summary'))
@@ -237,7 +238,7 @@ it('delivers steering accepted during reminder compaction before deciding again'
     expect(JSON.stringify(followup.messages)).not.toContain(reminder)
     await reply(3, text('Added the route.'))
     let next = await request(4)
-    if (!next.context.tools) {
+    if (isCompactionSummaryContext(next.context)) {
       next.reply(text('Summary after steering'))
       next = await request(5)
     }

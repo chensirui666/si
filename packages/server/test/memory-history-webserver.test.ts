@@ -70,7 +70,7 @@ it('重启后关闭长期记忆，旧摘要和近期助手转述均不再发送�
   expect(await old.accept(sessionId, 'legacy-compact', '/compact')).toMatchObject({ kind: 'compaction' })
   const compact = await requestNumber(3)
   const compactInput = JSON.stringify(compact.body.messages)
-  expect(compactInput).toContain('You summarize conversation history for a coding agent.')
+  expect(compactInput).toMatch(/context compaction engine|You summarize conversation history for a coding agent\./)
   expect(compactInput).toContain(firstAnswer)
   finish(compact, summary)
   await idle()
