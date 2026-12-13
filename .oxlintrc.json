@@ -1,0 +1,50 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript"],
+  "jsPlugins": ["./scripts/lint-rules/index.mjs"],
+  "categories": {
+    "correctness": "off"
+  },
+  "options": {
+    "typeAware": true
+  },
+  "ignorePatterns": [
+    "pi/**",
+    "deepseek-harness/**",
+    "opencode/**",
+    "codex/**",
+    "claude-code/**",
+    "hermes/**",
+    "OpenBot/**",
+    "dsh-superagent-prototype/**",
+    ".worktrees/**",
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/coverage/**",
+    "**/.cache/**",
+    "web/test-results/**",
+    "web/playwright-report/**"
+  ],
+  "overrides": [
+    {
+      "files": ["packages/*/src/**/*.{ts,tsx}", "web/src/**/*.{ts,tsx}"],
+      "rules": {
+        "eslint/no-debugger": "error",
+        "eslint/no-var": "error",
+        "typescript/await-thenable": "error",
+        "typescript/no-floating-promises": "error"
+      }
+    },
+    {
+      "files": ["packages/*/src/**/*.{ts,tsx}"],
+      "env": { "node": true }
+    },
+    {
+      "files": ["web/src/**/*.{ts,tsx}"],
+      "env": { "browser": true },
+      "plugins": ["typescript", "react"],
+      "rules": { "react/rules-of-hooks": "error" }
+    }
+  ]
+}

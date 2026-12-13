@@ -225,7 +225,7 @@ export class ModelOAuth {
   async close() {
     this.closing = true
     for (const attempt of this.attempts.values()) if (attempt.state.status === 'waiting') attempt.controller.abort()
-    await Promise.allSettled([...this.attempts.values()].map(attempt => attempt.task))
+    await Promise.allSettled([...this.attempts.values()].flatMap(attempt => attempt.task ? [attempt.task] : []))
     for (const attempt of this.attempts.values()) clearTimeout(attempt.expiry)
     this.attempts.clear()
   }

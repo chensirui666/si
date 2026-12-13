@@ -15,11 +15,17 @@
     "build": "npm run build:packages && npm --prefix web run build",
     "start": "exec node scripts/start.mjs",
     "dev": "exec node scripts/dev-server.mjs",
+    "check:lint": "node scripts/checks/check-lint.mjs",
+    "check:arch": "node scripts/checks/check-arch.mjs",
+    "check": "npm run check:lint && npm run check:arch",
+    "test:checks": "vitest run --dir scripts/checks",
     "test:packages": "npm run build:packages && npm run test --workspace @agent-learning/credentials && npm run test --workspace @agent-learning/model && npm run test --workspace @agent-learning/agent && npm run test --workspace @agent-learning/mcp && npm run test --workspace @agent-learning/scheduler && npm run test --workspace @agent-learning/coding-agent && npm run test --workspace @agent-learning/server",
-    "test": "npm run test:packages && npm --prefix web test && npm --prefix web run build && npm --prefix web run test:e2e:run"
+    "test": "npm run test:packages && npm run test:checks && npm --prefix web test && npm --prefix web run build && npm --prefix web run test:e2e:run"
   },
   "devDependencies": {
     "@types/node": "26.6.5",
+    "oxlint": "1.81.0",
+    "oxlint-tsgolint": "7.0.2001",
     "typescript": "5.9.3",
     "vitest": "5.0.5"
   }

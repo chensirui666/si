@@ -33,6 +33,7 @@ The project uses TypeScript, Node.js, and npm workspaces. The web client uses Re
 
 ## Verification
 
+- Run `npm run check` for lint and architecture checks after building the backend packages.
 - Run tests for affected packages or the web client first. For changes spanning the web and backend, verify the full flow through its normal entry point.
 - Distinguish controlled tests from real model calls when reporting results. See the [development guide](docs/development.md) for commands.
 

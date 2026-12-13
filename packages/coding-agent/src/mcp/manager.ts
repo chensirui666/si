@@ -322,7 +322,7 @@ export class McpManager {
     if (connection?.closed) this.recover(runtime, connection);
     else {
       this.changed();
-      if (connection?.refreshPending) this.requestToolRefresh(runtime, connection);
+      if (connection?.refreshPending) void this.requestToolRefresh(runtime, connection);
     }
     return drained;
   }
@@ -442,7 +442,7 @@ export class McpManager {
     for (const [id, runtime] of this.runtimes) {
       if (ids.has(id) || runtime.managed) continue;
       this.runtimes.delete(id);
-      this.retire(runtime);
+      void this.retire(runtime);
       if (runtime.config.transport === 'stdio') this.removeLocalCatalog(id, runtime.config.credentialRef);
       this.clearCatalog(runtime.config);
     }
@@ -463,7 +463,7 @@ export class McpManager {
         runtime.config = config;
         runtime.pluginEnabled = pluginEnabled;
         if (!replaced && !availabilityChanged) continue;
-        this.retire(runtime);
+        void this.retire(runtime);
         if (replaced) {
           if (previous.transport === 'stdio') this.removeLocalCatalog(previous.id, previous.credentialRef);
           this.clearCatalog(previous);
@@ -541,7 +541,7 @@ export class McpManager {
           if (replaced) {
             const previous = runtime.config;
             runtime.config = config;
-            this.retire(runtime);
+            void this.retire(runtime);
             if (previous.transport === 'stdio') this.removeLocalCatalog(previous.id, previous.credentialRef);
             runtime.status = config.enabled ? 'not_connected' : 'disabled';
             runtime.hasCredential = config.transport !== 'stdio' && config.authMode === 'token';
@@ -571,13 +571,13 @@ export class McpManager {
       if (!runtime.config.enabled) return this.enable(runtime);
       if (runtime.config.transport === 'stdio') {
         if (!runtime.connecting) {
-          this.retire(runtime);
-          this.prepareLocal(runtime, false);
+          void this.retire(runtime);
+          void this.prepareLocal(runtime, false);
         }
         return this.view(runtime);
       }
       if (!runtime.connecting && !runtime.oauth && runtime.status !== 'authorization_required') {
-        this.retire(runtime);
+        void this.retire(runtime);
         this.connect(runtime, 'enable');
       }
       return this.view(runtime);
@@ -598,7 +598,7 @@ export class McpManager {
 
   private async enable(runtime: Runtime): Promise<McpServerView> {
     if (runtime.config.transport === 'stdio') {
-      this.prepareLocal(runtime, false);
+      void this.prepareLocal(runtime, false);
       return this.view(runtime);
     }
     const { error } = await this.settings.setEnabled(runtime.config.id, true, config => {
@@ -615,7 +615,7 @@ export class McpManager {
   private async disable(runtime: Runtime, status: McpStatus, failure?: string, automatic = false): Promise<void> {
     const publish = (config: StoredMcpServer, error = failure) => {
       runtime.config = config;
-      this.retire(runtime);
+      void this.retire(runtime);
       runtime.status = status;
       runtime.error = error;
       this.changed();
@@ -798,7 +798,7 @@ export class McpManager {
             const oauth = runtime.config.transport !== 'stdio' && runtime.config.authMode === 'oauth';
             if (oauth) await this.readCredential(runtime);
             const challenge = runtime.challenge;
-            this.retire(runtime);
+            void this.retire(runtime);
             runtime.challenge = challenge;
             this.setStatus(runtime, 'authorization_required', oauth ? undefined : rejectedToken);
           });
@@ -1079,7 +1079,7 @@ export class McpManager {
         runtime.instructions = client.instructions;
         runtime.status = 'connected';
         if (!this.stagedManaged.has(runtime)) this.changed();
-        if (opened.refreshPending) this.requestToolRefresh(runtime, opened);
+        if (opened.refreshPending) void this.requestToolRefresh(runtime, opened);
         return;
       } catch (error) {
         if (connection) await abortable(this.closeConnection(runtime, connection), deadline).catch(() => {});

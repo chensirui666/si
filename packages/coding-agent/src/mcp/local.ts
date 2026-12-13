@@ -188,7 +188,7 @@ export class LocalMcpRuntime {
     try {
       await abortable(connection.pending, signal)
     } finally {
-      if (--connection.waiters === 0 && !connection.tools) this.closeConnection(connection)
+      if (--connection.waiters === 0 && !connection.tools) void this.closeConnection(connection)
     }
     return connection.client.callTool(name, args, {
       signal,
@@ -226,7 +226,7 @@ export class LocalMcpRuntime {
         connection.tools = localTools(tools, shared)
         if (connection.refreshPending) void this.refresh(connection)
       } catch {
-        this.closeConnection(connection)
+        void this.closeConnection(connection)
         throw new Error('The local MCP service could not connect or discover its tools.')
       }
     })()
