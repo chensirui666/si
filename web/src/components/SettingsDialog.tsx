@@ -411,7 +411,7 @@ export function SettingsDialog({ open, onOpenChange, openComposio = false, onClo
       : custom || model?.authSource === 'file' || provider.status.state === 'error'
     const expanded = !addingBuiltin && editor?.providerId === provider.id
     const status = t(`settings.${provider.status.state}`)
-    const cardStyle = web ? '' : expanded ? ' model-editor' : ' model-provider-row'
+    const cardStyle = !web && expanded ? ' model-editor' : ''
     return <article className={`provider-row${cardStyle}`} key={provider.id} aria-label={provider.name}>
       <div className="provider-row-heading">
         <span>{provider.name} <span className="provider-status" data-status={provider.status.state} role="img" aria-label={status} title={status} />

@@ -24,9 +24,9 @@ export function PresentedFiles({ files, onOpenFile, onFileAction }: {
             <span>{file.description?.trim() || fileFormat(file.path) || t('file.formatUnknown')}</span></span>
         </Button>
         {onFileAction && <div className="presented-file-actions">
-          <Button type="button" variant="ghost" size="icon-xs" title={t('file.openDefault')} aria-label={t('file.openDefault')}
+          <Button type="button" variant="ghost" size="icon-sm" title={t('file.openDefault')} aria-label={t('file.openDefault')}
             onClick={() => onFileAction('open', file.path)}><ExternalLinkIcon aria-hidden="true" /></Button>
-          <Button type="button" variant="ghost" size="icon-xs" title={t('file.reveal')} aria-label={t('file.reveal')}
+          <Button type="button" variant="ghost" size="icon-sm" title={t('file.reveal')} aria-label={t('file.reveal')}
             onClick={() => onFileAction('reveal', file.path)}><FolderOpenIcon aria-hidden="true" /></Button>
         </div>}
       </div>

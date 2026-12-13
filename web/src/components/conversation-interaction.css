@@ -34,8 +34,6 @@
 .queue-leading { flex: none; width: 14px; height: 14px; color: var(--muted-text); }
 .queue-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue-actions { display: flex; flex: none; gap: 8px; color: var(--muted-text); }
-.queue-actions > button { width: 28px; height: 28px; border-radius: 50%; }
-.queue-actions svg { width: 14px; height: 14px; }
 @media (pointer: coarse) {
   .queue-actions { gap: 4px; }
   .queue-actions > button { width: 44px; height: 44px; }
@@ -52,7 +50,7 @@
 .question-heading { display: flex; align-items: center; gap: 8px; }
 .question-heading { justify-content: space-between; }
 .question-heading, .interaction-note { color: var(--secondary-text); font: var(--type-support); }
-.question-heading-actions { display: flex; flex: none; align-items: center; gap: 6px; margin-inline-start: auto; }
+.question-heading-actions { display: flex; flex: none; align-items: center; gap: 8px; margin-inline-start: auto; }
 .question-heading time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .question-topic { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
 .question-composer fieldset { min-width: 0; min-height: 0; overflow-y: auto; border: 0; padding: 0; margin-block: 4px 10px; }
@@ -76,7 +74,7 @@
   min-width: 22px;
   height: 22px;
   padding-inline: 4px;
-  border-radius: 6px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
   color: var(--secondary-text);
   font: var(--type-detail);
@@ -92,7 +90,7 @@
 .question-option > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 .question-options small { display: block; color: var(--secondary-text); font: var(--type-support); }
 .question-composer textarea { min-height: 48px; resize: none; margin-top: 4px; }
-.question-footer, .question-pagination, .question-actions { display: flex; align-items: center; gap: 6px; }
+.question-footer, .question-pagination, .question-actions { display: flex; align-items: center; gap: 8px; }
 .question-footer, .question-actions { flex-wrap: wrap; }
 .question-pagination { color: var(--secondary-text); }
 .question-progress { min-width: 36px; text-align: center; font: var(--type-support); font-variant-numeric: tabular-nums; }

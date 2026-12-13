@@ -34,6 +34,7 @@ import { getModels as queryModels, getWorkspaces as queryWorkspaces, pickWorkspa
 import { Button } from '../components/ui/button'
 import { InlineFeedback, RegionFeedback, ToastProvider, useToast } from '../components/ui/feedback'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select'
+import { TooltipProvider } from '../components/ui/tooltip'
 import { Sidebar, SidebarDismiss, SidebarProvider, SidebarTrigger, useSidebar } from '../components/ui/sidebar'
 import { initialState, mergeSubmissions, settleSubmission, type Subscribe, type SubscribeModelOAuth, type Subscription } from '../chat/state'
 import { availableModel, legacyModelSelection } from '../chat/model-settings'
@@ -87,12 +88,12 @@ function SectionPicker({ section, onChange }: { section: MainSection; onChange(n
       </SelectItem>
       <SelectItem value="scheduled">
         <span className="sidebar-section-value">
-          <span className="sidebar-section-icon" data-tone="gold" aria-hidden="true"><CalendarClockIcon /></span><span>{t('schedule.title')}</span>
+          <span className="sidebar-section-icon" aria-hidden="true"><CalendarClockIcon /></span><span>{t('schedule.title')}</span>
         </span>
       </SelectItem>
       <SelectItem value="plugins">
         <span className="sidebar-section-value">
-          <span className="sidebar-section-icon" data-tone="teal" aria-hidden="true"><PlugIcon /></span><span>{t('plugins.title')}</span>
+          <span className="sidebar-section-icon" aria-hidden="true"><PlugIcon /></span><span>{t('plugins.title')}</span>
         </span>
       </SelectItem>
     </SelectContent>
@@ -233,6 +234,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
   const [picking, setPicking] = useState(false)
   const pickingRef = useRef(false)
   const [draftWorkspaceId, setDraftWorkspaceId] = useState<string | null>(null)
+  const [draftEntry, setDraftEntry] = useState<'top' | 'workspace'>('top')
   const firstSend = useRef<FirstSend | null>(null)
   const scheduleSend = useRef<FirstSend | null>(null)
   const [scheduleFirstPhase, setScheduleFirstPhase] = useState<'sending' | 'unconfirmed' | null>(null)
@@ -504,7 +506,8 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
     setFirstError(null)
   }
 
-  function openNewSession(workspaceId?: string) {
+  function openNewSession(entry: 'top' | 'workspace', workspaceId?: string) {
+    setDraftEntry(entry)
     if (!draftPermission && !firstSend.current) {
       setDefaultPermissionView(null)
       void refreshPermission()
@@ -1363,7 +1366,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
             setScheduleRun({ schedule, navigation: navigation.current, onStarted })
           }} onDialog={setScheduleDialog} onChanged={refreshEditedSchedule} {...scheduleCreateAction} /> : <>
         <SidebarDismiss>
-          <Button className="sidebar-section-action" variant="ghost" aria-label={t('chat.new')} aria-current={showingNewDraft ? 'page' : undefined} onClick={() => openNewSession()}>
+          <Button className="sidebar-section-action" variant="ghost" aria-label={t('chat.new')} aria-current={showingNewDraft && draftEntry === 'top' ? 'page' : undefined} onClick={() => openNewSession('top')}>
             <PlusIcon aria-hidden="true" />
             <span>{t('chat.new')}</span>
           </Button>
@@ -1378,11 +1381,14 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
           <div className="sidebar-workspace-list">
             {workspaceDirectoryFeedback}
             {sessionDirectoryFeedback}
-            {workspaces?.workspaces.map(group => <WorkspaceSessionList key={group.id} workspace={group}
-              sessions={sessions} activeSessionId={sessionId}
-              bound={group.id === workspace?.id} showDraft={showingNewDraft && group.id === draftWorkspace?.id}
-              creating={firstPhase !== null} onNewSession={openNewSession} onOpenSession={id => openSession(id, 'home')}
-              isUnread={isSessionResultUnread} />)}
+            <TooltipProvider delayDuration={350}>
+              {workspaces?.workspaces.map(group => <WorkspaceSessionList key={group.id} workspace={group}
+                sessions={sessions} activeSessionId={sessionId}
+                bound={group.id === workspace?.id} showDraft={showingNewDraft && group.id === draftWorkspace?.id}
+                draftSelected={draftEntry === 'workspace'} creating={firstPhase !== null}
+                onNewSession={id => openNewSession('workspace', id)} onOpenSession={id => openSession(id, 'home')}
+                isUnread={isSessionResultUnread} />)}
+            </TooltipProvider>
           </div>
         </nav>
         </>}

@@ -162,7 +162,7 @@ test('安装回执丢失后在插件旁核对，只读取结果一次提交', as
 
 async function expectCompactDialog(dialog: Locator) {
   await expect(dialog).toHaveCSS('padding', '24px')
-  await expect(dialog).toHaveCSS('border-radius', '24px')
+  await expect(dialog).toHaveCSS('border-radius', '12px')
   const close = dialog.getByRole('button', { name: '关闭', exact: true })
   await expect(close).toHaveAttribute('data-variant', 'ghost')
   await expect(close).toHaveCSS('position', 'absolute')

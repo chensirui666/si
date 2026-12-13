@@ -480,6 +480,7 @@ export const zh = {
   'chat.exportFailed': '导出对话失败',
   'chat.new': '新会话',
   'chat.welcome': '今天想做什么？',
+  'chat.newChatTooltip': '新聊天',
   'chat.create': '新建会话',
   'chat.unsent': '未发送的新会话',
   'chat.showAllSessions': '查看全部',

@@ -12,7 +12,7 @@ export function SelectTrigger({ children, className, variant = 'outline', ...pro
   variant?: 'outline' | 'ghost'
 }) {
   return <SelectPrimitive.Trigger data-slot="select-trigger" data-variant={variant}
-    className={cn(buttonVariants({ variant, size: 'sm' }), 'select-trigger shrink', className)} {...props}>
+    className={cn(buttonVariants({ variant, size: variant === 'ghost' ? 'sm' : 'default' }), 'select-trigger shrink', className)} {...props}>
     {children}
     <SelectPrimitive.Icon asChild><ChevronDownIcon aria-hidden="true" /></SelectPrimitive.Icon>
   </SelectPrimitive.Trigger>

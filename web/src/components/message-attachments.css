@@ -1,11 +1,11 @@
 .attachment-list > .draft-attachment {
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr) 28px;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
   gap: 8px;
   width: min(100%, 240px);
   min-height: 64px;
   padding: 5px 8px 5px 10px;
-  border-radius: var(--feedback-radius, 10px);
+  border-radius: var(--radius-xl);
   background: var(--surface);
 }
 .attachment-list > .draft-attachment[data-status="failed"] {
@@ -18,7 +18,7 @@
   grid-template-columns: 28px minmax(0, 1fr);
   align-items: center;
   gap: 8px;
-  border-radius: 4px;
+  border-radius: var(--radius-lg);
   text-decoration: none;
 }
 .attachment-draft-preview:hover .attachment-draft-name { text-decoration: underline; text-underline-offset: 2px; }
@@ -62,7 +62,7 @@
   min-width: 0;
   height: auto;
   padding: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-lg);
   text-align: start;
   white-space: normal;
 }
@@ -75,8 +75,5 @@
 .attachment-retry:hover .attachment-retry-action { text-decoration: underline; text-underline-offset: 2px; }
 .draft-attachment > .attachment-draft-remove {
   align-self: start;
-  width: 28px;
-  height: 28px;
-  color: var(--secondary-text);
+  color: var(--error);
 }
-.draft-attachment > .attachment-draft-remove svg { width: 14px; height: 14px; }

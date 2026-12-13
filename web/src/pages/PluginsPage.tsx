@@ -122,7 +122,7 @@ function OfficialPluginCatalog({ plugins, busy, onOpen, onToggle, renderFeedback
 export function PluginsSidebar({ plugins, selection, onSelect }: PluginCatalog) {
   const { t, i18n } = useTranslation()
   return <div className="plugins-sidebar">
-    <SidebarDismiss><Button variant={selection.kind === 'catalog' ? 'secondary' : 'ghost'} className="sidebar-section-action"
+    <SidebarDismiss><Button variant="ghost" className="sidebar-section-action"
       aria-current={selection.kind === 'catalog' ? 'page' : undefined} onClick={() => onSelect({ kind: 'catalog' })}>
       <PlugIcon aria-hidden="true" /><span>{t('plugins.catalog')}</span>
     </Button></SidebarDismiss>
@@ -130,7 +130,7 @@ export function PluginsSidebar({ plugins, selection, onSelect }: PluginCatalog) 
       <h2>{t('plugins.installed')}</h2>
       {plugins?.filter(plugin => plugin.installed).map(plugin => {
         const selected = selection.kind === 'official' && selection.id === plugin.id
-        return <SidebarDismiss key={plugin.id}><Button variant={selected ? 'secondary' : 'ghost'} className="plugins-nav-button"
+        return <SidebarDismiss key={plugin.id}><Button variant="ghost" className="plugins-nav-button"
           aria-current={selected ? 'page' : undefined} onClick={() => onSelect({ kind: 'official', id: plugin.id })}>
           <PluginIcon src={plugin.composerIconUrl} fallbackSrc={plugin.logoUrl} /><span>{pluginCopy(plugin, i18n.language).name}</span>
         </Button></SidebarDismiss>

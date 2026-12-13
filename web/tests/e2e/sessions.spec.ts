@@ -78,7 +78,11 @@ test('未发送的新会话共用一份草稿，首次发送使用最后选中�
     if (result.cancelled) throw new Error('第二个测试工作区未选中')
     const workspaceB = result.workspaceId
     await expect(workspace).toHaveText('workspace-b')
-    await page.getByRole('group', { name: 'workspace-a', exact: true }).getByRole('button', { name: '新建会话', exact: true }).click()
+    const groupA = page.getByRole('group', { name: 'workspace-a', exact: true })
+    await groupA.getByRole('button', { name: 'workspace-a', exact: true }).hover()
+    const createInA = groupA.getByRole('button', { name: '新建会话', exact: true })
+    await expect(createInA).toHaveCSS('opacity', '1')
+    await createInA.click()
     await expect(workspace).toHaveText('workspace-a')
     await workspace.click()
     await page.getByRole('option', { name: 'workspace-b', exact: true }).click()
@@ -97,7 +101,7 @@ test('未发送的新会话共用一份草稿，首次发送使用最后选中�
     const response = await receipt
     expect(response.status()).toBe(202)
     const request: StartSessionRequest = response.request().postDataJSON()
-    expect(request).toEqual({ permissionMode: 'normal', workspaceId: workspaceB, clientMessageId: expect.any(String), provider: 'deepseek', modelId: 'deepseek-flash', reasoningEffort: 'high', text: draft })
+    expect(request).toEqual({ permissionMode: 'normal', workspaceId: workspaceB, clientMessageId: expect.any(String), provider: 'deepseek', modelId: 'deepseek-flash', reasoningEffort: 'high', directoryVersion: 1, text: draft })
     const { session }: StartSessionAccepted = await response.json()
     expect(session).toMatchObject({ id: request.clientMessageId, workspaceId: workspaceB, name: '读取 answer.txt 保留原文' })
     expect(await listSessions()).toMatchObject([session])

@@ -22,18 +22,18 @@ body:has(> .chat-file-drop) [popover]:popover-open {
   align-items: center;
   gap: 16px;
   margin-top: -3%;
-  padding-inline: 40px;
+  padding-inline: 24px;
   text-align: center;
 }
 
 .chat-file-drop-title {
-  color: #0f1115;
-  font: 500 20px/28px var(--ui-font);
+  color: var(--foreground);
+  font: var(--type-page-title);
 }
 
 .chat-file-drop-detail {
-  color: #81858c;
-  font: 400 14px/22px var(--ui-font);
+  color: var(--secondary-text);
+  font: var(--type-support);
 }
 
 @keyframes chat-file-drop-in {

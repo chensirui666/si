@@ -9,7 +9,6 @@
 .task-todos-toggle {
   width: 100%;
   justify-content: flex-start;
-  border-radius: 11px;
 }
 
 .task-todos-chevron { margin-inline-start: auto; }

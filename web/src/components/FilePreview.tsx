@@ -110,20 +110,20 @@ function PreviewBody({ file, imageRevision, open, refresh, close, runAction, dia
           onClick={() => setSourceFor({ target, source: true })}>{t('file.source')}</Button>
       </div>}
       <div className="file-preview-actions">
-        {text !== undefined && <CopyMarkdownButton size="icon-xs" label={t('file.copy')} markdown={text} getElements={() => []} />}
+        {text !== undefined && <CopyMarkdownButton label={t('file.copy')} markdown={text} getElements={() => []} />}
         {metadata?.desktopAvailable &&
-          <Button type="button" size="icon-xs" variant="ghost" title={t('file.openDefault')} aria-label={t('file.openDefault')}
+          <Button type="button" size="icon-sm" variant="ghost" title={t('file.openDefault')} aria-label={t('file.openDefault')}
             onClick={() => { void runAction('open') }}><ExternalLinkIcon aria-hidden="true" /></Button>}
         {metadata?.desktopAvailable !== false &&
-          <Button type="button" size="icon-xs" variant="ghost" title={t('file.reveal')} aria-label={t('file.reveal')}
+          <Button type="button" size="icon-sm" variant="ghost" title={t('file.reveal')} aria-label={t('file.reveal')}
             onClick={() => { void runAction('reveal') }}><FolderOpenIcon aria-hidden="true" /></Button>}
-        <Button type="button" size="icon-xs" variant="ghost" title={t('file.refresh')} aria-label={t('file.refresh')}
+        <Button type="button" size="icon-sm" variant="ghost" title={t('file.refresh')} aria-label={t('file.refresh')}
           onClick={refresh}><RefreshCwIcon aria-hidden="true" /></Button>
-        {metadata && <Button asChild size="icon-xs" variant="ghost">
+        {metadata && <Button asChild size="icon-sm" variant="ghost">
           <a href={sessionFileUrl(sessionId, 'download', target.path)} download={name} title={t('file.download')}
             aria-label={t('file.download')}><DownloadIcon aria-hidden="true" /></a>
         </Button>}
-        <Button type="button" size="icon-xs" variant="ghost" title={t('common.close')} aria-label={t('common.close')}
+        <Button type="button" size="icon-sm" variant="ghost" title={t('common.close')} aria-label={t('common.close')}
           onClick={() => close()}><XIcon aria-hidden="true" /></Button>
       </div>
     </header>

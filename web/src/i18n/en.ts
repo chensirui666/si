@@ -478,6 +478,7 @@ export const en = {
   'chat.exportFailed': 'Chat export failed',
   'chat.new': 'New chat',
   'chat.welcome': 'What are we working on today?',
+  'chat.newChatTooltip': 'New chat',
   'chat.create': 'Create chat',
   'chat.unsent': 'Unsent new chat',
   'chat.showAllSessions': 'Show all',

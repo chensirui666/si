@@ -2,7 +2,7 @@
   flex: none;
   min-width: 0;
   border: 1px solid var(--border);
-  border-radius: 28px;
+  border-radius: 20px;
   padding: 16px;
   background: var(--background);
   box-shadow: 0 2px 12px 0 rgba(0, 0, 0, 0.04);
@@ -26,7 +26,7 @@
 .composer-quote {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   margin-block-end: 8px;
   padding-block-end: 4px;
   color: var(--secondary-text);
@@ -54,18 +54,17 @@
   font: var(--type-support);
   background: var(--background);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: 0 4px 12px rgb(0 0 0 / 12%);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-overlay);
 }
 
-.composer-actions { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
+.composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .composer-tools, .composer-trailing { display: flex; align-items: center; }
 .composer-tools { gap: 4px; }
-.composer-trailing { min-width: 0; gap: 6px; margin-inline-start: auto; }
+.composer-trailing { min-width: 0; gap: 8px; margin-inline-start: auto; }
 
 .message-input :is(.composer-add-trigger, .composer-permission, .composer-model) {
   height: 32px;
-  border-radius: 8px;
 }
 .message-input .composer-add-trigger {
   width: 32px;
@@ -73,15 +72,14 @@
   border-radius: 50%;
   color: var(--secondary-text);
 }
-.message-input .composer-add-trigger svg { width: 18px; height: 18px; }
 .message-input .composer-model { padding-inline: 8px; }
 .message-input .composer-model-controls > button:first-child { flex-shrink: 1; }
+.message-input .composer-model-controls > .select-trigger { flex: none; max-width: 45%; }
 
 .send-button {
   width: 36px;
   height: 36px;
   padding: 0;
-  border-radius: 8px;
   transition: none;
 }
 .send-button svg { width: 16px; height: 16px; }
@@ -96,12 +94,8 @@
   .composer-quote [data-slot="button"] { height: 44px; }
   .composer-quote [data-size="icon-sm"] { width: 44px; }
 }
-@media (max-width: 360px) {
-  .composer-actions { flex-wrap: wrap; }
-  .composer-tools { flex-basis: 100%; }
-}
-@media (max-height: 500px) {
-  .message-editor { max-height: clamp(48px, calc(100dvh - 184px), 200px); }
+@media (max-width: 440px) {
+  .message-input .composer-model { gap: 4px; padding-inline: 4px; }
 }
 
 .message-input[hidden], .message-input button[hidden] { display: none; }
@@ -110,7 +104,7 @@
   min-width: 0;
   padding: 3px 8px 3px 12px;
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: var(--radius-xl);
   color: var(--secondary-text);
   font: var(--type-support);
 }

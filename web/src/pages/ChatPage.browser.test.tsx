@@ -196,6 +196,8 @@ test('输入组件发送按钮随空白和有效草稿切换颜色，发送后�
   }
 
   await expectEmptyButton()
+  await expect(send).toHaveCSS('height', '36px')
+  await expect(send).toHaveCSS('border-radius', '8px')
   await expect(send).toHaveText('')
   await expect(send.locator('svg')).toBeVisible()
   await editor.fill('  \n\t  ')
@@ -215,12 +217,12 @@ test('白色页面的正文与输入框同轴，输入框两侧各宽出 16px', 
   const editor = page.getByRole('textbox', { name: '消息', exact: true })
   const list = page.getByRole('region', { name: '消息列表' })
   const composer = page.locator('.message-input')
-  await expect(composer).toHaveCSS('border-radius', '28px')
+  await expect(composer).toHaveCSS('border-radius', '20px')
   const add = composer.getByRole('button', { name: '添加', exact: true })
   await expect(add).toHaveCSS('border-radius', '50%')
   await expect(add).toHaveCSS('width', '32px')
   await expect(add).toHaveCSS('height', '32px')
-  await expect(add.locator('svg')).toHaveCSS('width', '18px')
+  await expect(add.locator('svg')).toHaveCSS('width', '16px')
   const permission = composer.getByRole('combobox', { name: '权限', exact: true })
   await expect(permission).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await expect(permission).toHaveCSS('border-top-width', '0px')
@@ -252,7 +254,7 @@ test('白色页面的正文与输入框同轴，输入框两侧各宽出 16px', 
   expect(composerBox.x + composerBox.width - (listBox.x + listBox.width)).toBeCloseTo(16, 0)
   await expect(list.getByRole('listitem')).toHaveCSS('background-color', 'rgb(247, 247, 245)')
   await expect(list.getByRole('listitem')).toHaveCSS('max-width', '72%')
-  await expect(list.getByRole('listitem')).toHaveCSS('padding', '10px 16px')
+  await expect(list.getByRole('listitem')).toHaveCSS('padding', '16px')
   await page.setViewportSize({ width: 390, height: 700 })
   await expect(add).toHaveCSS('width', '44px')
   await expect(add).toHaveCSS('height', '44px')
@@ -429,7 +431,7 @@ test('消息区键盘焦点使用固定局部标记，滚动和高对比度下�
     taskIcon.boundingBox(),
   ])
   expect(headerBox!.height).toBe(48)
-  expect(toggleBox).toMatchObject({ y: 16, height: 31.5 })
+  expect(toggleBox).toMatchObject({ y: 16, height: 36 })
   expect(homeBox!.y).toBe(60)
   expect(titleBox!.y + titleBox!.height / 2).toBe(headerBox!.y + headerBox!.height / 2)
   expect(iconBox!.y + iconBox!.height / 2).toBe(headerBox!.y + headerBox!.height / 2)
@@ -492,6 +494,40 @@ test('浅色按钮以背景反馈悬停和按下，键盘焦点不叠加外圈',
     await expect(button).toHaveCSS('outline-style', 'none')
     await expect(button).toHaveCSS('box-shadow', 'none')
     expect(await button.evaluate(el => getComputedStyle(el, '::after').opacity)).toBe('0')
+  }
+})
+
+test('按钮各变体在键盘聚焦、悬停、按下和禁用时不出现黑框', async ({ mount, page }) => {
+  await mount(<>
+    <Button>保存</Button>
+    <Button variant="secondary">取消</Button>
+    <Button variant="outline">重试</Button>
+    <Button variant="ghost">更多</Button>
+    <Button variant="destructive">删除</Button>
+    <Button disabled>禁用</Button>
+  </>)
+  const checkFrame = async (button: Locator) => {
+    await expect(button).toHaveCSS('outline-style', 'none')
+    const colors = await button.evaluate(el => {
+      const style = getComputedStyle(el)
+      const borders = ['top', 'right', 'bottom', 'left']
+        .filter(side => style.getPropertyValue(`border-${side}-width`) !== '0px')
+        .map(side => style.getPropertyValue(`border-${side}-color`))
+      return [...borders, ...(style.boxShadow.match(/rgba?\([^)]+\)/g) ?? [])]
+    })
+    for (const color of colors) expect(['rgba(0, 0, 0, 0)', 'rgb(222, 222, 219)']).toContain(color)
+  }
+  for (const button of await page.getByRole('button').all()) {
+    await checkFrame(button)
+    if (await button.isDisabled()) continue
+    await page.keyboard.press('Tab')
+    await expect(button).toBeFocused()
+    await checkFrame(button)
+    await button.hover()
+    await checkFrame(button)
+    await page.mouse.down()
+    await checkFrame(button)
+    await page.mouse.up()
   }
 })
 
@@ -866,7 +902,7 @@ test('侧栏的首页、定时任务和插件同级，切换语言与页面后�
   const section = sidebar.getByRole('combobox', { name: '内容区', exact: true })
   await expect(section).toHaveText('首页')
   await expect(sidebar.getByRole('button', { name: '插件', exact: true })).toHaveCount(0)
-  await expect(section.locator('.sidebar-section-icon')).toHaveCSS('background-color', 'rgb(57, 78, 235)')
+  await expect(section.locator('.sidebar-section-icon')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await section.press('Enter')
   await expect(page.getByRole('option')).toHaveText(['首页', '定时任务', '插件'])
   await expect(page.getByRole('option', { name: '首页', exact: true })).toHaveAttribute('aria-selected', 'true')
@@ -895,12 +931,12 @@ test('侧栏的首页、定时任务和插件同级，切换语言与页面后�
   await englishSection.click()
   const scheduled = page.getByRole('option', { name: 'Scheduled tasks', exact: true })
   await expect(scheduled).toBeEnabled()
-  await expect(scheduled.locator('.sidebar-section-icon')).toHaveCSS('background-color', 'rgb(250, 213, 96)')
+  await expect(scheduled.locator('.sidebar-section-icon')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   const home = page.getByRole('option', { name: 'Home', exact: true })
   const plugins = page.getByRole('option', { name: 'Plugins', exact: true })
   await expect(page.getByRole('option')).toHaveText(['Home', 'Scheduled tasks', 'Plugins'])
-  await expect(home.locator('.sidebar-section-icon')).toHaveCSS('background-color', 'rgb(57, 78, 235)')
-  await expect(plugins.locator('.sidebar-section-icon')).toHaveCSS('background-color', 'rgb(15, 118, 110)')
+  await expect(home.locator('.sidebar-section-icon')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(plugins.locator('.sidebar-section-icon')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await scheduled.click()
   await expect(englishSection).toHaveText('Scheduled tasks')
   const newTaskStyle = await readActionStyle(sidebar.getByRole('button', { name: 'New task', exact: true }))
@@ -908,11 +944,11 @@ test('侧栏的首页、定时任务和插件同级，切换语言与页面后�
   await plugins.click()
   await expect(englishSection).toHaveText('Plugins')
   const pluginIcon = englishSection.locator('.sidebar-section-icon')
-  await expect(pluginIcon).toHaveAttribute('data-tone', 'teal')
-  await expect(pluginIcon).toHaveCSS('background-color', 'rgb(15, 118, 110)')
-  await expect(pluginIcon).toHaveCSS('color', 'rgb(255, 255, 255)')
-  await expect(pluginIcon).toHaveCSS('width', '20px')
-  await expect(pluginIcon).toHaveCSS('border-radius', '5px')
+  await expect(pluginIcon).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(pluginIcon).toHaveCSS('color', 'rgb(26, 26, 26)')
+  await expect(pluginIcon).toHaveCSS('width', '16px')
+  await expect(sidebar).toHaveCSS('background-color', 'rgb(247, 247, 245)')
+  await expect(englishSection).toHaveCSS('height', '32px')
   await expect(pluginIcon.locator('svg.lucide-plug')).toHaveCSS('width', '16px')
   await expect(sidebar.getByRole('navigation', { name: 'Installed', exact: true })).toBeVisible()
   const catalog = sidebar.getByRole('button', { name: 'Official plugins', exact: true })
@@ -930,11 +966,11 @@ test('侧栏的首页、定时任务和插件同级，切换语言与页面后�
   await expect(newChat).toHaveCSS('background-color', 'rgb(240, 240, 238)')
   const newChatStyle = await readActionStyle(newChat)
   expect(newChatStyle).toMatchObject({
-    fontSize: '14px', fontWeight: '400', lineHeight: '20px',
+    fontSize: '14px', fontWeight: '500', lineHeight: '20px', radius: '8px',
     height: '32px', iconWidth: '16px', iconHeight: '16px', iconStroke: 1.5,
   })
   expect(catalogStyle).toEqual(newChatStyle)
-  expect(newTaskStyle).toEqual(newChatStyle)
+  expect(newTaskStyle).toEqual({ ...newChatStyle, fontWeight: '400' })
 })
 
 test('侧栏在桌面及窄屏共用图标与文字对齐线，项目和会话在桌面等高', async ({ mount, page }) => {
@@ -953,7 +989,7 @@ test('侧栏在桌面及窄屏共用图标与文字对齐线，项目和会话�
     const newChat = sidebar.getByRole('button', { name: '新会话', exact: true })
     const conversation = sidebar.getByRole('button', { name: '会话 0', exact: true })
     const settings = sidebar.getByRole('button', { name: '设置', exact: true })
-    const leadingIcons = [home.locator('.sidebar-section-icon svg'), newChat.locator('svg'), project.locator(':scope > svg'), settings.locator('svg')]
+    const leadingIcons = [home.locator('.sidebar-section-icon svg'), newChat.locator('svg'), project.getByRole('button', { name: 'workspace' }).locator('svg'), settings.locator('svg')]
     const trailingIcons = [collapse, home.locator(':scope > svg'), add, projectAdd.locator('svg')]
     for (const icon of [...leadingIcons, ...trailingIcons]) {
       await expect(icon).toHaveCSS('width', '16px')
@@ -977,10 +1013,56 @@ test('侧栏在桌面及窄屏共用图标与文字对齐线，项目和会话�
       await project.hover()
       await expect(projectAdd).toHaveCSS('opacity', '1')
       await home.hover()
-      await projectAdd.focus()
+      await project.getByRole('button', { name: 'workspace' }).press('Tab')
+      await expect(projectAdd).toBeFocused()
       await expect(projectAdd).toHaveCSS('opacity', '1')
     }
   }
+})
+
+test('工作区整行高亮，标题折叠列表，行尾新聊天不单独铺底也不切换折叠状态', async ({ mount, page }) => {
+  await mount(<ChatPageHarness modelConfigured sessions={[sessionA]} />)
+  const row = page.locator('.workspace-row')
+  const title = row.getByRole('button', { name: 'workspace' })
+  const create = row.getByRole('button', { name: '新建会话' })
+  const session = page.getByRole('button', { name: sessionA.name })
+  await session.click()
+  await title.hover()
+  await expect(row).toHaveCSS('background-color', 'rgb(240, 240, 238)')
+  await expect(title).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(create).toHaveCSS('opacity', '1')
+  await title.click()
+  await expect(title).toHaveAttribute('aria-expanded', 'false')
+  await expect(session).toBeHidden()
+  await title.press('Enter')
+  await expect(session).toHaveAttribute('aria-current', 'page')
+  await create.hover()
+  await expect(page.getByRole('tooltip')).toHaveText('新聊天')
+  await expect(page.locator('.workspace-new-chat-tooltip')).toHaveAttribute('data-side', 'right')
+  await expect(row).toHaveCSS('background-color', 'rgb(240, 240, 238)')
+  await expect(create).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await page.mouse.down()
+  await expect(create).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await page.mouse.up()
+  await expect(title).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.getByRole('combobox', { name: '工作区' })).toHaveText('workspace')
+  await page.mouse.move(500, 400)
+  await expect(create).toHaveCSS('opacity', '0')
+  await expect(row).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+})
+
+test('工作区目录不可用时仍可折叠，行尾按钮禁用并提示原因', async ({ mount, page }) => {
+  await page.route('**/api/workspaces', route => route.fulfill({ json: {
+    workspaces: [{ id: 'workspace-1', path: '/tmp/workspace', name: 'workspace', available: false }],
+  } }))
+  await page.route('**/api/sessions', route => route.fulfill({ json: { sessions: [sessionA] } }))
+  await mount(<ChatPageHarness modelConfigured useWorkspaceApi />)
+  const create = page.getByRole('button', { name: '新建会话' })
+  await expect(create).toBeDisabled()
+  await create.hover()
+  await expect(page.getByRole('tooltip')).toHaveText('工作区目录不可用')
+  await page.getByRole('button', { name: 'workspace', exact: true }).click()
+  await expect(page.getByRole('button', { name: sessionA.name })).toBeHidden()
 })
 
 test('侧栏不横滚，收起后保留草稿和容量，展开后可以继续切换会话', async ({ mount, page }) => {
@@ -1026,6 +1108,13 @@ test('侧栏不横滚，收起后保留草稿和容量，展开后可以继续�
   expect((await page.getByRole('heading', { name: longName, exact: true }).boundingBox())!.x).toBeGreaterThanOrEqual(reopenBox.x + reopenBox.width)
   await expect(editor).toHaveText('侧栏收起前的草稿')
   await expect(meter).toBeVisible()
+  await page.setViewportSize({ width: 390, height: 700 })
+  await expect(reopen).toHaveAttribute('aria-haspopup', 'dialog')
+  const title = (await page.getByRole('heading', { name: longName, exact: true }).boundingBox())!
+  const exportButton = (await page.getByRole('button', { name: '导出对话' }).boundingBox())!
+  expect(title.x + title.width).toBeLessThanOrEqual(exportButton.x)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(reopen).not.toHaveAttribute('aria-haspopup', 'dialog')
   await reopen.press('Enter')
   await expect(sidebar.getByRole('button', { name: longName })).toHaveAttribute('aria-current', 'page')
   await sidebar.getByRole('button', { name: '会话 2' }).click()
@@ -1081,13 +1170,13 @@ test('新会话居中，键盘打开草稿，工作区入口共用一份草稿�
   await expect(heading).toHaveCSS('font-weight', '400')
   await expect(workspaceSelect).toHaveCSS('font-size', '13px')
   const composer = page.locator('.message-input')
-  await expect(composer).toHaveCSS('border-radius', '28px')
+  await expect(composer).toHaveCSS('border-radius', '20px')
   await expect(composer).toHaveCSS('background-color', 'rgb(255, 255, 255)')
   const addControl = composer.getByRole('button', { name: '添加', exact: true })
   await expect(addControl).toHaveCSS('width', '32px')
   await expect(addControl).toHaveCSS('height', '32px')
   await expect(addControl).toHaveCSS('border-radius', '50%')
-  await expect(addControl.locator('svg')).toHaveCSS('width', '18px')
+  await expect(addControl.locator('svg')).toHaveCSS('width', '16px')
   await expect(addControl).toHaveCSS('border-top-width', '0px')
   await expect(addControl).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   for (const control of [composer.getByRole('combobox', { name: '权限', exact: true }), model]) {
@@ -1134,7 +1223,14 @@ test('新会话居中，键盘打开草稿，工作区入口共用一份草稿�
   await groupA.getByRole('button', { name: '新建会话', exact: true }).press('Enter')
   await expect(workspaceSelect).toHaveText(workspace.name)
   await expect(groupA.getByRole('button', { name: '未发送的新会话' })).toHaveCount(1)
+  await expect(draftRow).toHaveAttribute('aria-current', 'page')
+  await expect(newSession).not.toHaveAttribute('aria-current')
   await newSession.press('Enter')
+  await expect(newSession).toHaveAttribute('aria-current', 'page')
+  await expect(draftRow).not.toHaveAttribute('aria-current')
+  await draftRow.click()
+  await expect(draftRow).toHaveAttribute('aria-current', 'page')
+  await expect(newSession).not.toHaveAttribute('aria-current')
   await newSession.press('Enter')
   await expect(draftRow).toHaveCount(1)
   await expect(draftRow).toHaveText('新会话')
