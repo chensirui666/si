@@ -32,8 +32,31 @@
       "rules": {
         "eslint/no-debugger": "error",
         "eslint/no-var": "error",
+        "eslint/no-dupe-keys": "error",
+        "eslint/no-duplicate-case": "error",
+        "eslint/no-unreachable": "error",
+        "eslint/eqeqeq": ["error", "smart"],
+        "eslint/prefer-const": "error",
+        "eslint/no-unused-vars": [
+          "error",
+          {
+            "argsIgnorePattern": "^_",
+            "varsIgnorePattern": "^_",
+            "caughtErrorsIgnorePattern": "^_"
+          }
+        ],
+        "eslint/no-async-promise-executor": "error",
         "typescript/await-thenable": "error",
-        "typescript/no-floating-promises": "error"
+        "typescript/no-floating-promises": "error",
+        "typescript/no-explicit-any": "error",
+        "typescript/no-non-null-asserted-optional-chain": "error",
+        "typescript/no-misused-promises": ["error", { "checksVoidReturn": false }],
+        "typescript/only-throw-error": "error",
+        "typescript/switch-exhaustiveness-check": [
+          "error",
+          { "considerDefaultExhaustiveForUnions": true }
+        ],
+        "typescript/no-base-to-string": "error"
       }
     },
     {
@@ -44,7 +67,11 @@
       "files": ["web/src/**/*.{ts,tsx}"],
       "env": { "browser": true },
       "plugins": ["typescript", "react"],
-      "rules": { "react/rules-of-hooks": "error" }
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "error",
+        "react/jsx-key": "error"
+      }
     }
   ]
 }

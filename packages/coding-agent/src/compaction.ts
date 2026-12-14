@@ -437,7 +437,10 @@ export function isCompactionSummaryContext(context: ModelContext): boolean {
 }
 
 function systemPromptText(message: SystemMessage): string {
-  const parts = [message.content]
+  const base = typeof message.content === 'string'
+    ? message.content
+    : message.content.map(block => block.text).join('')
+  const parts = [base]
   for (const text of Object.values(message.sections ?? {})) {
     if (text !== null) parts.push(text)
   }

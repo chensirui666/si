@@ -184,7 +184,8 @@ test('切换文件取消旧请求，整批工具结算只检测一次版本，�
   await page.evaluate(() => {
     const fetchOriginal = window.fetch
     window.fetch = (input, options) => {
-      if (String(input).includes('/content?path=slow.txt')) {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('/content?path=slow.txt')) {
         options?.signal?.addEventListener('abort', () => document.body.setAttribute('data-preview-aborted', 'true'))
       }
       return fetchOriginal(input, options)

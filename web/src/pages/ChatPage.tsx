@@ -468,7 +468,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
     const savedChat = readFirstSend()
     const savedSchedule = readFirstSend('schedule')
     if (savedChat) {
-      const { source, scheduleDraft, ...input } = savedChat
+      const { source: _source, scheduleDraft: _scheduleDraft, ...input } = savedChat
       firstSend.current = { input, revision: draftRevision(newSessionDraft), sending: false }
       setFirstPhase('unconfirmed')
     }
@@ -688,6 +688,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
   }, [invalidateModels, receiveModels, refreshModels])
   useEffect(() => {
     mounted.current = true
+    const activeTimers = timers.current
     void refreshModels()
     void refreshWorkspaces()
     void refreshWebSettings()
@@ -753,8 +754,8 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
       invalidatePermission()
       stop()
       subscription.current = null
-      for (const timer of timers.current) clearTimeout(timer)
-      timers.current.clear()
+      for (const timer of activeTimers) clearTimeout(timer)
+      activeTimers.clear()
     }
   }, [subscribe, refreshModels, refreshWorkspaces, refreshWebSettings, refreshPlugins, invalidateSkills, refreshSessions, refreshSessionDirectory, invalidateModels, invalidateWorkspaces, invalidateWebSettings, invalidateMcpServers, invalidatePluginCatalog, invalidateSessions, refreshPermission, invalidatePermission, updateSubmissions, updateAbort, writeStorage, showExtensionNotices, settlePendingSend, updateSaveNotice, trackConnection])
 

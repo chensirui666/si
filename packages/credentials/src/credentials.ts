@@ -1,10 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { addAbortListener } from 'node:events';
-import { lstat } from 'node:fs/promises';
 import { validateHeaderValue } from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { watchFileChanges } from './watch-file.js';
 import { readCredentialFile, withCredentialFileLock, writeCredentialFile } from './credential-file.js';
 import { CredentialReconfirmationError, normalizeCredentialBaseUrl, validateCredentialEndpoint } from './credential-endpoint.js';

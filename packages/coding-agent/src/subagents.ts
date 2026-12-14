@@ -10,7 +10,7 @@ import { SessionReadError, SessionWriteError, type SessionStore } from './sessio
 import type { SessionSummary } from './sessions.js'
 import { discoverSubagentRoles, resolveSubagentRole } from './subagent-roles.js'
 import type { DelegationDisplay, SubagentArgs, SubagentTask } from './subagent-tools.js'
-import type { Delegation, DelegationItem } from './subagent-types.js'
+import type { Delegation } from './subagent-types.js'
 import type { FinishedBashJob } from './tool-runtime.js'
 import type { SubagentView } from './types.js'
 

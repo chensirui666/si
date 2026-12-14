@@ -238,7 +238,9 @@ it('keeps the original long model ID in the save request and rejects IDs over th
   fill('模型 ID', id)
   click('保存')
   await waitFor(() => expect(onChange).toHaveBeenCalledOnce())
-  expect(JSON.parse(String(fetch.mock.calls[0][1].body)).definition.models[0].id).toBe(id)
+  const requestBody = fetch.mock.calls[0][1].body
+  expect(typeof requestBody).toBe('string')
+  expect(JSON.parse(requestBody as string).definition.models[0].id).toBe(id)
 })
 
 it.each(['p'.repeat(129), 'provider '])('rejects a custom provider ID outside the shared format (%s)', id => {

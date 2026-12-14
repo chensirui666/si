@@ -1345,7 +1345,14 @@ export class WebServer {
     client.on('message', (data, binary) => {
       if (client.readyState !== WebSocket.OPEN) return
       let frame: unknown
-      try { frame = binary ? undefined : JSON.parse(data.toString()) } catch { frame = undefined }
+      try {
+        const text = Buffer.isBuffer(data)
+          ? data.toString('utf8')
+          : Array.isArray(data)
+            ? Buffer.concat(data).toString('utf8')
+            : Buffer.from(data).toString('utf8')
+        frame = binary ? undefined : JSON.parse(text)
+      } catch { frame = undefined }
       if (!validFrame(frame)) { cleanup(); client.close(1008, 'Invalid subscription frame'); return }
       if (frame.type === 'ping') {
         void this.send(client, { type: 'pong', probeId: frame.probeId }).catch(() => { cleanup(); client.terminate() })

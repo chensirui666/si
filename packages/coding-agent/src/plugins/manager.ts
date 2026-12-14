@@ -667,7 +667,7 @@ export class PluginManager {
         if (path) await rm(path, { recursive: true, force: true })
         await finishPackageInstall(this.packageRoot, directory)
       }
-      catch (error) {
+      catch {
         this.retired.add(directory)
         console.error('SI could not clean up an unused plugin package.')
       }

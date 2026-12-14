@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { DownloadIcon, ExternalLinkIcon, FolderOpenIcon, RefreshCwIcon, XIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { sessionFileUrl } from '../chat/client'
-import { fileName, parseFileLink, resolveFileLink, type FileTarget, type OpenFile } from '../chat/deliverables'
+import { fileName, parseFileLink, resolveFileLink, type FileTarget } from '../chat/deliverables'
 import type { FilePreviewController, FilePreviewState } from '../chat/file-preview'
 import { NoticeText } from '../i18n/messages'
 import { Button } from './ui/button'

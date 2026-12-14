@@ -56,6 +56,9 @@ function firstMcpSetup(plugin: PluginView, servers: McpServerView[] | null) {
       case 'authorizing':
         pending = true
         break
+      case 'connected':
+      case 'disabled':
+        break
     }
   }
   if (pending) return 'pending' as const

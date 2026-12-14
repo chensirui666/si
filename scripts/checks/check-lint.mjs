@@ -39,7 +39,7 @@ if (files.length === 0) {
 }
 
 const cli = join(root, 'node_modules/oxlint/bin/oxlint')
-const { status, error, signal } = spawnSync(process.execPath, [cli, ...files], {
+const { status, error, signal } = spawnSync(process.execPath, [cli, ...process.argv.slice(2), ...files], {
   cwd: root,
   stdio: 'inherit',
 })

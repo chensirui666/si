@@ -84,7 +84,7 @@ export async function downloadGithubSubtree(
   }
 
   let index = 0;
-  let failure: unknown;
+  let failure: Error | undefined;
   async function worker() {
     try {
       while (index < files.length) {
@@ -97,7 +97,7 @@ export async function downloadGithubSubtree(
         await writeFile(target, content, { flag: 'wx', mode: file.executable ? 0o700 : 0o600, signal });
       }
     } catch (error) {
-      failure ??= error;
+      failure ??= error instanceof Error ? error : new Error(String(error));
       owner.abort(error);
     }
   }

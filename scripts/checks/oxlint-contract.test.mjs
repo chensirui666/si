@@ -11,7 +11,7 @@ function write(file, contents) {
 }
 
 function lint() {
-  return runFixture(root, process.execPath, ['scripts/checks/check-lint.mjs'])
+  return runFixture(root, process.execPath, ['scripts/checks/check-lint.mjs', '--format', 'unix'])
 }
 
 beforeEach(() => {
@@ -54,7 +54,7 @@ it('uses the real root configuration and only scans the intended TypeScript sour
   write('packages/model/test/probe.ts', 'debugger')
   write('packages/model/dist/probe.ts', 'debugger')
   write('deepseek-harness/packages/model/src/probe.ts', 'debugger')
-  write('web/src/unused.ts', 'const unused = 1; export {}')
+  write('web/src/unused.ts', 'const _ignored = 1; export {}')
   const clean = lint()
   expect(clean.status, clean.output).toBe(0)
 
@@ -63,7 +63,10 @@ it('uses the real root configuration and only scans the intended TypeScript sour
     'var count = 1',
     'debugger',
     'task()',
-    'export async function probe() { await count }',
+    'export async function probe(value: any) {',
+    '  const unused = value',
+    '  if (task()) await count',
+    '}',
   ].join('\n'))
   write('web/src/probe.tsx', [
     'declare function useThing(): void',
@@ -76,7 +79,10 @@ it('uses the real root configuration and only scans the intended TypeScript sour
   expect(result.output).toMatch(/packages[\\/]model[\\/]src[\\/]probe\.ts:2:.*no-var/)
   expect(result.output).toMatch(/packages[\\/]model[\\/]src[\\/]probe\.ts:3:.*no-debugger/)
   expect(result.output).toMatch(/packages[\\/]model[\\/]src[\\/]probe\.ts:4:.*no-floating-promises/)
-  expect(result.output).toMatch(/packages[\\/]model[\\/]src[\\/]probe\.ts:5:.*await-thenable/)
+  expect(result.output).toMatch(/packages[\\/]model[\\/]src[\\/]probe\.ts:5:.*no-explicit-any/)
+  expect(result.output).toMatch(/packages[\\/]model[\\/]src[\\/]probe\.ts:6:.*no-unused-vars/)
+  expect(result.output).toMatch(/packages[\\/]model[\\/]src[\\/]probe\.ts:7:.*no-misused-promises/)
+  expect(result.output).toMatch(/packages[\\/]model[\\/]src[\\/]probe\.ts:7:.*await-thenable/)
   expect(result.output).toMatch(/web[\\/]src[\\/]probe\.tsx:2:.*rules-of-hooks/)
   expect(result.output).toMatch(/web[\\/]src[\\/]probe\.tsx:4:.*no-floating-promises/)
 })
