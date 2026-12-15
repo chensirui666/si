@@ -272,7 +272,7 @@ it.each([false, true])('does not list directories on a direct single-column link
   expect(document.querySelector('.file-tree')).toBeNull()
   const lists = () => fetch.mock.calls.filter(([url]) => url.includes('/list'))
   expect(lists()).toHaveLength(0)
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '显示文件树' })) })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '展开文件树' })) })
   expect(lists()).toHaveLength(1)
 })
 
@@ -283,10 +283,10 @@ it('focuses the hidden tree toggle on files entry and only defers Escape to visi
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '文件' })) })
   screen.getByRole('button', { name: '刷新文件树' }).focus()
   fireEvent.click(screen.getByRole('button', { name: '收起文件树' }))
-  expect(screen.getByRole('button', { name: '显示文件树' })).toHaveFocus()
-  fireEvent.click(screen.getByRole('button', { name: '返回入口页' }))
+  expect(screen.getByRole('button', { name: '展开文件树' })).toHaveFocus()
+  fireEvent.click(screen.getByRole('button', { name: '新建标签页' }))
   fireEvent.click(screen.getByRole('button', { name: '文件' }))
-  const toggle = screen.getByRole('button', { name: '显示文件树' })
+  const toggle = screen.getByRole('button', { name: '展开文件树' })
   expect(toggle).toHaveFocus()
   const menu = screen.getByRole('menu')
   const rects = vi.spyOn(menu, 'getClientRects').mockReturnValue([new DOMRect(0, 0, 100, 100)] as unknown as DOMRectList)
@@ -309,7 +309,143 @@ it('shows a failed desktop open as a local alert and clears it after retry', asy
   fireEvent.click(screen.getByRole('button', { name: '文件' }))
   fireEvent.click(await screen.findByRole('button', { name: 'doc.pdf' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('默认软件未能打开此文件')
-  expect(document.querySelector('.file-preview-empty')).toBeNull()
+  expect(screen.getAllByRole('tab')).toHaveLength(1)
+  expect(screen.getByRole('tab', { name: '打开文件' })).toHaveAttribute('aria-selected', 'true')
   fireEvent.click(screen.getByRole('button', { name: '用默认软件打开' }))
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+})
+
+it('switches tabs by keyboard and keeps each Markdown view and scroll offset across collapse', async () => {
+  const reads: string[] = []
+  vi.stubGlobal('fetch', async (input: string) => {
+    const url = new URL(input, 'http://local.test')
+    const path = url.searchParams.get('path')!
+    if (url.pathname.endsWith('/list')) return Response.json({ path: '/project', truncated: false,
+      entries: ['a.md', 'b.md'].map(name => ({ name, kind: 'file' })) })
+    if (url.pathname.endsWith('/metadata')) return Response.json({
+      path: '/project' + path.slice(1), name: path.slice(2), size: 30, kind: 'markdown',
+      version: '1', desktopAvailable: false, canOpen: false,
+    })
+    reads.push(path)
+    return new Response('# ' + path.slice(2))
+  })
+  const { container } = render(<Browser />)
+  const button = (name: string) => screen.getByRole('button', { name })
+  const tab = (name: string) => screen.getByRole('tab', { name })
+  const body = () => container.querySelector('.file-preview-body')!
+  fireEvent.click(button('Browse'))
+  fireEvent.click(button('文件'))
+  fireEvent.click(await screen.findByRole('button', { name: 'a.md' }))
+  await screen.findByRole('button', { name: '源码' })
+  fireEvent.click(button('源码'))
+  await waitFor(() => expect(body()).toHaveTextContent('# a.md'))
+  fireEvent.scroll(body(), { target: { scrollTop: 85, scrollLeft: 15 } })
+  fireEvent.click(button('展开文件树'))
+  fireEvent.click(button('b.md'))
+  await waitFor(() => expect(body()).toHaveTextContent('b.md'))
+  fireEvent.scroll(body(), { target: { scrollTop: 178 } })
+  expect(screen.getAllByRole('tab')).toHaveLength(2)
+  tab('b.md').focus()
+  fireEvent.keyDown(tab('b.md'), { key: 'ArrowLeft' })
+  expect(tab('a.md')).toHaveFocus()
+  expect(button('源码')).toHaveAttribute('aria-pressed', 'true')
+  expect(body()).toMatchObject({ scrollTop: 85, scrollLeft: 15 })
+  fireEvent.click(button('右侧栏'))
+  await act(async () => { fireEvent.click(button('Browse')) })
+  expect(body()).toMatchObject({ scrollTop: 85, scrollLeft: 15 })
+  fireEvent.click(button('新建标签页'))
+  expect(tab('新标签页')).toHaveAttribute('aria-selected', 'true')
+  fireEvent.click(button('关闭标签页 新标签页'))
+  expect(tab('b.md')).toHaveFocus()
+  expect(button('预览')).toHaveAttribute('aria-pressed', 'true')
+  expect(body()).toMatchObject({ scrollTop: 178, scrollLeft: 0 })
+  fireEvent.click(button('关闭标签页 a.md'))
+  expect(tab('b.md')).toHaveAttribute('aria-selected', 'true')
+  fireEvent.keyDown(tab('b.md'), { key: 'Delete' })
+  expect(container.querySelector('.file-preview-panel')).toBeNull()
+  expect(reads).toEqual(['./a.md', './b.md'])
+})
+
+it('uses a single narrow dialog for tabs, tree and preview and restores all tabs after Escape', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+  mockLineLink()
+  render(<Browser />)
+  const browse = screen.getByText('Browse')
+  fireEvent.click(screen.getByText('Line link'))
+  const dialog = await screen.findByRole('dialog')
+  expect(await within(dialog).findByText('two')).toBeInTheDocument()
+  const tab = within(dialog).getByRole('tab', { selected: true })
+  const panel = within(dialog).getByRole('tabpanel', { name: 'code.txt' })
+  expect(tab).toHaveAttribute('aria-controls', panel.id)
+  expect(panel).toHaveAttribute('aria-labelledby', tab.id)
+  expect(within(dialog).queryByRole('button', { name: '右侧栏' })).toBeNull()
+  fireEvent.click(within(dialog).getByRole('button', { name: '新建标签页' }))
+  await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: '文件' })) })
+  expect(within(dialog).getByRole('navigation')).toBeInTheDocument()
+  await act(async () => { fireEvent.click(within(dialog).getByRole('tab', { name: 'code.txt' })) })
+  expect(screen.getAllByRole('dialog')).toEqual([dialog])
+  expect(within(dialog).queryByRole('navigation')).toBeNull()
+  fireEvent.keyDown(dialog, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await act(async () => { fireEvent.click(browse) })
+  expect(screen.getAllByRole('tab')).toHaveLength(2)
+  expect(screen.getByRole('tab', { selected: true })).toHaveAccessibleName('code.txt')
+  fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('waits for the new source before jumping and preserves subsequent manual scrolling', async () => {
+  let version = 1
+  let finish!: (response: Response) => void
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.includes('/metadata')) return Response.json({ name: 'code.txt', path: '/project/code.txt',
+      version: String(version), kind: 'text', desktopAvailable: false, canOpen: false, size: 10 })
+    if (version === 2) return new Promise<Response>(resolve => { finish = resolve })
+    return new Response(version === 1 ? 'old' : 'one\ntwo\nthree')
+  })
+  const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
+  try {
+    const { container } = render(<Browser />)
+    const link = screen.getByText('Line link')
+    await act(async () => { fireEvent.click(link) })
+    scroll.mockClear()
+    version = 2
+    await act(async () => { fireEvent.click(link) })
+    expect(scroll).not.toHaveBeenCalled()
+    await act(async () => finish(new Response('one\ntwo')))
+    expect(scroll).toHaveBeenCalledOnce()
+    expect(scroll.mock.contexts[0]).toHaveTextContent('two')
+    fireEvent.scroll(container.querySelector('.file-preview-body')!, { target: { scrollTop: 234 } })
+    version = 3
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: 'code.txt' })) })
+    expect(container.querySelector('.file-preview-body')).toHaveProperty('scrollTop', 234)
+    expect(scroll).toHaveBeenCalledOnce()
+  } finally { scroll.mockRestore() }
+})
+
+it.each(['after scroll', 'before scroll', 'before load'])('restores a tall image when switching %s despite an initial zero offset', async timing => {
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL() { return 'blob:picture' }
+    static revokeObjectURL() {}
+  })
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.includes('/list')) return Response.json({ path: '/project', truncated: false, entries: [{ name: 'tall.png', kind: 'file' }] })
+    if (url.includes('/metadata')) return Response.json({ name: 'tall.png', path: '/project/tall.png',
+      version: '1', kind: 'image', desktopAvailable: false, canOpen: false, size: 10 })
+    return new Response('picture')
+  })
+  const { container } = render(<Browser />)
+  const body = () => container.querySelector('.file-preview-body')!
+  fireEvent.click(screen.getByText('Browse'))
+  fireEvent.click(screen.getByRole('button', { name: '文件' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'tall.png' }))
+  const image = await screen.findByRole('img', { name: 'tall.png' })
+  if (timing !== 'before load') fireEvent.load(image)
+  body().scrollTop = 710
+  if (timing === 'after scroll') fireEvent.scroll(body())
+  fireEvent.click(screen.getByRole('button', { name: '新建标签页' }))
+  await act(async () => { fireEvent.click(screen.getByRole('tab', { name: 'tall.png' })) })
+  fireEvent.scroll(body(), { target: { scrollTop: 0 } })
+  fireEvent.load(screen.getByRole('img', { name: 'tall.png' }))
+  expect(body()).toHaveProperty('scrollTop', 710)
 })

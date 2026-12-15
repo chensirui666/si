@@ -71,17 +71,24 @@
   border: 1px solid var(--border);
 }
 
-.chat-page[data-new-session] .chat-header { justify-content: flex-end; box-shadow: none; }
+.chat-page[data-new-session] .chat-header { justify-content: flex-end; }
 .file-panel-controls {
-  display: flex; align-items: center; justify-content: end; gap: 8px; padding: 4px 8px;
-  color: var(--secondary-text);
+  display: flex; flex: none; align-items: center; gap: 4px; padding-inline: 8px var(--sidebar-inset, 12px);
+  height: var(--chat-header-height, 48px); box-shadow: inset 0 -1px var(--border); color: var(--secondary-text);
 }
-.file-panel-controls > button:first-child:not(:only-child) { margin-inline-end: auto; }
+.file-panel-controls > button:last-child { margin-inline-start: auto; }
+.file-tabs { display: flex; min-width: 0; align-items: center; position: relative; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.file-tab { display: flex; align-items: center; flex: none; max-width: 196px; border-radius: var(--radius-lg); }
+.file-tab[data-active] { background: var(--interaction); color: var(--foreground); }
+.file-tab[data-active] [role="tab"] { font-weight: 500; }
+.file-tab [role="tab"] { flex: 1; min-width: 0; gap: 4px; padding-inline-end: 4px; }
+.file-tab > button:last-child { color: var(--secondary-text); }
 .file-panel-home { display: grid; flex: 1; place-items: center; padding-bottom: 40px; }
 .file-panel-home > button {
   flex-direction: column; align-items: start; width: 144px; height: 92px; padding: 16px;
   border-radius: 12px; font: var(--type-control);
 }
+.file-preview-surface > .file-preview-empty { flex: 1; min-height: 0; overflow: auto; }
 .file-preview-empty {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   min-height: 100%; gap: 8px; padding: 24px; text-align: center; color: var(--secondary-text); font: var(--type-support);
@@ -122,14 +129,16 @@
   flex: 0 0 var(--file-tree-width); border-inline-start: 1px solid var(--border);
 }
 .file-preview-surface { container-type: inline-size; position: relative; }
-.file-preview-header { flex-direction: row; flex-wrap: nowrap; align-items: center; }
+.file-preview-header { justify-content: flex-end; }
+.file-preview-tools { display: flex; flex: 1; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .file-preview-path, .file-preview-toolbar, .file-preview-directory, .file-preview-heading {
   display: flex; align-items: center; min-width: 0; gap: 4px;
 }
-.file-preview-path { flex: 1 1 0; overflow: hidden; }
+.file-preview-path { flex: 1 0 128px; overflow: hidden; }
 .file-preview-heading {
-  flex: 0 1 auto; max-width: 100%; margin: 0; font: var(--type-support); font-weight: 600;
+  flex: none; max-width: 100%; margin: 0; font: var(--type-support); font-weight: 600;
 }
+.file-preview-directory + .file-preview-heading { max-width: calc(100% - 28px); }
 .file-preview-heading:focus { outline: none; }
 .file-preview-directory { flex: 0 1 auto; overflow-x: auto; scrollbar-width: none; color: var(--secondary-text); }
 .file-preview-directory button { padding-inline: 4px; flex: none; }
@@ -138,13 +147,17 @@
 .file-preview-modes { padding: 2px; border-radius: var(--radius-lg); background: var(--surface); }
 .file-preview-modes > button[aria-pressed="true"] { font-weight: 500; }
 .file-preview-modes > button[aria-pressed="false"] { color: var(--secondary-text); }
+@container (max-width: 460px) {
+  .file-preview-directory button { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .file-preview-modes > button { padding-inline: 4px; }
+}
 .file-preview-body > .region-feedback { min-height: 100%; }
 .file-preview-actions { margin-inline-start: auto; }
-@container (width < 340px) {
-  .file-preview-header { flex-direction: column; align-items: stretch; }
-  .file-preview-path { flex: none; min-height: 32px; }
-  .file-preview-toolbar { margin-inline-start: 0; flex-wrap: wrap; }
-  .file-preview-actions { flex-wrap: wrap; }
+@media (pointer: coarse) {
+  .file-preview-header, .file-tree > header { padding-block: 0; border: none; box-shadow: inset 0 -1px var(--border); }
+  .file-preview-modes { padding-block: 0; }
+  .file-preview-panel > .file-panel-controls, .file-preview-panel .file-preview-header { padding-inline-start: 24px; }
+  .file-browser[data-split] .file-preview-header { padding-inline-end: 24px; }
 }
 .file-preview-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; outline: none; }
 .file-preview-body > .markdown-text {

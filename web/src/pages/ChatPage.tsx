@@ -1479,6 +1479,8 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
       </main>}
       <div className="chat-workspace" hidden={restoringHome || section === 'plugins' || section === 'scheduled' && !showingScheduledChat}>
       <div className="chat-page" data-new-session={isNew || undefined} data-connection={state.connection} data-session-id={sessionId ?? undefined}>
+      <div className="chat-view">
+      <div className="chat-main-frame">
       {(!isNew || fileScope) && <header className="chat-header">
         {!isNew && <h1 title={session?.name}>{session?.name || t('chat.title')}</h1>}
         <div className="chat-header-controls">
@@ -1486,13 +1488,11 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
           {sessionId && <SessionExport key={sessionId} sessionId={sessionId} />}
           {sessionId && <BackgroundTasks sessionId={sessionId} subagents={state.snapshot?.subagents}
             stopDisabled={state.connection !== 'ready' || stopPending} onSync={() => syncConversation(sessionId)} />}
-          {fileScope && <Button type="button" variant="ghost" size="icon"
+          {fileScope && !filePreview.panelOpen && <Button ref={filePreview.panelButton} type="button" variant="ghost" size="icon"
             aria-label={t('file.panel')} title={t('file.panel')} aria-expanded={filePreview.panelOpen}
             onClick={event => filePreview.togglePanel(event.currentTarget)}><PanelRightIcon aria-hidden="true" /></Button>}
         </div>
       </header>}
-      <div className="chat-view">
-      <div className="chat-main-frame">
       {section === 'home' && isNew && <NewChatParticles />}
       <main ref={scrollRef} className="chat-main" onScroll={updatePosition}>
         {!sidebarOpen && section === 'home' && !restoringHome && (workspaceDirectoryFeedback || sessionDirectoryFeedback) && <div className="chat-directory-feedback">

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, RefreshCwIcon } from 'lucide-react'
+import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, PanelRightCloseIcon, RefreshCwIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { Directories } from '../chat/file-directories'
 import type { FilePreviewController } from '../chat/file-preview'
@@ -66,12 +66,16 @@ export function FileTree({ controller, workspace }: { controller: FilePreviewCon
   const heading = useRef<HTMLHeadingElement>(null)
   const { directories, treeFirst, file } = controller
   const focusTree = treeFirst || !file
-  useEffect(() => { if (focusTree) heading.current?.focus({ preventScroll: true }) }, [focusTree])
+  useEffect(() => {
+    if (focusTree && !document.activeElement?.closest('.file-tabs')) heading.current?.focus({ preventScroll: true })
+  }, [focusTree])
   return <nav className="file-tree" aria-label={t('file.project')}>
     <header>
       <h2 ref={heading} tabIndex={-1} title={workspace}>{workspace?.split('/').at(-1) || t('file.project')}</h2>
       <Button type="button" size="icon-sm" variant="ghost" aria-label={t('file.refreshTree')} title={t('file.refreshTree')}
         onClick={directories.refresh}><RefreshCwIcon aria-hidden="true" /></Button>
+      <Button type="button" size="icon-sm" variant="ghost" aria-label={t('file.hideTree')} title={t('file.hideTree')}
+        onClick={controller.hideTree}><PanelRightCloseIcon aria-hidden="true" /></Button>
     </header>
     <div className="file-tree-list"><Branch controller={controller} path="." /></div>
   </nav>

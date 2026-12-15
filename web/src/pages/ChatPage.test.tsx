@@ -1020,9 +1020,47 @@ it('新会话跨高亮片段引用后按原草稿清空，并在正式会话重�
     expect(content.mock.calls.map(call => call[0])).toEqual(['workspace:workspace-1', 'session:' + sessions[0].id])
     expect(document.querySelector('.file-preview-code')).toHaveTextContent('const answer = 42')
     expect(files.mock.calls.map(call => call[0])).toEqual(['workspace:workspace-1'])
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '显示文件树' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '展开文件树' })) })
     expect(files.mock.calls.map(call => call[0])).toEqual(['workspace:workspace-1', 'session:' + sessions[0].id])
   } finally {
     for (const mock of [files, metadata, content, rects, bounds]) mock.mockRestore()
   }
+})
+
+it('聊天与文件面板各有顶栏，收起或关闭末页后开关回到聊天区', async () => {
+  const source = controlled()
+  const { container } = render(<ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe}
+    getModels={async () => configured} getDefaultPermission={async () => 'normal'} />)
+  await act(async () => { source.emit({ ...idle, snapshot: empty }) })
+  const toggle = () => screen.getByRole('button', { name: '右侧栏' })
+  const header = container.querySelector<HTMLElement>('.chat-view > .chat-main-frame > .chat-header')!
+  expect(header).toContainElement(await screen.findByRole('button', { name: '右侧栏' }))
+  fireEvent.click(toggle())
+  const bar = container.querySelector('.chat-view > .file-preview-panel > .file-panel-controls')
+  expect(bar).toContainElement(toggle())
+  expect(header).not.toContainElement(toggle())
+  for (const name of ['导出对话', '任务']) expect(within(header).getByRole('button', { name })).toHaveTextContent('')
+  fireEvent.click(screen.getByRole('button', { name: '新建标签页' }))
+  expect(screen.getAllByRole('tab')).toHaveLength(2)
+  const jobs = vi.spyOn(client, 'getBashJobs').mockResolvedValue([])
+  try {
+    const tasks = within(header).getByRole('button', { name: '任务' })
+    await act(async () => { fireEvent.click(tasks) })
+    const tab = screen.getByRole('tab', { selected: true })
+    tab.focus()
+    fireEvent.keyDown(tab, { key: 'Escape' })
+    expect(tasks).toHaveAttribute('aria-expanded', 'false')
+    expect(tasks).toHaveFocus()
+    expect(tab).toBeInTheDocument()
+  } finally { jobs.mockRestore() }
+  fireEvent.keyDown(toggle(), { key: 'Escape' })
+  await waitFor(() => expect(toggle()).toHaveFocus())
+  expect(header).toContainElement(toggle())
+  fireEvent.click(toggle())
+  expect(screen.getAllByRole('tab')).toHaveLength(2)
+  fireEvent.click(screen.getAllByRole('button', { name: '关闭标签页 新标签页' })[1])
+  fireEvent.click(screen.getByRole('button', { name: '关闭标签页 新标签页' }))
+  expect(header).toContainElement(toggle())
+  fireEvent.click(toggle())
+  expect(screen.getAllByRole('tab')).toHaveLength(1)
 })

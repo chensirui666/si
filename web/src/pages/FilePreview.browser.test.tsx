@@ -62,7 +62,7 @@ async function mockFiles(page: Page) {
     if (name === 'elsewhere.txt') return route.fulfill({ status: 403, json: { code: 'outside_workspace' } })
     if (action === 'list') {
       const folders = path === '.' ? ['.cache', '.git', 'src'] : []
-      const items = path === '.' ? ['.DS_Store', 'handout.pdf', 'index.html', 'icon.svg', 'raw.unknown', 'long.ts', 'guide.mdx'] : path === './.cache' ? [] : ['App.tsx']
+      const items = path === '.' ? ['.DS_Store', 'handout.pdf', 'index.html', 'icon.svg', 'raw.unknown', 'long.ts', 'guide.mdx', 'AGENTS.md'] : path === './.cache' ? [] : ['App.tsx']
       return route.fulfill({ json: { path: path === '.' ? workspace : workspace + path.slice(1), truncated: false,
         entries: [...folders.map(name => ({ name, kind: 'directory' })), ...items.map(name => ({ name, kind: 'file' }))] } })
     }
@@ -81,10 +81,10 @@ async function mockFiles(page: Page) {
       if (name === 'slow.txt') await slow
       const sources: Record<string, string> = {
         'index.html': '<main>hello</main>', 'App.tsx': 'const App = <div />', 'icon.svg': '<svg width="12"/>',
-        'long.ts': 'const x = ' + 'x'.repeat(1001), 'guide.mdx': '# Guide\n\n<Test />', 'raw.unknown': 'const x = 42',
+        'long.ts': 'const x = ' + 'x'.repeat(1001), 'guide.mdx': '# Guide\n\n<Test />' + '\n\nParagraph'.repeat(80), 'raw.unknown': 'const x = 42',
       }
       if (sources[name]) return route.fulfill({ contentType: 'text/plain', body: sources[name] })
-      const body = name === 'report.md' ? `# 报告第 ${reportVersion} 版\n\n![附图](assets/chart.png)`
+      const body = name === 'report.md' ? `# 报告第 ${reportVersion} 版\n\n![附图](assets/chart.png)` + '\n\n正文'.repeat(80)
         : Array.from({ length: 35 }, (_, i) => `line ${i + 1}`).join('\n')
       return route.fulfill({ contentType: 'text/plain; charset=utf-8', body }).catch(() => {})
     }
@@ -124,7 +124,7 @@ test('交付卡片、Markdown、反引号、工具和编辑汇总经同一入口
   }
 
   const preview = page.getByRole('complementary', { name: '文件预览' })
-  const close = () => preview.getByRole('button', { name: '关闭' }).click()
+  const close = () => preview.getByRole('button', { name: '右侧栏' }).click()
   await cards.getByRole('button', { name: /report\.md/ }).click()
   await expect(preview.getByRole('heading', { name: '报告第 1 版' })).toBeVisible()
   await expect(preview.locator('.file-preview-directory')).toHaveText('workspace › docs ›')
@@ -144,10 +144,12 @@ test('交付卡片、Markdown、反引号、工具和编辑汇总经同一入口
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('# 报告第 1 版')
   await close()
   await page.getByRole('link', { name: '查看报告' }).click()
-  await expect(preview.getByText('报告第 1 版')).toBeVisible()
+  await expect(preview.locator('.file-preview-code')).toContainText('# 报告第 1 版')
+  await expect(preview.getByRole('tab')).toHaveCount(1)
   await close()
   await page.locator('.file-code-link').getByText('report.md').click()
-  await expect(preview.getByText('报告第 1 版')).toBeVisible()
+  await expect(preview.locator('.file-preview-code')).toContainText('# 报告第 1 版')
+  await expect(preview.getByRole('tab')).toHaveCount(1)
   await close()
   await page.getByRole('link', { name: '代码范围' }).click()
   await expect(preview.locator('.file-preview-code mark span').first()).toBeVisible()
@@ -173,7 +175,7 @@ test('交付卡片、Markdown、反引号、工具和编辑汇总经同一入口
   await expect(preview.getByRole('heading', { name: 'unique.ts' })).toBeVisible()
 })
 
-test('外部格式走本机打开，缺失和拦截保留定位及刷新操作', async ({ mount, page }) => {
+test('外部格式走本机打开，失败保留原标签及定位操作', async ({ mount, page }) => {
   const files = await mockFiles(page)
   await mount(<ChatPageHarness modelConfigured />)
   await publish(page, conversation())
@@ -193,7 +195,9 @@ test('外部格式走本机打开，缺失和拦截保留定位及刷新操作',
   await expect(preview.getByText('找不到此文件。')).toBeVisible()
   await expect(preview.getByRole('button', { name: '刷新文件', exact: true })).toBeEnabled()
   await page.getByRole('link', { name: '拦截' }).click()
-  await expect(preview.locator('.file-preview-empty')).toContainText('此文件无法用默认软件打开')
+  await expect(preview.getByRole('alert')).toContainText('此文件无法用默认软件打开')
+  await expect(preview.getByRole('tab', { selected: true })).toHaveText(/missing.txt/)
+  await expect(preview.getByRole('tab')).toHaveCount(2)
   await preview.getByRole('button', { name: '在 Finder 中显示' }).click()
   await expect.poll(() => files.calls).toContainEqual({ action: 'reveal', path: 'blocked.pdf' })
 })
@@ -235,11 +239,19 @@ test('切换文件取消旧请求，整批工具结算只检测一次版本，�
   await expect(embeddedImage).not.toHaveAttribute('src', previousUrl!)
   await expect(page.getByRole('heading', { name: '报告第 2 版' })).toBeVisible()
 
-  await page.getByRole('complementary', { name: '文件预览' }).getByRole('button', { name: '关闭' }).click()
+  await page.getByRole('complementary', { name: '文件预览' }).getByRole('button', { name: '右侧栏' }).click()
   await page.setViewportSize({ width: 420, height: 750 })
   await report.click()
   const dialog = page.getByRole('dialog', { name: 'report.md' })
   await expect(dialog.getByRole('heading', { name: '报告第 2 版' })).toBeVisible()
+  const dismiss = dialog.getByRole('button', { name: '关闭', exact: true })
+  await expect(dismiss.locator('svg')).toHaveClass(/lucide-x/)
+  await expect(dialog.getByRole('button', { name: '右侧栏' })).toHaveCount(0)
+  await dismiss.click()
+  await expect(dialog).toHaveCount(0)
+  await expect(report).toBeFocused()
+  await report.click()
+  await expect(dialog).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   await expect(report).toBeFocused()
@@ -263,16 +275,16 @@ test('按需展开文件树，宽面板并排，窄面板和对话框切换，�
   await expect(tree.getByText('.DS_Store')).toBeVisible()
   expect(files.calls.filter(call => call.action === 'list')).toEqual([{ path: '.', action: 'list' }])
   await page.getByRole('button', { name: '收起文件树' }).click()
-  await page.getByRole('button', { name: '返回入口页' }).click()
+  await page.getByRole('button', { name: '新建标签页' }).click()
   await browse.press('Enter')
-  const showTree = page.getByRole('button', { name: '显示文件树' })
+  const showTree = page.getByRole('button', { name: '展开文件树' })
   await expect(showTree).toBeFocused()
   await showTree.click()
   await tree.getByText('.cache').click()
   await expect(tree.locator('ul ul')).toBeEmpty()
   await tree.getByText('.DS_Store').click()
   await expect(page.getByText('暂不支持预览此文件')).toBeVisible()
-  await page.getByRole('button', { name: '返回入口页' }).click()
+  await page.getByRole('button', { name: '新建标签页' }).click()
   await expect(browse).toBeVisible()
   await browse.click()
   await expect(tree.getByRole('button', { name: '.cache' })).toHaveAttribute('aria-expanded', 'true')
@@ -302,6 +314,12 @@ test('按需展开文件树，宽面板并排，窄面板和对话框切换，�
     await expect.poll(() => files.calls).toContainEqual({ path: './' + name, action: 'open' })
   }
   await page.setViewportSize({ width: 1440, height: 900 })
+  await tree.getByText('AGENTS.md').click()
+  await expect(preview.getByRole('button', { name: '复制文件文本' })).toBeVisible()
+  const filename = preview.locator('.file-preview-heading > span:last-child')
+  await expect(filename).toHaveText('AGENTS.md')
+  expect(await filename.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+  await expect(preview.getByRole('button', { name: 'workspace' })).toBeVisible()
   await tree.getByText('guide.mdx').click()
   await expect(preview.getByRole('heading', { name: 'Guide', exact: true })).toBeVisible()
   await expect(preview.locator('.file-preview-header')).toHaveCSS('height', '44px')
@@ -318,15 +336,18 @@ test('按需展开文件树，宽面板并排，窄面板和对话框切换，�
   await expect(tree).toBeVisible()
   await page.setViewportSize({ width: 1024, height: 780 })
   await expect(tree).toBeHidden()
-  await page.getByRole('button', { name: '显示文件树' }).click()
+  await page.getByRole('button', { name: '展开文件树' }).click()
   await expect(preview).toBeHidden()
   await tree.getByText('App.tsx').click()
   await expect(code.locator('span').first()).toBeVisible()
   await page.setViewportSize({ width: 420, height: 750 })
   const dialog = page.getByRole('dialog')
   await expect(dialog).toHaveCount(1)
-  await dialog.getByRole('button', { name: '显示文件树' }).click()
-  await dialog.getByText('index.html', { exact: true }).click()
+  await dialog.getByRole('button', { name: '新建标签页' }).click()
+  await expect(dialog.getByRole('button', { name: '文件', exact: true })).toBeVisible()
+  await dialog.getByRole('tab', { name: 'App.tsx' }).click()
+  await dialog.getByRole('button', { name: '展开文件树' }).click()
+  await tree.getByText('index.html', { exact: true }).click()
   await dialog.getByRole('button', { name: 'workspace' }).click()
   await expect(page.getByRole('menu')).toBeVisible()
   await page.keyboard.press('Escape')
@@ -474,4 +495,161 @@ test('三条分隔线各自调宽、复位并在窗口临时变窄后恢复偏�
   await expect(tree).toHaveCount(0)
   await page.getByRole('button', { name: '收起侧边栏' }).click()
   await expect(left).toHaveCount(0)
+})
+
+test('单击文件独立开页，按路径切回，保留各自的模式与位置，最后一页关闭时收起', async ({ mount, page }) => {
+  const files = await mockFiles(page)
+  await page.setViewportSize({ width: 1600, height: 800 })
+  await mount(<ChatPageHarness modelConfigured />)
+  await publish(page, conversation())
+  const toggle = page.getByRole('button', { name: '右侧栏' })
+  const panel = page.locator('.file-preview-panel')
+  const tree = panel.locator('.file-tree')
+  const tabs = panel.getByRole('tab')
+  const body = panel.locator('.file-preview-body')
+  const scroll = async (top: number) => {
+    await body.evaluate((node, value) => { node.scrollTop = value }, top)
+    await expect.poll(() => body.evaluate(node => node.scrollTop)).toBe(top)
+  }
+  const active = panel.getByRole('tab', { selected: true })
+  await toggle.click()
+  await panel.getByRole('button', { name: '文件', exact: true }).click()
+  await tree.getByText('guide.mdx').click()
+  await expect(tabs).toHaveCount(1)
+  await expect(body.getByRole('heading', { name: 'Guide' })).toBeVisible()
+  await scroll(210)
+  await page.getByRole('link', { name: '查看报告' }).click()
+  await expect(tabs).toHaveCount(2)
+  await panel.getByRole('button', { name: '源码' }).click()
+  await expect(body.locator('code')).toContainText('# 报告')
+  await scroll(405)
+  await tree.getByText('guide.mdx').click()
+  await expect(active).toHaveAccessibleName('guide.mdx')
+  const content = panel.getByRole('tabpanel', { name: 'guide.mdx' })
+  await expect(content).toHaveAttribute('aria-labelledby', (await active.getAttribute('id'))!)
+  await expect(active).toHaveAttribute('aria-controls', (await content.getAttribute('id'))!)
+  await expect(panel.getByRole('button', { name: '预览', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(body).toHaveJSProperty('scrollTop', 210)
+  await page.locator('.file-code-link').getByText('report.md').click()
+  await expect(active).toHaveAccessibleName('report.md')
+  await expect(tabs).toHaveCount(2)
+  await expect(body).toHaveJSProperty('scrollTop', 405)
+  await toggle.click()
+  await toggle.click()
+  await expect(body).toHaveJSProperty('scrollTop', 405)
+  await expect(panel.getByRole('button', { name: '源码' })).toHaveAttribute('aria-pressed', 'true')
+  expect(files.calls.filter(call => call.action === 'content' && /\.mdx?$/.test(call.path))).toHaveLength(2)
+  await panel.getByRole('button', { name: '新建标签页' }).click()
+  await expect(tabs).toHaveCount(3)
+  await expect(active).toHaveAccessibleName('新标签页')
+  await panel.getByRole('button', { name: '关闭标签页 新标签页' }).click()
+  await expect(active).toHaveAccessibleName('report.md')
+  await panel.getByRole('button', { name: '关闭标签页 report.md' }).click()
+  await expect(active).toHaveAccessibleName('guide.mdx')
+  await expect(body).toHaveJSProperty('scrollTop', 210)
+  await panel.getByRole('button', { name: '关闭标签页 guide.mdx' }).click()
+  await expect(panel).toHaveCount(0)
+  await toggle.click()
+  await expect(tabs).toHaveCount(1)
+  await expect(active).toHaveAccessibleName('新标签页')
+})
+
+test('元信息逆序返回时按点击顺序建页，路径别名不激活已关闭的标签', async ({ mount, page }) => {
+  await mockFiles(page)
+  await mount(<ChatPageHarness modelConfigured />)
+  await publish(page, conversation())
+  const panel = page.locator('.file-preview-panel')
+  const tabs = panel.getByRole('tab')
+  const report = page.getByRole('link', { name: '查看报告' })
+  const cards = page.getByRole('region', { name: '交付文件' })
+  for (const alias of [false, true]) {
+    let resume!: () => void
+    const pending = new Promise<void>(resolve => { resume = resolve })
+    await page.route('**/files/metadata?*', async route => {
+      await pending
+      await route.fallback()
+    }, { times: 1 })
+    const started = page.waitForRequest('**/files/metadata?*')
+    await report.click()
+    await started
+    if (alias) {
+      await panel.getByRole('button', { name: '关闭标签页 report.md' }).click()
+    } else {
+      await page.getByRole('link', { name: '代码范围' }).click()
+      await expect(panel.getByRole('tab', { selected: true })).toHaveAccessibleName('code.ts')
+    }
+    resume()
+    await expect(tabs).toHaveCount(2)
+    if (!alias) {
+      await expect(tabs.first()).toHaveAccessibleName('report.md')
+      await expect(tabs.last()).toHaveAttribute('aria-selected', 'true')
+      await panel.getByRole('button', { name: '关闭标签页 report.md' }).click()
+      await cards.getByRole('button', { name: /report\.md/ }).click()
+      await expect(panel.getByRole('heading', { name: '报告第 1 版' })).toBeVisible()
+      await panel.getByRole('tab', { name: 'code.ts' }).click()
+      await expect(panel.locator('.file-preview-code')).toBeVisible()
+    }
+  }
+  await expect(panel.getByRole('tabpanel', { name: 'report.md' })).toBeVisible()
+})
+
+test('PDF 首次识别失败后主动重试调用默认软件并移除错误页', async ({ mount, page }) => {
+  const files = await mockFiles(page)
+  await page.route('**/files/metadata?*', route => route.fulfill({ status: 503 }), { times: 1 })
+  await mount(<ChatPageHarness modelConfigured />)
+  await publish(page, conversation())
+  const pdf = page.getByRole('link', { name: 'PDF', exact: true })
+  await pdf.click()
+  await expect(page.getByRole('tab', { name: 'handout.pdf' })).toBeVisible()
+  await pdf.click()
+  await expect.poll(() => files.calls.filter(call => call.action === 'open')).toEqual([{ action: 'open', path: '/tmp/handout.pdf' }])
+  await expect(page.locator('.file-preview-panel')).toHaveCount(0)
+})
+
+test('源码增长后跳转到新行，长图切回后恢复阅读位置', async ({ mount, page }) => {
+  await mockFiles(page)
+  const picture = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 160
+    canvas.height = 2400
+    return canvas.toDataURL().split(',')[1]
+  })
+  let version = 1
+  await page.route('**/files/**', route => {
+    const url = new URL(route.request().url())
+    const path = url.searchParams.get('path')
+    if (path === '/tmp/chart.png' && url.pathname.endsWith('/content')) {
+      return route.fulfill({ contentType: 'image/png', body: Buffer.from(picture, 'base64') })
+    }
+    if (path !== 'code.ts') return route.fallback()
+    if (url.pathname.endsWith('/metadata')) return route.fulfill({ json: {
+      name: path, path: workspace + '/' + path, version: String(version), size: 1024,
+      kind: 'text', desktopAvailable: false, canOpen: false,
+    } })
+    return route.fulfill({ body: version === 1 ? 'short' : Array.from({ length: 160 }, (_, i) => 'line ' + (i + 1)).join('\n') })
+  })
+  await mount(<ChatPageHarness modelConfigured />)
+  const snapshot = conversation()
+  const answer = snapshot.messages.at(-1)!.message
+  if (answer.role === 'assistant') answer.content = [{ type: 'text', text: '[源码](code.ts) [跳转](code.ts#L100)' }]
+  await publish(page, snapshot)
+  const panel = page.locator('.file-preview-panel')
+  const body = panel.locator('.file-preview-body')
+  await page.getByRole('link', { name: '源码' }).click()
+  await expect(body).toContainText('short')
+  version++
+  await page.getByRole('link', { name: '跳转' }).click()
+  await expect(body.locator('.file-preview-code mark')).toHaveText('line 100')
+  await expect(body.locator('.file-preview-code mark')).toBeInViewport()
+  await page.getByRole('region', { name: '交付文件' }).getByRole('button', { name: 'chart.png' }).click()
+  // The previous source also exceeds 2000px while the image request is pending.
+  const imageBody = panel.getByRole('tabpanel', { name: 'chart.png', exact: true }).locator('.file-preview-body')
+  await expect(imageBody.getByRole('img', { name: 'chart.png' })).toHaveJSProperty('naturalHeight', 2400)
+  await expect.poll(() => imageBody.evaluate(node => node.scrollHeight)).toBeGreaterThan(2000)
+  await imageBody.evaluate(node => { node.scrollTop = 710 })
+  await expect(imageBody).toHaveJSProperty('scrollTop', 710)
+  await panel.getByRole('tab', { name: 'code.ts' }).click()
+  await expect(body.locator('.file-preview-code mark')).toHaveText('line 100')
+  await panel.getByRole('tab', { name: 'chart.png' }).click()
+  await expect(imageBody).toHaveJSProperty('scrollTop', 710)
 })

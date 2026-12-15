@@ -414,6 +414,41 @@ test('输入区聚焦、切换和发送后保持弱边界，按钮焦点使用�
   expect(await send.evaluate(el => getComputedStyle(el, '::after').opacity)).toBe('0')
 })
 
+test('展开后聊天顶栏与右侧标签栏齐平，导出和任务留在聊天区', async ({ mount, page }) => {
+  await mount(<ChatPageHarness messages={['已有消息']} modelConfigured />)
+  const header = page.locator('.chat-main-frame > .chat-header')
+  const toggle = header.getByRole('button', { name: '右侧栏' })
+  await toggle.click()
+  const panel = page.locator('.chat-view > .file-preview-panel')
+  const tabs = panel.locator('.file-panel-controls')
+  await expect(toggle).toHaveCount(0)
+  await expect(header.getByRole('button')).toHaveText(['', ''])
+  for (const name of ['任务', '导出对话']) {
+    await expect(header.getByRole('button', { name, exact: true })).toBeVisible()
+    await expect(panel.getByRole('button', { name, exact: true })).toHaveCount(0)
+  }
+  await expect(tabs.getByRole('button', { name: '右侧栏' })).toBeVisible()
+  const chat = (await header.boundingBox())!
+  expect(await tabs.boundingBox()).toMatchObject({ y: 0, height: chat.height, x: chat.x + chat.width })
+  expect(await panel.getByRole('separator').boundingBox()).toMatchObject({ y: 0, height: page.viewportSize()!.height })
+  await header.getByRole('button', { name: '导出对话' }).click()
+  await expect(page.getByRole('menu')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await expect(tabs).toBeVisible()
+  await page.route('**/api/sessions/*/jobs', route => route.fulfill({ json: { sessionId: 'session-a', jobs: [] } }))
+  const tasks = header.getByRole('button', { name: '任务', exact: true })
+  await tasks.click()
+  await expect(page.locator('.background-task-panel')).toBeVisible()
+  await tabs.getByRole('tab', { selected: true }).focus()
+  await page.keyboard.press('Escape')
+  await expect(tasks).toBeFocused()
+  await expect(page.locator('.background-task-panel')).toHaveCount(0)
+  await expect(tabs).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(toggle).toBeFocused()
+})
+
 test('消息区键盘焦点使用固定局部标记，滚动和高对比度下仍可辨认', async ({ mount, page }) => {
   await mount(<ChatPageHarness messages={Array.from({ length: 12 }, (_, i) => `消息 ${i}：${'用于验证滚动。'.repeat(24)}`)} />)
   const list = page.getByRole('region', { name: '消息列表' })

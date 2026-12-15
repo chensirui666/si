@@ -26,7 +26,7 @@ export function FilePreviewPanel({ children, onClose, onWidth }: {
   useLayoutEffect(() => {
     function escape(event: KeyboardEvent) {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
-      const overlays = document.querySelectorAll('[role="menu"], [role="dialog"], [role="listbox"]')
+      const overlays = document.querySelectorAll('[role="menu"], [role="dialog"], [role="listbox"], .background-task-panel')
       for (const overlay of overlays) {
         if (overlay.closest('[hidden], [aria-hidden="true"], [data-state="closed"]')) continue
         if (overlay.getClientRects().length && getComputedStyle(overlay).visibility === 'visible') return
