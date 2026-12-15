@@ -13,11 +13,6 @@ export function invalidFilePath({ key }: Notice) {
 export function useDirectories(scope: FileScope | null) {
   const [cache, setCache] = useState(new Map<string, Directory>())
   const requests = useRef(new Map<string, AbortController>())
-  const reset = useCallback(() => {
-    for (const controller of requests.current.values()) controller.abort()
-    requests.current.clear()
-    setCache(new Map())
-  }, [])
   useLayoutEffect(() => {
     const pending = requests.current
     setCache(new Map())
@@ -62,7 +57,7 @@ export function useDirectories(scope: FileScope | null) {
   function refresh() {
     for (const path of cache.keys()) load(path)
   }
-  return { cache, load, reset, refresh }
+  return { cache, load, refresh }
 }
 
 export type Directories = ReturnType<typeof useDirectories>

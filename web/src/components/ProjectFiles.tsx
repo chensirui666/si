@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, PanelLeftCloseIcon, RefreshCwIcon, XIcon } from 'lucide-react'
+import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, RefreshCwIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { Directories } from '../chat/file-directories'
 import type { FilePreviewController } from '../chat/file-preview'
@@ -17,14 +17,15 @@ function useListing({ cache, load }: Directories, path: string) {
   return value
 }
 
-function DirectoryFeedback({ path, directories }: { path: string; directories: Directories }) {
+function DirectoryFeedback({ path, directories, tree }: { path: string; directories: Directories; tree?: boolean }) {
   const { t } = useTranslation()
   const value = directories.cache.get(path)
-  if (!value || value.loading) return <span className="file-tree-note" role="status">{t('file.loading')}</span>
-  if (value.error) return <RegionFeedback notice={value.error} populated={Boolean(value.listing)} onRetry={() => directories.load(path)} />
-  if (value.listing?.truncated) return <InlineFeedback tone="info" role="status">{t('file.truncated')}</InlineFeedback>
-  if (!value.listing?.entries.length) return <span className="file-tree-note" role="status">{t('file.empty')}</span>
-  return null
+  let feedback
+  if (!value || value.loading) feedback = <span className="file-tree-note" role="status">{t('file.loading')}</span>
+  else if (value.error) feedback = <RegionFeedback notice={value.error} populated={Boolean(value.listing)} onRetry={() => directories.load(path)} />
+  else if (value.listing?.truncated) feedback = <InlineFeedback tone="info" role="status">{t('file.truncated')}</InlineFeedback>
+  else return null
+  return tree ? <li>{feedback}</li> : feedback
 }
 
 function Branch({ controller, path }: { controller: FilePreviewController; path: string }) {
@@ -56,24 +57,21 @@ function Branch({ controller, path }: { controller: FilePreviewController; path:
         </li>
       </Collapsible>
     })}
-    <li><DirectoryFeedback path={path} directories={directories} /></li>
+    <DirectoryFeedback tree path={path} directories={directories} />
   </ul>
 }
 
 export function FileTree({ controller, workspace }: { controller: FilePreviewController; workspace?: string }) {
   const { t } = useTranslation()
   const heading = useRef<HTMLHeadingElement>(null)
-  const { file, directories, treeFirst, hideTree, close } = controller
-  useEffect(() => { if (treeFirst) heading.current?.focus({ preventScroll: true }) }, [treeFirst])
+  const { directories, treeFirst, file } = controller
+  const focusTree = treeFirst || !file
+  useEffect(() => { if (focusTree) heading.current?.focus({ preventScroll: true }) }, [focusTree])
   return <nav className="file-tree" aria-label={t('file.project')}>
     <header>
       <h2 ref={heading} tabIndex={-1} title={workspace}>{workspace?.split('/').at(-1) || t('file.project')}</h2>
       <Button type="button" size="icon-sm" variant="ghost" aria-label={t('file.refreshTree')} title={t('file.refreshTree')}
         onClick={directories.refresh}><RefreshCwIcon aria-hidden="true" /></Button>
-      {file && <Button type="button" size="icon-sm" variant="ghost" aria-label={t('file.hideTree')} title={t('file.hideTree')}
-        onClick={hideTree}><PanelLeftCloseIcon aria-hidden="true" /></Button>}
-      <Button type="button" className="file-tree-close" size="icon-sm" variant="ghost" aria-label={t('common.close')}
-        onClick={() => close()}><XIcon aria-hidden="true" /></Button>
     </header>
     <div className="file-tree-list"><Branch controller={controller} path="." /></div>
   </nav>

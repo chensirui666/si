@@ -996,7 +996,10 @@ it('新会话跨高亮片段引用后按原草稿清空，并在正式会话重�
     render(<ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={async () => configured}
       getDefaultPermission={async () => 'normal'} getSessions={async () => [...sessions]} startSession={startSession} />)
     await act(async () => { source.emit({ ...idle, snapshot: null }) })
-    fireEvent.click(await screen.findByRole('button', { name: '项目文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: '右侧栏' }))
+    expect(files).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: '导出对话' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '文件' }))
     fireEvent.click(await screen.findByRole('button', { name: 'answer.ts' }))
     await waitFor(() => expect(document.querySelectorAll('.file-preview-code span').length).toBeGreaterThan(1))
     const tokens = document.querySelectorAll('.file-preview-code span')
@@ -1015,8 +1018,10 @@ it('新会话跨高亮片段引用后按原草稿清空，并在正式会话重�
     expect(localStorage.getItem(draftKey('new-session'))).toBeNull()
     expect(screen.queryByRole('group', { name: '引用内容' })).toBeNull()
     expect(content.mock.calls.map(call => call[0])).toEqual(['workspace:workspace-1', 'session:' + sessions[0].id])
-    expect(files.mock.calls.map(call => call[0])).toEqual(['workspace:workspace-1', 'session:' + sessions[0].id])
     expect(document.querySelector('.file-preview-code')).toHaveTextContent('const answer = 42')
+    expect(files.mock.calls.map(call => call[0])).toEqual(['workspace:workspace-1'])
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '显示文件树' })) })
+    expect(files.mock.calls.map(call => call[0])).toEqual(['workspace:workspace-1', 'session:' + sessions[0].id])
   } finally {
     for (const mock of [files, metadata, content, rects, bounds]) mock.mockRestore()
   }

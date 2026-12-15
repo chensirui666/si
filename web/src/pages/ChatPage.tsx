@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { errorNotice, NoticeText, noticeSummary, RequestError, writeOutcomeUncertain, type Notice } from '../i18n/messages'
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
-import { CalendarClockIcon, ChevronDownIcon, FolderOpenIcon, FolderPlusIcon, HouseIcon, PlugIcon, PlusIcon, XIcon } from 'lucide-react'
+import { CalendarClockIcon, ChevronDownIcon, FolderOpenIcon, FolderPlusIcon, HouseIcon, PanelRightIcon, PlugIcon, PlusIcon, XIcon } from 'lucide-react'
 import type { ModelDiscovery, ModelSelection } from '@agent-learning/model'
 import type { AbortRequest, AbortResult, ConversationSnapshot, ExtensionNotice, PermissionMode, PluginView, ScheduleView, SessionSummary, StartSessionResult, StartSessionRequest, SubmitMessageResult, SubmitMessageRequest, WorkspaceView } from '@agent-learning/server/protocol'
 import { SettingsButton, SettingsDialog } from '../components/SettingsDialog'
@@ -1369,7 +1369,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
     <>
       <SidebarTrigger ref={sidebarButton} />
       {!sidebarOpen && connectionFeedback}
-      <Sidebar>
+      <Sidebar panelOpen={filePreview.panelOpen}>
         <div className="sidebar-title">
           <img src="/si-mark.svg" width={22} height={22} alt="SI" />
         </div>
@@ -1483,15 +1483,12 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
         {!isNew && <h1 title={session?.name}>{session?.name || t('chat.title')}</h1>}
         <div className="chat-header-controls">
           {!isNew && <p className="connection-status" role="status">{stopPending ? t('background.stopping') : status}</p>}
-          {fileScope && <Button type="button" variant="ghost" size="xs" className="project-files-toggle"
-            aria-label={t('file.project')} title={t('file.project')} aria-expanded={filePreview.treeVisible}
-            onClick={event => {
-              if (filePreview.treeVisible) filePreview.hideTree()
-              else filePreview.showTree(event.currentTarget)
-            }}><FolderOpenIcon aria-hidden="true" /><span>{t('file.project')}</span></Button>}
           {sessionId && <SessionExport key={sessionId} sessionId={sessionId} />}
           {sessionId && <BackgroundTasks sessionId={sessionId} subagents={state.snapshot?.subagents}
             stopDisabled={state.connection !== 'ready' || stopPending} onSync={() => syncConversation(sessionId)} />}
+          {fileScope && <Button type="button" variant="ghost" size="icon"
+            aria-label={t('file.panel')} title={t('file.panel')} aria-expanded={filePreview.panelOpen}
+            onClick={event => filePreview.togglePanel(event.currentTarget)}><PanelRightIcon aria-hidden="true" /></Button>}
         </div>
       </header>}
       <div className="chat-view">

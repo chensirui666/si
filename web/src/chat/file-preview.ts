@@ -10,7 +10,6 @@ import { fileName, type FileTarget, type OpenFile } from './deliverables'
 export type FilePreviewState = {
   scope: FileScope
   target: FileTarget
-  visible: boolean
   loading: boolean
   metadata?: SessionFileMetadata
   content?: string | Blob
@@ -32,9 +31,14 @@ export function useFilePreview(scope: FileScope | null, running: RunningState | 
   const toast = useToast()
   const [state, setState] = useState<FilePreviewState>()
   const directories = useDirectories(scope)
-  const [treeOpen, setTreeOpen] = useState(false)
-  const [split, setSplit] = useState(false)
+  const [panelOpen, setPanelOpen] = useState(false)
+  const [panelView, setPanelView] = useState<'home' | 'files'>('home')
+  const [treeOpen, setTreeOpen] = useState(true)
+  const [panelWidth, setPanelWidth] = useState(0)
+  const split = panelWidth >= 520
   const [treeFirst, setTreeFirst] = useState(false)
+  const [sourceFor, setSourceFor] = useState<{ target: FileTarget; source: boolean }>()
+  const readingPosition = useRef<{ target: FileTarget; top: number; left: number } | null>(null)
   const [expanded, setExpanded] = useState(new Set<string>())
   const promotion = useRef<{ from: FileScope; to: FileScope } | null>(null)
   const promote = useCallback((workspaceId: string, sessionId: string) => {
@@ -52,18 +56,13 @@ export function useFilePreview(scope: FileScope | null, running: RunningState | 
     if (trigger.current?.isConnected) trigger.current.focus({ preventScroll: true })
   }, [])
 
-  const { reset } = directories
   const close = useCallback((focus = restoreFocus) => {
     request.current?.abort()
     versionRequest.current?.abort()
     actionRequest.current?.abort()
-    setState(undefined)
-    setTreeOpen(false)
-    setTreeFirst(false)
-    setExpanded(new Set())
-    reset()
+    setPanelOpen(false)
     requestAnimationFrame(focus)
-  }, [reset, restoreFocus])
+  }, [restoreFocus])
 
   useLayoutEffect(() => () => {
     request.current?.abort()
@@ -95,10 +94,12 @@ export function useFilePreview(scope: FileScope | null, running: RunningState | 
     const { scope, target } = current
     const publish = (next: FilePreviewState) =>
       setState(previous => automatic && previous?.target !== target ? previous : next)
-    if (!automatic && !(reason === 'open' && treeOpen)) setState(previous => ({
-      ...current, loading: true, error: undefined, actionError: undefined,
-      visible: current.visible || previous?.scope === scope && previous.visible,
-    }))
+    if (reason === 'refresh') setState({ ...current, loading: true, error: undefined, actionError: undefined })
+    const showFile = () => {
+      setPanelOpen(true)
+      setPanelView('files')
+      setTreeFirst(false)
+    }
     let metadata: SessionFileMetadata | undefined
     try {
       metadata = await getSessionFileMetadata(scope, target.path, signal)
@@ -107,54 +108,54 @@ export function useFilePreview(scope: FileScope | null, running: RunningState | 
         if (!metadata.canOpen) throw new RequestError({ key: 'file.error.open_blocked' })
         await act(scope, target, metadata.name, 'open', signal)
         signal.throwIfAborted()
-        if (!treeOpen) {
-          setState(undefined)
-          requestAnimationFrame(restoreFocus)
-        } else {
-          setState(previous => {
-            if (previous?.scope !== scope || !previous.loading) return previous
-            return previous.content === undefined ? undefined : { ...previous, loading: false }
-          })
-        }
+        setState(previous => {
+          if (!previous?.loading) return previous
+          return previous.content === undefined ? undefined : { ...previous, loading: false }
+        })
         return
       }
-      if (reason === 'open') setTreeFirst(false)
-      if (automatic && metadata.version === current.metadata?.version && current.content !== undefined && !current.error) return
+      if (reason === 'open') showFile()
+      if (automatic && metadata.version === current.metadata?.version
+        && ((current.content !== undefined && !current.error) || metadata.kind === 'external')) return
       if (metadata.kind === 'external' || metadata.kind === 'unsupported') {
-        publish({ scope, target, metadata, visible: true, loading: false, error: { key: 'file.error.unsupported_content' } })
+        publish({ scope, target, metadata, loading: false, error: { key: 'file.error.unsupported_content' } })
         return
       }
-      if (!automatic && current.content === undefined) setState({ scope, target, metadata, visible: true, loading: true })
+      if (!automatic && current.content === undefined) setState({ scope, target, metadata, loading: true })
       const content = await getSessionFileContent(scope, { ...metadata, path: target.path }, signal)
       signal.throwIfAborted()
-      publish({ scope, target, metadata, visible: true, loading: false, content })
+      publish({ scope, target, metadata, loading: false, content })
     } catch (error) {
       if (!signal.aborted) {
-        if (reason === 'open') setTreeFirst(false)
+        if (reason === 'open') showFile()
         const notice = fileError(error)
-        if (invalidFilePath(notice)) metadata = undefined
-        else if (reason === 'refresh' && current.content !== undefined && current.metadata
+        if (invalidFilePath(notice) || notice.key === 'file.error.unreadable') metadata = undefined
+        else if (reason !== 'open' && current.content !== undefined && current.metadata
           && notice.key !== 'file.error.too_large' && notice.key !== 'file.error.unsupported_content') {
-          publish({ scope, target, metadata: current.metadata, content: current.content, visible: true, loading: false, error: notice })
+          publish({ scope, target, metadata: current.metadata, content: current.content, loading: false, error: notice })
           return
         }
-        publish({ scope, target, metadata, visible: true, loading: false, error: notice })
+        publish({ scope, target, metadata, loading: false, error: notice })
       }
     } finally {
       if (activeRequest.current === controller) activeRequest.current = undefined
     }
-  }, [act, restoreFocus, treeOpen])
+  }, [act])
 
   const switchScope = useEffectEvent((previous: FileScope | null) => {
     const transfer = promotion.current
     promotion.current = null
     if (scope && transfer?.from === previous && transfer.to === scope) {
-      if (state) void load({ scope, target: state.target, visible: true, loading: true }, 'refresh')
+      if (state) void load({ scope, target: state.target, loading: true }, 'refresh')
       return
     }
     trigger.current = null
+    readingPosition.current = null
+    setSourceFor(undefined)
     setState(undefined)
-    setTreeOpen(false)
+    setPanelOpen(false)
+    setPanelView('home')
+    setTreeOpen(true)
     setTreeFirst(false)
     setExpanded(new Set())
   })
@@ -168,11 +169,16 @@ export function useFilePreview(scope: FileScope | null, running: RunningState | 
     if (!scope) return
     actionRequest.current?.abort()
     if (!element.closest('[data-file-preview], [role=menu]')) trigger.current = element
-    void load({ scope, target, visible: false, loading: true }, 'open')
+    void load({ scope, target, loading: true }, 'open')
   }, [load, scope])
 
   const refresh = () => {
     if (openSession) void load(openSession, 'refresh')
+  }
+
+  function resumeFile() {
+    if (!openSession || request.current?.signal.aborted === false) return
+    void load(openSession, openSession.loading ? 'refresh' : 'version')
   }
 
   async function runAction(action: 'open' | 'reveal', path?: string) {
@@ -185,15 +191,20 @@ export function useFilePreview(scope: FileScope | null, running: RunningState | 
     const { signal } = controller
     if (path === undefined) setState(current => current && { ...current, actionError: undefined })
     const name = (path === undefined ? openSession?.metadata?.name : undefined) ?? fileName(target.path)
-    try { await act(scope, target, name, action, signal) }
-    catch (error) {
+    try {
+      await act(scope, target, name, action, signal)
+      if (!signal.aborted && path === undefined && action === 'open') {
+        setState(current => current?.target === target && current.error?.key === 'file.error.open_failed'
+          ? { ...current, error: undefined, actionError: undefined } : current)
+      }
+    } catch (error) {
       if (!signal.aborted) {
         const notice = fileError(error)
         if (path !== undefined) toast(noticeSummary(t, notice), { tone: 'error' })
         else setState(current => {
           if (current?.target !== target) return current
           if (notice.key === 'file.error.outside_workspace') {
-            return { scope, target, visible: true, loading: false, error: notice }
+            return { scope, target, loading: false, error: notice }
           }
           return { ...current, actionError: notice }
         })
@@ -204,7 +215,7 @@ export function useFilePreview(scope: FileScope | null, running: RunningState | 
   }
 
   const refreshVersion = useEffectEvent(() => {
-    if (!openSession?.visible) return
+    if (!openSession || !panelOpen || panelView !== 'files') return
     if (openSession.metadata?.kind === 'markdown') setImageRevision(revision => revision + 1)
     void load(openSession, 'version')
   })
@@ -214,20 +225,35 @@ export function useFilePreview(scope: FileScope | null, running: RunningState | 
     lastBatch.current = batch
   }, [batch, scope])
 
-  const file = openSession?.visible ? openSession : undefined
   return {
-    file, split, setSplit, treeVisible: treeOpen && (split || treeFirst || !file),
+    file: openSession, panelOpen, panelView, panelWidth, setPanelWidth, split,
+    treeVisible: panelOpen && panelView === 'files' && treeOpen && (split || treeFirst || !state),
     imageRevision, open, close, restoreFocus, refresh, runAction, promote,
-    treeOpen, treeFirst, directories, expanded,
-    showTree(element: HTMLElement) {
-      if (!element.closest('[data-file-preview]')) trigger.current = element
+    treeOpen, treeFirst, directories, expanded, sourceFor, setSourceFor, readingPosition,
+    togglePanel(element: HTMLElement) {
+      trigger.current = element
+      if (panelOpen) close()
+      else {
+        setPanelOpen(true)
+        if (panelView === 'files') resumeFile()
+      }
+    },
+    goHome() {
+      request.current?.abort()
+      versionRequest.current?.abort()
+      setPanelView('home')
+    },
+    browse() {
+      setPanelView('files')
+      resumeFile()
+    },
+    showTree() {
       setTreeOpen(true)
       setTreeFirst(true)
     },
     hideTree() {
       setTreeFirst(false)
-      if (openSession) setTreeOpen(false)
-      else close()
+      setTreeOpen(false)
     },
     toggleDirectory(path: string) {
       setExpanded(current => {

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { useFilePreview } from '../chat/file-preview'
 import { useDirectories } from '../chat/file-directories'
@@ -10,7 +10,8 @@ import { Button } from './ui/button'
 function Browser() {
   const controller = useFilePreview('workspace:demo', null)
   return <>
-    <Button onClick={event => controller.showTree(event.currentTarget)}>Browse</Button>
+    <Button onClick={event => controller.togglePanel(event.currentTarget)}>Browse</Button>
+    <Button onClick={event => controller.open({ path: './code.txt', line: 2 }, event.currentTarget)}>Line link</Button>
     <FilePreview workspace="/project" {...controller} />
   </>
 }
@@ -39,6 +40,8 @@ it('shares directory requests, navigates one menu, and restores focus on Escape'
   render(<Browser />)
   const browse = screen.getByText('Browse')
   fireEvent.click(browse)
+  expect(requests).toEqual([])
+  fireEvent.click(screen.getByRole('button', { name: '文件' }))
   fireEvent.click(await screen.findByRole('button', { name: 'hello.html' }))
   const root = await screen.findByRole('button', { name: 'project' })
   expect(screen.getByRole('button', { name: '预览' })).toBeInTheDocument()
@@ -64,7 +67,8 @@ it('shares directory requests, navigates one menu, and restores focus on Escape'
   await waitFor(() => expect(button).toHaveFocus())
   fireEvent.keyDown(button, { key: 'Enter' })
   fireEvent.click(await screen.findByRole('menuitem', { name: 'gone.ts' }))
-  expect(await screen.findByRole('alert')).toHaveTextContent('此文件不在当前项目内')
+  expect(await screen.findByText('此文件不在当前项目内')).toBeVisible()
+  expect(screen.queryByRole('alert')).toBeNull()
   expect(screen.queryByRole('link', { name: '下载' })).toBeNull()
   expect(screen.queryByRole('button', { name: '在 Finder 中显示' })).toBeNull()
   fireEvent.keyDown(screen.getByRole('heading', { name: 'gone.ts' }), { key: 'Escape' })
@@ -111,6 +115,7 @@ it('refreshes loaded directories in place and keeps the failed branch available 
   vi.stubGlobal('fetch', fetch)
   render(<Browser />)
   fireEvent.click(screen.getByText('Browse'))
+  fireEvent.click(screen.getByRole('button', { name: '文件' }))
   fireEvent.click(await screen.findByRole('button', { name: 'src' }))
   const old = await screen.findByRole('button', { name: 'old.ts' })
   fireEvent.click(screen.getByRole('button', { name: '刷新文件树' }))
@@ -158,6 +163,7 @@ it('uses original UTF-8 bytes at the 200 KiB boundary before removing CRLFs', as
   try {
     const { container } = render(<Browser />)
     fireEvent.click(screen.getByText('Browse'))
+    fireEvent.click(screen.getByRole('button', { name: '文件' }))
     fireEvent.click(await screen.findByRole('button', { name: 'file.ts' }))
     const normalized = exact.replaceAll('\r\n', '\n').slice(0, -1)
     await waitFor(() => expect(container.querySelector('.file-preview-code')?.textContent).toBe('x' + normalized))
@@ -166,4 +172,144 @@ it('uses original UTF-8 bytes at the 200 KiB boundary before removing CRLFs', as
     fireEvent.click(screen.getByRole('button', { name: '刷新文件' }))
     await waitFor(() => expect(highlight).toHaveBeenCalledWith(normalized, 'typescript'))
   } finally { highlight.mockRestore() }
+})
+
+it('silently expands empty folders and keeps the truncation notice for partial listings', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ path: '/project', truncated: true,
+    entries: [{ name: '.cache', kind: 'directory' }] }))
+    .mockResolvedValueOnce(Response.json({ path: '/project/.cache', entries: [], truncated: false }))
+  vi.stubGlobal('fetch', fetch)
+  const { container } = render(<Browser />)
+  fireEvent.click(screen.getByText('Browse'))
+  fireEvent.click(screen.getByRole('button', { name: '文件' }))
+  const folder = await screen.findByRole('button', { name: '.cache' })
+  fireEvent.click(folder)
+  await waitFor(() => expect(container.querySelector('.file-tree ul ul')).toBeEmptyDOMElement())
+  expect(folder).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByText('仅扫描了前 500 项。')).toBeVisible()
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+it.each([
+  ['unsupported_content', '暂不支持预览此文件'], ['too_large', '文件较大，暂不支持预览'],
+  ['outside_workspace', '此文件不在当前项目内'], ['invalid_path', '文件路径无效。'],
+  ['not_found', '找不到此文件。'], ['not_file', '仅可查看常规文件。'],
+  ['symlink', '路径中包含软链接。'], ['protected_path', '此文件位于受保护的位置。'],
+  ['unreadable', '无法读取此文件。'],
+])('shows a quiet file state for %s', async (code, title) => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ path: '/project',
+    entries: [{ name: 'file.bin', kind: 'file' }], truncated: false }))
+    .mockResolvedValueOnce(Response.json({ code }, { status: 403 })))
+  render(<Browser />)
+  fireEvent.click(screen.getByText('Browse'))
+  fireEvent.click(screen.getByRole('button', { name: '文件' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'file.bin' }))
+  expect((await screen.findByText(title)).closest('.file-preview-empty')).toBeInTheDocument()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.queryByRole('link', { name: '下载' })).toBeNull()
+})
+
+it('restores the Markdown mode and reading position without fetching the file again', async () => {
+  const metadata = () => Response.json({ name: 'guide.md', path: '/project/guide.md', version: '1',
+    kind: 'markdown', desktopAvailable: false, canOpen: false, size: 7 })
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ path: '/project', truncated: false,
+    entries: [{ name: 'guide.md', kind: 'file' }] }))
+    .mockResolvedValueOnce(metadata()).mockResolvedValueOnce(new Response('# Guide')).mockResolvedValueOnce(metadata())
+  vi.stubGlobal('fetch', fetch)
+  const { container } = render(<Browser />)
+  const toggle = screen.getByText('Browse')
+  fireEvent.click(toggle)
+  fireEvent.click(screen.getByRole('button', { name: '文件' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'guide.md' }))
+  await screen.findByRole('heading', { name: 'Guide' })
+  fireEvent.click(screen.getByRole('button', { name: '源码' }))
+  fireEvent.scroll(container.querySelector('.file-preview-body')!, { target: { scrollTop: 132, scrollLeft: 14 } })
+  fireEvent.click(toggle)
+  expect(container.querySelector('.file-preview-body')).toBeNull()
+  await act(async () => { fireEvent.click(toggle) })
+  expect(screen.getByRole('button', { name: '源码' })).toHaveAttribute('aria-pressed', 'true')
+  expect(container.querySelector('.file-preview-body')).toMatchObject({ scrollTop: 132, scrollLeft: 14 })
+  expect(fetch).toHaveBeenCalledTimes(4)
+  expect(fetch.mock.calls[3][0]).toContain('/metadata?')
+})
+
+function mockLineLink() {
+  const fetch = vi.fn(async (url: string) => {
+    if (url.includes('/list')) return Response.json({ path: '/project', truncated: false, entries: [] })
+    if (url.includes('/metadata')) return Response.json({ name: 'code.txt', path: '/project/code.txt', version: '1',
+      kind: 'text', desktopAvailable: false, canOpen: false, size: 13 })
+    return new Response('one\ntwo\nthree')
+  })
+  vi.stubGlobal('fetch', fetch)
+  return fetch
+}
+
+it('centers a line link on first open and restores the later reading position on reopen', async () => {
+  mockLineLink()
+  const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
+  try {
+    const { container } = render(<Browser />)
+    fireEvent.click(screen.getByText('Line link'))
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1))
+    expect(scroll.mock.contexts[0]).toBe(container.querySelector('.file-preview-code mark'))
+    expect(scroll.mock.contexts[0]).toHaveTextContent('two')
+    fireEvent.scroll(container.querySelector('.file-preview-body')!, { target: { scrollTop: 320, scrollLeft: 12 } })
+    const toggle = screen.getByText('Browse')
+    fireEvent.click(toggle)
+    await act(async () => { fireEvent.click(toggle) })
+    expect(container.querySelector('.file-preview-body')).toMatchObject({ scrollTop: 320, scrollLeft: 12 })
+    expect(container.querySelector('.file-preview-code mark')).toHaveTextContent('two')
+    expect(scroll).toHaveBeenCalledTimes(1)
+  } finally { scroll.mockRestore() }
+})
+
+it.each([false, true])('does not list directories on a direct single-column link (narrow=%s)', async narrow => {
+  vi.stubGlobal('matchMedia', () => ({ matches: narrow, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+  const fetch = mockLineLink()
+  render(<Browser />)
+  fireEvent.click(screen.getByText('Line link'))
+  await screen.findByText('two')
+  expect(document.querySelector('.file-tree')).toBeNull()
+  const lists = () => fetch.mock.calls.filter(([url]) => url.includes('/list'))
+  expect(lists()).toHaveLength(0)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '显示文件树' })) })
+  expect(lists()).toHaveLength(1)
+})
+
+it('focuses the hidden tree toggle on files entry and only defers Escape to visible menus', async () => {
+  mockLineLink()
+  render(<><Browser /><div role="menu" /></>)
+  fireEvent.click(screen.getByText('Browse'))
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '文件' })) })
+  screen.getByRole('button', { name: '刷新文件树' }).focus()
+  fireEvent.click(screen.getByRole('button', { name: '收起文件树' }))
+  expect(screen.getByRole('button', { name: '显示文件树' })).toHaveFocus()
+  fireEvent.click(screen.getByRole('button', { name: '返回入口页' }))
+  fireEvent.click(screen.getByRole('button', { name: '文件' }))
+  const toggle = screen.getByRole('button', { name: '显示文件树' })
+  expect(toggle).toHaveFocus()
+  const menu = screen.getByRole('menu')
+  const rects = vi.spyOn(menu, 'getClientRects').mockReturnValue([new DOMRect(0, 0, 100, 100)] as unknown as DOMRectList)
+  fireEvent.keyDown(toggle, { key: 'Escape' })
+  expect(toggle).toBeInTheDocument()
+  rects.mockRestore()
+  fireEvent.keyDown(toggle, { key: 'Escape' })
+  expect(toggle).not.toBeInTheDocument()
+})
+
+it('shows a failed desktop open as a local alert and clears it after retry', async () => {
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json({ path: '/project', truncated: false, entries: [{ name: 'doc.pdf', kind: 'file' }] }))
+    .mockResolvedValueOnce(Response.json({ name: 'doc.pdf', path: '/project/doc.pdf', version: '1',
+      kind: 'external', desktopAvailable: true, canOpen: true, size: 7 }))
+    .mockResolvedValueOnce(Response.json({ code: 'open_failed' }, { status: 500 }))
+    .mockResolvedValueOnce(Response.json({ status: 'opened' })))
+  render(<Browser />)
+  fireEvent.click(screen.getByText('Browse'))
+  fireEvent.click(screen.getByRole('button', { name: '文件' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'doc.pdf' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('默认软件未能打开此文件')
+  expect(document.querySelector('.file-preview-empty')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '用默认软件打开' }))
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
 })

@@ -1,76 +1,48 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { clampPreviewWidth } from './file-preview-layout'
+import { previewWidths } from './file-preview-layout'
+import { ResizeDivider, useResizableWidth, useViewportWidth } from './ui/ResizeDivider'
 
-const widthKey = 'agent-learning:file-preview-width'
-
-function savedWidth() {
-  try {
-    const width = Number(localStorage.getItem(widthKey))
-    return Number.isFinite(width) && width > 0 ? width : undefined
-  } catch { return undefined }
-}
-
-export function FilePreviewPanel({ children, onClose, onSplit }: {
-  children: ReactNode; onClose: () => void; onSplit: (split: boolean) => void
+export function FilePreviewPanel({ children, onClose, onWidth }: {
+  children: ReactNode; onClose: () => void; onWidth: (width: number) => void
 }) {
   const { t } = useTranslation()
   const panel = useRef<HTMLElement>(null)
-  const drag = useRef<{ pointer: number; x: number; width: number } | undefined>(undefined)
-  const [dragging, setDragging] = useState(false)
-  const [width, setWidth] = useState(savedWidth)
+  const viewport = useViewportWidth()
+  const [layoutWidth, setLayoutWidth] = useState(0)
+  const { initial, min, max } = previewWidths(layoutWidth, viewport)
+  const size = useResizableWidth('agent-learning:file-preview-width', initial, min, max)
 
   useLayoutEffect(() => {
-    const element = panel.current
-    if (!element || typeof ResizeObserver === 'undefined') return
-    const measure = () => onSplit(element.clientWidth >= 620)
-    const observer = new ResizeObserver(measure)
-    measure()
-    observer.observe(element)
-    return () => { observer.disconnect(); onSplit(false) }
-  }, [onSplit])
-
-  function resize(next: number | undefined, persist = false) {
     const layout = panel.current?.parentElement
     if (!layout) return
-    const clamped = next === undefined ? undefined : clampPreviewWidth(next, layout.clientWidth, window.innerWidth)
-    setWidth(clamped)
-    if (persist) {
-      try {
-        if (clamped === undefined) localStorage.removeItem(widthKey)
-        else localStorage.setItem(widthKey, String(clamped))
-      } catch { /* The current width still applies if storage is unavailable. */ }
+    const measure = () => setLayoutWidth(layout.clientWidth)
+    measure()
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : undefined
+    observer?.observe(layout)
+    return () => observer?.disconnect()
+  }, [])
+  useLayoutEffect(() => { onWidth(size.width) }, [size.width, onWidth])
+  useLayoutEffect(() => {
+    function escape(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      const overlays = document.querySelectorAll('[role="menu"], [role="dialog"], [role="listbox"]')
+      for (const overlay of overlays) {
+        if (overlay.closest('[hidden], [aria-hidden="true"], [data-state="closed"]')) continue
+        if (overlay.getClientRects().length && getComputedStyle(overlay).visibility === 'visible') return
+      }
+      onClose()
     }
-  }
+    window.addEventListener('keydown', escape)
+    return () => {
+      window.removeEventListener('keydown', escape)
+      onWidth(0)
+    }
+  }, [onClose, onWidth])
 
   return <aside ref={panel} className="file-preview-panel" aria-label={t('file.preview')} data-file-preview
-    style={width === undefined ? undefined : { '--file-preview-width': `${width}px` } as CSSProperties}
-    onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) onClose() }}>
-    <div className="file-preview-divider" role="separator" aria-label={t('file.resize')} aria-orientation="vertical"
-      tabIndex={0} data-dragging={dragging || undefined}
-      onPointerDown={event => {
-        if (event.button !== 0 || !event.isPrimary || !panel.current) return
-        event.preventDefault()
-        drag.current = { pointer: event.pointerId, x: event.clientX, width: panel.current.offsetWidth }
-        event.currentTarget.setPointerCapture(event.pointerId)
-        setDragging(true)
-      }}
-      onPointerMove={event => {
-        const start = drag.current
-        if (start?.pointer === event.pointerId) resize(start.width + start.x - event.clientX)
-      }}
-      onPointerUp={event => {
-        const start = drag.current
-        if (start?.pointer === event.pointerId && start.x !== event.clientX) resize(start.width + start.x - event.clientX, true)
-      }}
-      onLostPointerCapture={() => { drag.current = undefined; setDragging(false) }}
-      onDoubleClick={() => resize(undefined, true)}
-      onKeyDown={event => {
-        if (!['ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) return
-        event.preventDefault()
-        if (event.key === 'Home') resize(undefined, true)
-        else if (panel.current) resize(panel.current.offsetWidth + (event.key === 'ArrowLeft' ? 24 : -24), true)
-      }} />
+    style={{ width: size.width }}>
+    <ResizeDivider label={t('file.resize')} side="right" size={size} />
     {children}
   </aside>
 }

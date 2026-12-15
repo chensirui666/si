@@ -108,16 +108,16 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 .chat-header .connection-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-main-frame { position: relative; min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .new-chat-particles { position: absolute; inset: 0 0 auto; width: 100%; height: min(100%, clamp(260px, 50svh, 440px)); pointer-events: none; }
-.chat-header-controls { display: flex; align-items: center; justify-content: flex-end; flex: none; gap: 8px; max-width: max(60%, 140px); }
+.chat-header-controls { margin-inline-start: auto; display: flex; align-items: center; justify-content: flex-end; flex: none; gap: 8px; max-width: max(60%, 164px); }
 .chat-header-controls .connection-status:empty { display: none; }
-.session-export { display: flex; flex: none; }
-.session-export-error { flex: none; width: var(--chat-column-width); margin: 8px auto 0; }
+.chat-header-controls > button, .background-tasks > button {
+  width: var(--sidebar-action-width); height: var(--sidebar-action-width); color: var(--secondary-text);
+}
+.chat-header-controls button[aria-expanded="true"] { background: var(--interaction); color: var(--foreground); }
 .background-tasks { position: relative; flex: none; }
-.background-tasks > button { width: var(--sidebar-action-width); height: var(--sidebar-action-width); color: var(--secondary-text); }
-.background-tasks > button > svg { width: var(--sidebar-icon-size); height: var(--sidebar-icon-size); }
 .background-task-panel {
   position: absolute;
-  inset: calc(100% + 8px) 0 auto auto;
+  inset: calc(100% + 8px) calc(-1 * var(--sidebar-action-width) - 8px) auto auto;
   z-index: 6;
   width: min(384px, calc(100vw - 32px));
   min-height: 44px;
@@ -200,12 +200,10 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
 
 @media (max-width: 600px) {
   .chat-page { --chat-side-space: 16px; --chat-bottom-space: 16px; }
-  .session-export-label { display: none; }
   .message-item { max-width: 88%; }
 }
 @media (max-width: 600px), (pointer: coarse) {
   .composer-stack > .chat-to-bottom { width: 44px; height: 44px; }
-  .session-export > button { min-width: 44px; min-height: 44px; }
 }
 @media (max-height: 500px) {
   .chat-page { --chat-bottom-space: 12px; }
@@ -220,7 +218,25 @@ code, pre { font-family: var(--code-font); font-weight: 400; }
   --sidebar-action-width: 36px;
 }
 .chat-layout { --sidebar-width: 260px; position: relative; height: 100%; display: flex; }
-.chat-sidebar { width: var(--sidebar-width, 260px); flex: none; display: flex; flex-direction: column; gap: 8px; padding: 16px var(--sidebar-inset); color: var(--foreground); background: var(--surface); border-right: 1px solid var(--border); }
+.resize-divider {
+  position: absolute; z-index: 2; inset: 0 auto 0 -4px; width: 8px;
+  cursor: col-resize; touch-action: none; outline: none;
+}
+.resize-divider::before {
+  content: ''; position: absolute; inset: 0 auto 0 3px; width: 2px;
+  background: var(--control-border); opacity: 0; transition: opacity 120ms ease;
+}
+.resize-divider:is(:hover, :focus-visible, [data-dragging])::before { opacity: 1; }
+.resize-divider:focus-visible { outline: 2px solid var(--control-border); outline-offset: -2px; }
+@media (forced-colors: active) {
+  .resize-divider:focus-visible { outline-color: CanvasText; }
+}
+@media (pointer: coarse) {
+  .resize-divider::after { content: ''; position: absolute; inset: 0 -18px; }
+}
+body:has(.resize-divider[data-dragging]) { cursor: col-resize; user-select: none; }
+.chat-sidebar > .resize-divider { inset-inline: auto -4px; }
+.chat-sidebar { position: relative; width: var(--sidebar-width, 260px); flex: none; display: flex; flex-direction: column; gap: 8px; padding: 16px var(--sidebar-inset); color: var(--foreground); background: var(--surface); border-right: 1px solid var(--border); }
 .chat-sidebar[hidden] { display: none; }
 .sidebar-toggle, .sidebar-sheet-close { position: absolute; top: 18px; z-index: 1; color: var(--secondary-text); }
 .sidebar-toggle { inset-inline-start: var(--sidebar-inset); }

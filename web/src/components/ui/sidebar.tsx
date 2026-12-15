@@ -1,7 +1,8 @@
 import { useTranslation } from 'react-i18next'
-import { createContext, useContext, useState, useSyncExternalStore, type ReactElement, type ReactNode, type Ref } from 'react'
+import { createContext, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode, type Ref } from 'react'
 import * as Sheet from '@radix-ui/react-dialog'
 import { PanelLeftIcon } from 'lucide-react'
+import { ResizeDivider, useResizableWidth, useViewportWidth } from './ResizeDivider'
 import { Button } from './button'
 
 // shadcn/ui Sidebar's desktop offcanvas and mobile Sheet, scoped to the left rail.
@@ -35,9 +36,19 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
   </SidebarContext.Provider>
 }
 
-export function Sidebar({ children }: { children: ReactNode }) {
+export function Sidebar({ children, panelOpen }: { children: ReactNode; panelOpen: boolean }) {
   const { t } = useTranslation()
   const { mobile, open } = useSidebar()
+  const viewport = useViewportWidth()
+  const reserved = 360 + (panelOpen && viewport >= 1024 ? 320 : 0)
+  const size = useResizableWidth('agent-learning:sidebar-width', 260, 200, Math.min(400, Math.max(200, viewport - reserved)))
+  const sidebar = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const layout = sidebar.current?.parentElement
+    if (!layout) return
+    layout.style.setProperty('--sidebar-width', size.width + 'px')
+    return () => { layout.style.removeProperty('--sidebar-width') }
+  }, [mobile, size.width])
   if (mobile) return <Sheet.Portal>
     <Sheet.Overlay className="sidebar-overlay" />
     <Sheet.Content className="sidebar-sheet" aria-describedby={undefined}>
@@ -50,7 +61,10 @@ export function Sidebar({ children }: { children: ReactNode }) {
       <aside id={sidebarId} data-slot="sidebar" className="chat-sidebar" aria-label={t('sidebar.title')}>{children}</aside>
     </Sheet.Content>
   </Sheet.Portal>
-  return <aside id={sidebarId} data-slot="sidebar" className="chat-sidebar" aria-label={t('sidebar.title')} hidden={!open}>{children}</aside>
+  return <aside ref={sidebar} id={sidebarId} data-slot="sidebar" className="chat-sidebar" aria-label={t('sidebar.title')} hidden={!open}>
+    {children}
+    {open && <ResizeDivider label={t('sidebar.resize')} side="left" size={size} />}
+  </aside>
 }
 
 export function SidebarTrigger({ ref }: { ref?: Ref<HTMLButtonElement> }) {

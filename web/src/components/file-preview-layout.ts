@@ -7,7 +7,11 @@ export function previewDirectories(path: string, workspace?: string): string[] {
   return [root.split('/').at(-1) || '/', ...folders.filter(name => name && name !== '.')]
 }
 
-export function clampPreviewWidth(width: number, layoutWidth: number, viewportWidth: number) {
-  const max = Math.max(0, Math.min(viewportWidth * 0.65, layoutWidth - 360))
-  return Math.round(Math.min(max, Math.max(Math.min(320, max), width)))
+export function previewWidths(layoutWidth: number, viewportWidth: number) {
+  const max = Math.max(0, Math.min(Math.floor(viewportWidth * 0.65), layoutWidth - 360))
+  return { min: Math.min(320, max), max, initial: Math.max(560, Math.min(800, viewportWidth * 0.45)) }
+}
+
+export function treeWidths(panelWidth: number) {
+  return { min: 180, max: Math.max(180, Math.min(360, panelWidth - 340)), initial: 220 }
 }

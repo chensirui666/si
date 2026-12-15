@@ -1,12 +1,11 @@
-import { Fragment, memo, useEffect, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useRef, useState, type Ref } from 'react'
 import type { ThemedToken } from 'shiki/core'
 import { canHighlight } from './code-language'
 
-export const HighlightedCode = memo(function HighlightedCode({ text, language, start = -1, end = -1 }: {
-  text: string; language?: string; start?: number; end?: number
+export const HighlightedCode = memo(function HighlightedCode({ text, language, start = -1, end = -1, anchorRef }: {
+  text: string; language?: string; start?: number; end?: number; anchorRef?: Ref<HTMLElement>
 }) {
   const code = useRef<HTMLElement>(null)
-  const anchor = useRef<HTMLElement>(null)
   const [result, setResult] = useState<{ text: string; language: string; lines: ThemedToken[][] }>()
   useEffect(() => {
     if (!language || !canHighlight(text)) return
@@ -30,7 +29,6 @@ export const HighlightedCode = memo(function HighlightedCode({ text, language, s
     }).catch(() => { /* The original text remains readable offline. */ })
     return () => { active = false; cleanup?.() }
   }, [text, language])
-  useEffect(() => { anchor.current?.scrollIntoView({ block: 'center', inline: 'nearest' }) }, [start, end, text])
   const tokens = result && result.text === text && result.language === language ? result.lines : undefined
   const plain = !tokens && start >= 0 ? text.split('\n') : undefined
   function range(from: number, to?: number) {
@@ -41,7 +39,7 @@ export const HighlightedCode = memo(function HighlightedCode({ text, language, s
   }
   return <code ref={code}>{start < 0 ? range(0) : <>
     {range(0, start)}{start > 0 && '\n'}
-    <mark ref={anchor} className="file-preview-highlight">{range(start, end)}</mark>
+    <mark ref={anchorRef} className="file-preview-highlight">{range(start, end)}</mark>
     {end < (tokens ?? plain)!.length && '\n'}{range(end)}
   </>}</code>
 })

@@ -261,7 +261,11 @@ test('白色页面的正文与输入框同轴，输入框两侧各宽出 16px', 
   const mobileToggleBox = (await page.getByRole('button', { name: '展开侧边栏' }).boundingBox())!
   expect((await title.boundingBox())!.x).toBeGreaterThanOrEqual(mobileToggleBox.x + mobileToggleBox.width)
   await expect(header.getByRole('button', { name: '导出对话' })).toBeInViewport({ ratio: 1 })
-  await expect(header.getByRole('button', { name: '导出格式' })).toBeInViewport({ ratio: 1 })
+  for (const name of ['导出对话', '任务', '右侧栏']) {
+    const control = header.getByRole('button', { name, exact: true })
+    await expect(control).toBeInViewport({ ratio: 1 })
+    expect(await control.boundingBox()).toMatchObject({ width: 44, height: 44 })
+  }
   await expect(list.getByRole('listitem')).toHaveCSS('max-width', '88%')
   const text = list.locator('.message-text')
   await expect(text).toHaveCSS('font-size', '14px')
@@ -435,7 +439,18 @@ test('消息区键盘焦点使用固定局部标记，滚动和高对比度下�
   expect(homeBox!.y).toBe(60)
   expect(titleBox!.y + titleBox!.height / 2).toBe(headerBox!.y + headerBox!.height / 2)
   expect(iconBox!.y + iconBox!.height / 2).toBe(headerBox!.y + headerBox!.height / 2)
-  expect(headerBox!.x + headerBox!.width - (tasksBox!.x + tasksBox!.width)).toBe(12)
+  const panelToggle = page.getByRole('button', { name: '右侧栏' })
+  const controls = page.locator('.chat-header-controls').getByRole('button')
+  await expect(controls).toHaveText(['', '', ''])
+  for (const [index, name] of ['导出对话', '任务', '右侧栏'].entries()) {
+    const button = controls.nth(index)
+    await expect(button).toHaveAccessibleName(name)
+    await expect(button).toHaveAttribute('title', name)
+    await expect(button).toHaveAttribute('data-variant', 'ghost')
+    expect(await button.boundingBox()).toMatchObject({ width: 36, height: 36, x: tasksBox!.x + (index - 1) * 44 })
+  }
+  const panelBox = (await panelToggle.boundingBox())!
+  expect(headerBox!.x + headerBox!.width - (panelBox.x + panelBox.width)).toBe(12)
 
   await title.click()
   await expect(frame).toHaveCount(1)
@@ -443,9 +458,9 @@ test('消息区键盘焦点使用固定局部标记，滚动和高对比度下�
   await page.keyboard.press('Tab')
   await expect(page.getByRole('button', { name: '导出对话' })).toBeFocused()
   await page.keyboard.press('Tab')
-  await expect(page.getByRole('button', { name: '导出格式' })).toBeFocused()
-  await page.keyboard.press('Tab')
   await expect(tasks).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(panelToggle).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(list).toBeFocused()
   await expect(list).toHaveCSS('border-width', '0px')

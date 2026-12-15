@@ -27,11 +27,12 @@ export function BackgroundTasks(props: TaskPanelProps) {
   const trigger = useRef<HTMLButtonElement>(null)
   return <div className="background-tasks" onKeyDown={event => {
     if (event.key === 'Escape' && open) {
+      event.preventDefault()
       setOpen(false)
       trigger.current?.focus()
     }
   }}>
-    <Button ref={trigger} type="button" variant={open ? 'secondary' : 'ghost'} size="icon" aria-label={title} title={title}
+    <Button ref={trigger} type="button" variant="ghost" size="icon" aria-label={title} title={title}
       aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={() => setOpen(value => !value)}>
       <ListIcon aria-hidden="true" />
     </Button>
