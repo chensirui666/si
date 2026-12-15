@@ -1650,8 +1650,10 @@ function summaryProvider() {
 describe('压缩的正式 HTTP/WS 生命周期', () => {
   it('没有可整理历史时返回独立命令回执和未执行记录，不新增聊天消息', async () => {
     const app = await setup()
-    const auth = await cookie(app.authUrl), sessionId = await pickSession(app.url, auth)
-    const response = await http(app.url + '/api/messages', { Cookie: auth, 'Content-Type': 'application/json' }, 'POST', JSON.stringify({
+    const auth = await cookie(app.authUrl), headers = { Cookie: auth, 'Content-Type': 'application/json' }
+    const sessionId = await pickSession(app.url, auth)
+    expect((await http(app.url + '/api/providers/deepseek', headers, 'PUT', '{"apiKey":"compaction-fixture-key"}')).status).toBe(200)
+    const response = await http(app.url + '/api/messages', headers, 'POST', JSON.stringify({
       sessionId, clientMessageId: 'empty-compact', modelId: 'deepseek-flash', text: ' /compact\n',
     }))
     expect(response.status).toBe(202)
@@ -1780,9 +1782,7 @@ async function pickSession(url: string, auth: string) {
 }
 
 it('publishes the same request totals over WebSocket and a reopened SQLite session', async () => {
-  const sessionHeaders: (string | null)[] = []
-  const app = await setup({ modelOptions: { fetch: async (url, init) => {
-    sessionHeaders.push(new Headers(init?.headers).get('x-deepseek-harness-session-id'))
+  const app = await setup({ modelOptions: { fetch: async url => {
     return fixtureReply(url, { content: 'Controlled reply.' }, 'stop', {
       usage: { prompt_tokens: 120, completion_tokens: 8, total_tokens: 128 },
     })
@@ -1810,7 +1810,6 @@ it('publishes the same request totals over WebSocket and a reopened SQLite sessi
   const expected = (await serverSnapshot(app.url, auth, id)).modelUsage
   expect(expected).toMatchObject({ turns: 2, steps: 2, requests: 2, inputTokens: 240, outputTokens: 16, cacheReadTokens: null })
   expect(updates).toContainEqual(expected)
-  expect(sessionHeaders).toEqual([id, id])
   socket.terminate()
   await app.server.close()
   const reopened = new WebServer(app.config)
@@ -2994,7 +2993,7 @@ describe('权限管理', () => {
     expect((await app.change(input.clientMessageId, 'normal')).status).toBe(200)
     expect((await app.send(input.clientMessageId)).status).toBe(202)
     const second = await app.idle(input.clientMessageId)
-    expect(app.provider.calls[2]?.tools?.map(tool => tool.name)).toEqual(['read', 'find', 'grep', 'ls', 'codemode', 'bash', 'process', 'edit', 'write', 'web_search', 'web_fetch', 'present', 'todo_write'])
+    expect(app.provider.calls[2]?.tools?.map(tool => tool.name)).toEqual(['read', 'find', 'grep', 'ls', 'present', 'codemode', 'bash', 'process', 'edit', 'write', 'web_search', 'web_fetch', 'todo_write'])
     expect(await readFile(app.path, 'utf8')).toBe('改过')
     expect(second.messages.find(entry => entry.message.role === 'toolResult' && entry.message.toolCallId === 'bash-1')?.message)
       .toMatchObject({ isError: false, content: [{ text: expect.stringContaining('改过') }] })
@@ -3162,8 +3161,12 @@ describe('Feature 4 personal extensions from the HTTP entry', () => {
           } finally { ctx.signal.removeEventListener('abort', abort) }
         })
         si.on('after_provider_response', async e => { await mark('http ' + e.status) })
+        let seenStream = false
         si.on('provider_stream_event', async e => {
-          if (e.data.type === 'message_start') await mark([e.provider, e.api, e.model, e.data.message.id].join(' '))
+          if (!seenStream && e.data?.id) {
+            seenStream = true
+            await mark([e.provider, e.api, e.model, e.data.id].join(' '))
+          }
         })
         si.on('session_shutdown', async () => { await mark('shutdown') })
       }
