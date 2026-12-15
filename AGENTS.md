@@ -9,7 +9,7 @@
 
 The project uses TypeScript, Node.js, and npm workspaces. The web client uses React and Vite.
 
-- `packages/model/` handles model requests and streaming.
+- `packages/model/` manages the model directory, provider routing, and streaming requests.
 - `packages/agent/` runs the model and tool loop and returns tool results to the model.
 - `packages/mcp/` handles MCP connections, authorization, and argument validation.
 - `packages/coding-agent/` manages sessions, workspace context, compaction, tools, plugin installation, and app connections.
@@ -39,4 +39,5 @@ The project uses TypeScript, Node.js, and npm workspaces. The web client uses Re
 
 ## Communication
 
+- Follow the project terminology in the [glossary](docs/GLOSSARY.md) when naming concepts, states, actions, and boundaries.
 - Read and follow the [communication guidelines](docs/communication.md) before replying.

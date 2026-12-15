@@ -21,6 +21,8 @@
 | `createdAt` | `TEXT` | 否 | — | 创建时间。写入时使用 ISO 8601 UTC 字符串，如 `2026-11-25T08:30:00.000Z`。读取时要求日期可解析。 |
 | `context_meter_state` | `TEXT` | 是 | 非空时为合法 JSON | 上次保存的占用、模型容量和三类估算，附带模型选择、最近有效压缩及消息边界。可选的 `anchor` 保存实测输入、对应的本地估算、请求消息数量，以及配置和消息前缀的 SHA-256 指纹。 |
 
+自 `bac006e` 起，`context_meter_state.usage` 可保存 `compactionTriggerTokens`。旧行允许缺省该字段。恢复会话时，服务按当前模型的输入预算重新计算自动压缩线。 [状态校验](../../packages/coding-agent/src/session-store.ts#L298) · [恢复容量状态](../../packages/coding-agent/src/agent-session.ts#L1718)
+
 ## 读取规则
 
 - 会话列表按插入顺序读取。
