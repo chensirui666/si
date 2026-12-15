@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { HighlightedCode } from '../HighlightedCode'
+import { codeLanguage } from '../code-language'
 import { Button } from '../ui/button'
 import { useToast } from '../ui/feedback'
 
-export function CodeBlock({ code, language }: { code: string; language?: string | null }) {
+export function CodeBlock({ code, language, stable = true }: { code: string; stable?: boolean; language?: string | null }) {
   const { t } = useTranslation()
   const toast = useToast()
   const [copiedCode, setCopiedCode] = useState<string>()
@@ -27,6 +29,6 @@ export function CodeBlock({ code, language }: { code: string; language?: string 
       </Button>
       <span className="sr-only" role="status">{copied ? t('markdown.copied') : ''}</span>
     </div>
-    <pre><code>{code}</code></pre>
+    <pre><HighlightedCode text={code} language={stable ? codeLanguage(language) : undefined} /></pre>
   </div>
 }

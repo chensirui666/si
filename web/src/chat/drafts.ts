@@ -39,7 +39,7 @@ export function writeExtensionDraft(workspaceId: string, id?: string) {
 const firstSendKey = 'agent-learning:first-send'
 type FirstSendSource = 'schedule'
 export type ScheduleCreationDraft = { prompt: string; timing: { kind: 'daily' | 'weekdays' | 'weekly'; time: string; days: number[] } }
-type StoredFirstSend = StartSessionRequest & { source?: FirstSendSource; scheduleDraft?: ScheduleCreationDraft }
+type StoredFirstSend = StartSessionRequest & { rawText?: string; source?: FirstSendSource; scheduleDraft?: ScheduleCreationDraft }
 type StoredFirstSends = Partial<Record<'chat' | 'schedule', StoredFirstSend>>
 
 function firstSend(value: unknown): StoredFirstSend | undefined {
@@ -47,6 +47,7 @@ function firstSend(value: unknown): StoredFirstSend | undefined {
   const { scheduleDraft, ...pending } = value as Partial<StoredFirstSend>
   if (typeof pending.workspaceId !== 'string' || typeof pending.clientMessageId !== 'string'
     || typeof pending.modelId !== 'string' || typeof pending.text !== 'string'
+    || pending.rawText !== undefined && typeof pending.rawText !== 'string'
     || pending.draftSessionId !== undefined && typeof pending.draftSessionId !== 'string'
     || pending.permissionMode !== undefined && !isPermissionMode(pending.permissionMode)
     || pending.source !== undefined && pending.source !== 'schedule') return
@@ -74,10 +75,10 @@ export function readFirstSend(source?: FirstSendSource) {
   return readFirstSends()[source ?? 'chat']
 }
 
-export function writeFirstSend(input: StartSessionRequest | null, source?: FirstSendSource, scheduleDraft?: ScheduleCreationDraft) {
+export function writeFirstSend(input: StartSessionRequest | null, source?: FirstSendSource, scheduleDraft?: ScheduleCreationDraft, rawText?: string) {
   try {
     const sends = readFirstSends()
-    sends[source ?? 'chat'] = input ? { ...input, source, scheduleDraft } : undefined
+    sends[source ?? 'chat'] = input ? { ...input, source, scheduleDraft, rawText } : undefined
     if (sends.chat || sends.schedule) sessionStorage.setItem(firstSendKey, JSON.stringify(sends))
     else sessionStorage.removeItem(firstSendKey)
   } catch { /* The current page retains the request for retries. */ }

@@ -97,7 +97,7 @@ test('从聊天交付 Markdown 和 PDF，卡片、链接与文件名在刷新后
     await expect(cards.getByRole('group', { name: 'report.pdf' }).locator('.presented-file-copy')).toContainText('PDF')
 
     await openFromCard.click()
-    await expect(panel.locator('.file-preview-directory')).toHaveText('notes ›')
+    await expect(panel.locator('.file-preview-directory')).toHaveText('workspace › notes ›')
     await expect(panel.locator('.file-preview-header')).toHaveCSS('flex-wrap', 'nowrap')
     const divider = panel.getByRole('separator', { name: '调整文件预览宽度' })
     const panelWidth = () => panel.evaluate(node => (node as HTMLElement).offsetWidth)
@@ -170,10 +170,18 @@ test('从聊天交付 Markdown 和 PDF，卡片、链接与文件名在刷新后
     await openFromCard.click()
     const dialog = page.getByRole('dialog', { name: 'report.md', exact: true })
     await dialog.getByRole('button', { name: '源码', exact: true }).click()
+    await expect(dialog.locator('.file-preview-code code span').first()).toBeVisible()
     await dialog.locator('.file-preview-code code').evaluate(node => {
       const range = document.createRange()
-      range.setStart(node.firstChild!, 0)
-      range.setEnd(node.firstChild!, '# 项目进展'.length)
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+      let remaining = '# 项目进展'.length
+      let part = walker.nextNode()!
+      range.setStart(part, 0)
+      while (remaining > part.textContent!.length) {
+        remaining -= part.textContent!.length
+        part = walker.nextNode()!
+      }
+      range.setEnd(part, remaining)
       window.getSelection()?.removeAllRanges()
       window.getSelection()?.addRange(range)
     })
@@ -187,6 +195,82 @@ test('从聊天交付 Markdown 和 PDF，卡片、链接与文件名在刷新后
     await expect.poll(() => model.exchanges[3]?.body.messages.at(-1)?.content).toBe('> # 项目进展\n\n解释标题')
     model.exchanges[3]!.delta({ role: 'assistant', content: '已收到引用。' })
     model.exchanges[3]!.finish()
+  } finally {
+    await stop(backend?.child)
+    await model.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('从新会话浏览源码，跨 token 引用首发后继续切换文件和预览 HTML，拦截项目外链接', async ({ page }, testInfo) => {
+  const directory = testInfo.outputPath('workspace')
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  await mkdir(join(directory, 'src'))
+  const source = 'const answer: number = 42'
+  await writeFile(join(directory, 'src', 'answer.ts'), source + '\n')
+  await writeFile(join(directory, 'src', 'other.ts'), 'export const other = 1')
+  await writeFile(join(directory, 'page.html'), '<main>preview</main><script>document.title="wrong"</script>')
+  await writeFile(testInfo.outputPath('outside.md'), 'protected by the workspace boundary')
+  const desktopLog = join(directory, 'desktop-calls.jsonl')
+  const model = await startModelServer()
+  let backend: Awaited<ReturnType<typeof startBackend>> | undefined
+  try {
+    backend = await startBackend(join(directory, 'browser-auth.json'), 0, model.baseURL, false, desktopLog)
+    await authorize(page, backend.result.authUrl)
+    await addWorkspace(page)
+    await saveKey(page, 'controlled-project-files-key')
+    const project = page.getByRole('button', { name: '项目文件', exact: true })
+    await project.click()
+    const tree = page.getByRole('navigation', { name: '项目文件' })
+    await tree.getByText('src', { exact: true }).click()
+    await tree.getByText('answer.ts').click()
+    const panel = page.locator('.file-preview-panel')
+    await expect(panel.locator('.file-preview-directory')).toHaveText('workspace › src ›')
+    const code = panel.locator('.file-preview-code code')
+    await expect(code.locator('span').nth(1)).toBeVisible()
+    const selection = await code.evaluate(node => {
+      const tokens = node.querySelectorAll('span')
+      const first = tokens[0].firstChild!
+      const last = tokens[tokens.length - 1].firstChild!
+      if (first === last) throw new Error('Expected multiple syntax tokens')
+      const range = document.createRange()
+      range.setStart(first, 0)
+      range.setEnd(last, last.textContent!.length)
+      const selection = window.getSelection()!
+      selection.removeAllRanges()
+      selection.addRange(range)
+      return selection.toString()
+    })
+    expect(selection).toBe(source)
+    await panel.getByRole('button', { name: '引用追问' }).click()
+    await expect(page.getByRole('group', { name: '引用内容' })).toContainText(source)
+    const editor = page.getByRole('textbox', { name: '消息', exact: true })
+    await editor.fill('解释这段代码')
+    const confirmed = page.waitForResponse(response => /\/api\/sessions\/[^/]+\/files\/content\?/.test(response.url()) && response.ok())
+    await page.getByRole('button', { name: '发送', exact: true }).click()
+    await confirmed
+    await expect.poll(() => model.exchanges[0]?.body.messages.at(-1)?.content).toBe('> ' + source + '\n\n解释这段代码')
+    model.exchanges[0]!.delta({ role: 'assistant', content: '请查看[项目外文件](../outside.md)。' })
+    model.exchanges[0]!.finish()
+    await expect(editor).toHaveText('')
+    expect(await page.evaluate(() => localStorage.getItem('agent-learning:draft:new-session'))).toBeNull()
+    await expect(code).toHaveText(source)
+    await project.click()
+    await expect(tree.getByText('answer.ts')).toBeVisible()
+    await tree.getByText('page.html').click()
+    await expect(code).toContainText('<main>preview</main>')
+    await expect(code.locator('span').first()).toBeVisible()
+    await panel.getByRole('button', { name: '预览', exact: true }).click()
+    const html = await realpath(join(directory, 'page.html'))
+    await expect.poll(() => readFile(desktopLog, 'utf8').catch(() => '')).toContain(JSON.stringify({ command: '/usr/bin/open', args: [html] }))
+    await panel.getByRole('button', { name: 'workspace', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'src', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'other.ts' }).click()
+    await expect(code).toHaveText('export const other = 1')
+    await page.getByRole('link', { name: '项目外文件' }).click()
+    await expect(panel.getByRole('alert')).toHaveText('此文件不在当前项目内。')
+    await expect(panel.getByRole('button', { name: /Finder|默认软件|预览/ })).toHaveCount(0)
+    await expect(panel.getByRole('link', { name: '下载' })).toHaveCount(0)
   } finally {
     await stop(backend?.child)
     await model.close()

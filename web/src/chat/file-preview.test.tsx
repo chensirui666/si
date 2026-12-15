@@ -1,11 +1,13 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
 import type { RunningState, SessionFileMetadata } from '@agent-learning/server/protocol'
-import { actOnSessionFile, getSessionFileContent, getSessionFileMetadata } from './client'
+import { type FileScope, getDirectoryListing, actOnSessionFile, getSessionFileContent, getSessionFileMetadata } from './client'
+import { RequestError } from '../i18n/messages'
 import { useFilePreview } from './file-preview'
 
 vi.mock('./client', () => ({
   getSessionFileMetadata: vi.fn(),
+  getDirectoryListing: vi.fn(),
   getSessionFileContent: vi.fn(),
   actOnSessionFile: vi.fn(),
 }))
@@ -21,7 +23,7 @@ test('switching files, closing, and switching sessions cancel obsolete requests'
   let finishOldRead: (value: string) => void = () => {}
   vi.mocked(getSessionFileContent).mockImplementation(async (_, file) => file.name === 'old.txt'
     ? await new Promise<string>(resolve => { finishOldRead = resolve }) : 'new text')
-  const { result, rerender } = renderHook(({ session }) => useFilePreview(session, null), { initialProps: { session: 'session-a' } })
+  const { result, rerender } = renderHook(({ session }) => useFilePreview(session as FileScope, null), { initialProps: { session: 'session:session-a' } })
   const trigger = document.createElement('button')
   const open = (path: string) => act(() => result.current.open({ path }, trigger))
   open('old.txt')
@@ -35,7 +37,7 @@ test('switching files, closing, and switching sessions cancel obsolete requests'
   open('old.txt')
   await waitFor(() => expect(getSessionFileContent).toHaveBeenCalledTimes(3))
   const last = vi.mocked(getSessionFileContent).mock.calls[2]?.[2]
-  rerender({ session: 'session-b' })
+  rerender({ session: 'session:session-b' })
   expect(last?.aborted).toBe(true)
   expect(result.current.file).toBeUndefined()
   open('old.txt')
@@ -55,7 +57,7 @@ test('tool batch settlement checks metadata once and reloads content only for a 
     activeTools: [{ assistantMessageId: 'round', contentIndex: 0 }, { assistantMessageId: 'round', contentIndex: 1 }],
   }
   const { result, rerender } = renderHook<ReturnType<typeof useFilePreview>, { running: RunningState }>(
-    ({ running }) => useFilePreview('session-a', running), { initialProps: { running: null } },
+    ({ running }) => useFilePreview('session:session-a', running), { initialProps: { running: null } },
   )
   act(() => result.current.open({ path: 'report.md' }, document.createElement('button')))
   await waitFor(() => expect(result.current.file?.content).toBe('version 1'))
@@ -78,9 +80,9 @@ test('tool batch settlement checks metadata once and reloads content only for a 
 test('document formats open through the desktop action without fetching content', async () => {
   vi.mocked(getSessionFileMetadata).mockResolvedValue(metadata('report.pdf', '1', 'external'))
   vi.mocked(actOnSessionFile).mockResolvedValue({ status: 'opened' })
-  const { result } = renderHook(() => useFilePreview('session-a', null))
+  const { result } = renderHook(() => useFilePreview('session:session-a', null))
   await act(async () => result.current.open({ path: 'report.pdf' }, document.createElement('button')))
-  expect(actOnSessionFile).toHaveBeenCalledWith('session-a', 'open', 'report.pdf', expect.any(AbortSignal))
+  expect(actOnSessionFile).toHaveBeenCalledWith('session:session-a', 'open', 'report.pdf', expect.any(AbortSignal))
   expect(getSessionFileContent).not.toHaveBeenCalled()
   expect(result.current.file).toBeUndefined()
 })
@@ -95,7 +97,7 @@ test('a settling batch does not interrupt the active open of an external file', 
     finishOpen = () => resolve({ status: 'opened' })
   }))
   const { result, rerender } = renderHook<ReturnType<typeof useFilePreview>, { running: RunningState }>(
-    ({ running }) => useFilePreview('session-a', running), { initialProps: { running: batch } },
+    ({ running }) => useFilePreview('session:session-a', running), { initialProps: { running: batch } },
   )
   const trigger = document.createElement('button')
   act(() => result.current.open({ path: 'prior.txt' }, trigger))
@@ -114,7 +116,7 @@ test('switching files discards the result of an in-flight background check', asy
   const readMetadata = vi.mocked(getSessionFileMetadata).mockImplementation(async (_, path) => metadata(path))
   vi.mocked(getSessionFileContent).mockImplementation(async (_, file) => file.name)
   const { result, rerender } = renderHook<ReturnType<typeof useFilePreview>, { running: RunningState }>(
-    ({ running }) => useFilePreview('session-a', running), { initialProps: { running: batch } },
+    ({ running }) => useFilePreview('session:session-a', running), { initialProps: { running: batch } },
   )
   const trigger = document.createElement('button')
   act(() => result.current.open({ path: 'prior.txt' }, trigger))
@@ -129,4 +131,133 @@ test('switching files discards the result of an in-flight background check', asy
   await act(async () => finishCheck(metadata('prior.txt', '2')))
   expect(result.current.file?.content).toBe('next.txt')
   expect(getSessionFileContent).toHaveBeenCalledTimes(2)
+})
+
+test('keeps the browser open for PDF and revalidates a draft only for its confirmed session', async () => {
+  vi.mocked(getSessionFileMetadata).mockImplementation(async (_, path) => metadata(path, '1', path.endsWith('.pdf') ? 'external' : 'text'))
+  vi.mocked(getSessionFileContent).mockImplementation(async scope => String(scope))
+  vi.mocked(actOnSessionFile).mockResolvedValue({ status: 'opened' })
+  vi.mocked(getDirectoryListing).mockImplementation(() => new Promise(() => {}))
+  const { result, rerender } = renderHook((scope: FileScope) => useFilePreview(scope, null), { initialProps: 'workspace:a' as FileScope })
+  const trigger = document.createElement('button')
+  act(() => {
+    result.current.showTree(trigger)
+    result.current.toggleDirectory('./src')
+    result.current.directories.load('.')
+    result.current.directories.load('.')
+  })
+  expect(getDirectoryListing).toHaveBeenCalledTimes(1)
+  const signal = vi.mocked(getDirectoryListing).mock.calls[0]![2]
+  await act(async () => result.current.open({ path: './manual.pdf' }, trigger))
+  expect(result.current.treeOpen).toBe(true)
+  expect(result.current.file).toBeUndefined()
+  await act(async () => result.current.open({ path: './src/a.ts' }, trigger))
+  expect(result.current.file?.content).toBe('workspace:a')
+  result.current.promote('a', 'new')
+  rerender('session:new')
+  expect(signal.aborted).toBe(true)
+  expect(result.current.expanded.has('./src')).toBe(true)
+  await waitFor(() => expect(result.current.file?.content).toBe('session:new'))
+  rerender('session:other')
+  expect(result.current.treeOpen).toBe(false)
+  expect(result.current.file).toBeUndefined()
+  expect(result.current.expanded.size).toBe(0)
+})
+
+test('a workspace change clears cached directories and never promotes a different project', async () => {
+  vi.mocked(getDirectoryListing).mockResolvedValue({ path: '/a', entries: [], truncated: false })
+  const { result, rerender } = renderHook((scope: FileScope) => useFilePreview(scope, null), { initialProps: 'workspace:a' as FileScope })
+  await act(async () => {
+    result.current.showTree(document.createElement('button'))
+    result.current.directories.load('.')
+  })
+  expect(result.current.directories.cache.size).toBe(1)
+  rerender('workspace:b')
+  expect(result.current.directories.cache.size).toBe(0)
+  act(() => result.current.showTree(document.createElement('button')))
+  result.current.promote('a', 'new')
+  rerender('session:new')
+  expect(result.current.treeOpen).toBe(false)
+})
+
+test('drops previous metadata and content if a subsequent request crosses the boundary', async () => {
+  const error = new RequestError({ key: 'file.error.outside_workspace' })
+  vi.mocked(getSessionFileMetadata).mockResolvedValue(metadata('guide.md'))
+  vi.mocked(getSessionFileContent).mockRejectedValueOnce(error).mockResolvedValue('guide')
+  vi.mocked(actOnSessionFile).mockRejectedValue(error)
+  const { result } = renderHook(() => useFilePreview('session:a', null))
+  const trigger = document.createElement('button')
+  await act(async () => result.current.open({ path: 'guide.md' }, trigger))
+  expect(result.current.file?.metadata).toBeUndefined()
+  await act(async () => result.current.refresh())
+  expect(result.current.file?.content).toBe('guide')
+  await act(async () => result.current.runAction('open'))
+  expect(result.current.file?.metadata).toBeUndefined()
+  expect(result.current.file?.content).toBeUndefined()
+  expect(result.current.file?.error?.key).toBe('file.error.outside_workspace')
+})
+
+test('retains the last complete preview across transient metadata and content refresh failures', async () => {
+  const first = metadata('guide.md')
+  const next = metadata('guide.md', '2')
+  vi.mocked(getSessionFileMetadata).mockResolvedValueOnce(first).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(next)
+  vi.mocked(getSessionFileContent).mockResolvedValueOnce('original').mockRejectedValueOnce(new RequestError({ key: 'file.error.changed' }))
+    .mockResolvedValue('updated')
+  const { result } = renderHook(() => useFilePreview('workspace:a', null))
+  await act(async () => result.current.open({ path: 'guide.md' }, document.createElement('button')))
+  for (const key of ['file.error.request_failed', 'file.error.changed']) {
+    await act(async () => result.current.refresh())
+    expect(result.current.file).toMatchObject({ loading: false, content: 'original', metadata: first, error: { key } })
+  }
+  await act(async () => result.current.refresh())
+  expect(result.current.file).toMatchObject({ loading: false, content: 'updated', metadata: next })
+  expect(result.current.file?.error).toBeUndefined()
+})
+
+test.each(['outside_workspace', 'not_found', 'protected_path', 'symlink', 'not_file'] as const)(
+  'discards stale files and directory listings after %s', async code => {
+    const error = new RequestError({ key: `file.error.${code}` })
+    vi.mocked(getSessionFileMetadata).mockResolvedValue(metadata('guide.md'))
+    vi.mocked(getSessionFileContent).mockResolvedValueOnce('guide').mockRejectedValueOnce(error)
+    vi.mocked(getDirectoryListing).mockResolvedValueOnce({ path: '/work', entries: [], truncated: false }).mockRejectedValueOnce(error)
+    const { result } = renderHook(() => useFilePreview('session:a', null))
+    await act(async () => {
+      result.current.directories.load('.')
+      result.current.open({ path: 'guide.md' }, document.createElement('button'))
+    })
+    expect(result.current.file?.content).toBe('guide')
+    expect(result.current.directories.cache.get('.')?.listing).toBeDefined()
+    await act(async () => {
+      result.current.directories.refresh()
+      result.current.refresh()
+    })
+    expect(result.current.directories.cache.get('.')).toEqual({ error: error.notice })
+    expect(result.current.file?.content).toBeUndefined()
+    expect(result.current.file?.metadata).toBeUndefined()
+    expect(result.current.file?.error).toEqual(error.notice)
+  },
+)
+
+test.each(['initial', 'refresh'])('opening a PDF during a slow %s read leaves no loading preview', async phase => {
+  vi.mocked(getSessionFileMetadata).mockImplementation(async (_, path) =>
+    metadata(path, '1', path.endsWith('.pdf') ? 'external' : 'text'))
+  vi.mocked(actOnSessionFile).mockResolvedValue({ status: 'opened' })
+  const content = vi.mocked(getSessionFileContent)
+  if (phase === 'refresh') content.mockResolvedValueOnce('existing')
+  let finish!: (text: string) => void
+  content.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const { result } = renderHook(() => useFilePreview('workspace:a', null))
+  const trigger = document.createElement('button')
+  act(() => { result.current.showTree(trigger); result.current.setSplit(true) })
+  await act(async () => result.current.open({ path: 'slow.txt' }, trigger))
+  if (phase === 'refresh') await act(async () => result.current.refresh())
+  expect(result.current.file?.loading).toBe(true)
+  const signal = content.mock.calls.at(-1)![2]
+  await act(async () => result.current.open({ path: 'report.pdf' }, trigger))
+  expect(signal.aborted).toBe(true)
+  expect(actOnSessionFile).toHaveBeenCalledOnce()
+  await act(async () => finish('obsolete'))
+  expect(result.current.treeVisible).toBe(true)
+  if (phase === 'initial') expect(result.current.file).toBeUndefined()
+  else expect(result.current.file).toMatchObject({ loading: false, content: 'existing', target: { path: 'slow.txt' } })
 })

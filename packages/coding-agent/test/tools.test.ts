@@ -141,13 +141,13 @@ it.each([
 it('registers canonical regular files once and rejects invalid paths without recording partial results', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'si-present-'))
   const cwd = join(directory, 'workspace')
-  const managed = join(directory, 'managed')
+  const managed = join(cwd, 'managed')
   const credential = join(cwd, 'credentials.json')
   const credentialTemporary = credential + '.' + 'a'.repeat(24) + '.tmp'
   const outside = `${directory}/report.pdf`
   const runtime = new ToolRuntime()
   try {
-    await Promise.all([mkdir(cwd), mkdir(managed), writeFile(outside, '%PDF-1.7')])
+    await Promise.all([mkdir(managed, { recursive: true }), writeFile(outside, '%PDF-1.7')])
     await Promise.all([
       writeFile(join(cwd, 'report.md'), '# Report'),
       writeFile(join(managed, 'private.md'), 'private'),
@@ -160,16 +160,17 @@ it('registers canonical regular files once and rejects invalid paths without rec
     expect(buildSystemPrompt(cwd, tools)).toContain('call present for standalone deliverables')
     expect(buildSystemPrompt(cwd, tools.filter(tool => tool !== present))).not.toContain('call present')
     expect(buildSystemPrompt(cwd, tools)).toContain('[filename](path)')
+    expect(buildSystemPrompt(cwd, tools)).toContain('inside the current workspace')
     const recordDetails = vi.fn()
     const context = { signal: new AbortController().signal, toolCallId: 'present', contentIndex: 0, recordDetails }
-    await expect(present.execute({ files: [{ path: './report.md', description: 'Report' }, { path: 'report.md' }, { path: outside }] }, context))
-      .resolves.toBe('Presented 2 files.')
+    await expect(present.execute({ files: [{ path: './report.md', description: 'Report' }, { path: 'report.md' }] }, context))
+      .resolves.toBe('Presented 1 file.')
     expect(recordDetails).toHaveBeenCalledExactlyOnceWith({ presentedFiles: [
-      { path: await realpath(join(cwd, 'report.md')), description: 'Report' }, { path: await realpath(outside) },
+      { path: await realpath(join(cwd, 'report.md')), description: 'Report' },
     ] })
     recordDetails.mockClear()
-    for (const path of ['missing.md', '.', 'linked.md', 'linked-folder/../report.md', 'report.md/', '\0.md',
-      join(managed, 'private.md'), directory + '/managed/../workspace/report.md', credentialTemporary, join(homedir(), '.agent-learning', 'auth.json')]) {
+    for (const path of [outside, '../report.pdf', 'missing.md', '.', 'linked.md', 'linked-folder/../report.md', 'report.md/', '\0.md',
+      join(managed, 'private.md'), cwd + '/managed/../report.md', credentialTemporary, join(homedir(), '.agent-learning', 'auth.json')]) {
       await expect(present.execute({ files: [{ path: 'report.md' }, { path }] }, context)).rejects.toThrow()
       expect(recordDetails).not.toHaveBeenCalled()
     }

@@ -5,6 +5,7 @@ import { posix } from 'node:path'
 import { isDeliverablePathInput } from './presented-files.js'
 
 const messages = {
+  outside_workspace: 'The path is outside the current workspace.',
   invalid_path: 'Invalid file path.',
   not_found: 'File not found.',
   symlink: 'Symbolic links are not supported.',
@@ -30,15 +31,33 @@ function fileKey(stats: BigIntStats): string {
   return `${stats.dev}:${stats.ino}`
 }
 
-export async function resolveDeliverablePath(input: string, cwd: string, protectedPaths: readonly string[] = []): Promise<{ path: string; stat: BigIntStats }> {
+function expandAlias(path: string) {
+  const prefix = /^\/[^/]+/.exec(path)?.[0]
+  const alias = prefix && systemAliases.get(prefix)
+  return alias ? alias + path.slice(prefix.length) : path
+}
+
+function assertWithin(root: string, path: string) {
+  const relative = posix.relative(root, path)
+  if (relative === '..' || relative.startsWith('../') || posix.isAbsolute(relative)) {
+    throw new DeliverablePathError('outside_workspace')
+  }
+}
+
+export async function resolveDeliverablePath(input: string, cwd: string, protectedPaths: readonly string[] = []) {
+  const { path, stat } = await resolveEntry(input, cwd, protectedPaths, false)
+  return { path, stat }
+}
+
+export function resolveDeliverableDirectory(input: string, cwd: string, protectedPaths: readonly string[] = []) {
+  return resolveEntry(input, cwd, protectedPaths, true)
+}
+
+async function resolveEntry(input: string, cwd: string, protectedPaths: readonly string[], directory: boolean) {
   if (!isDeliverablePathInput(input)) throw new DeliverablePathError('invalid_path')
   const raw = input.startsWith('/') ? input : input.startsWith('~/') ? `${homedir()}/${input.slice(2)}` : `${cwd}/${input}`
   const protectedRoots = [posix.join(homedir(), '.agent-learning'), ...protectedPaths].map(path => posix.resolve(path))
-  const rootKeys = protectedRoots.map(path => {
-    const prefix = /^\/[^/]+/.exec(path)?.[0]
-    const alias = prefix && systemAliases.get(prefix)
-    return pathKey(alias ? alias + path.slice(prefix.length) : path)
-  })
+  const rootKeys = protectedRoots.map(path => pathKey(expandAlias(path)))
   const protectedFiles = new Set(await Promise.all(protectedRoots.map(async path => {
     try { return fileKey(await stat(path, { bigint: true })) } catch { return undefined }
   })))
@@ -49,10 +68,16 @@ export async function resolveDeliverablePath(input: string, cwd: string, protect
       || entry && protectedFiles.has(fileKey(entry))) throw new DeliverablePathError('protected_path')
   }
   const parts = raw.split('/').filter(Boolean)
+  if (!parts.length) parts.push('.')
   let path = '/'
   try {
+    const root = await realpath(cwd)
+    // Reject even missing outside targets without probing them. Walk the original
+    // components below so that a link followed by ".." cannot be normalized away.
+    assertWithin(pathKey(root), pathKey(posix.resolve(expandAlias(raw))))
     assertPublic(path)
     for (const [index, part] of parts.entries()) {
+      if (part === '..' && pathKey(path) === pathKey(root)) throw new DeliverablePathError('outside_workspace')
       path = posix.join(path, part)
       assertPublic(path)
       let entry = await lstat(path, { bigint: true })
@@ -70,12 +95,13 @@ export async function resolveDeliverablePath(input: string, cwd: string, protect
         if (!entry.isDirectory()) throw new DeliverablePathError('not_file')
         continue
       }
-      if (!entry.isFile() || input.endsWith('/')) throw new DeliverablePathError('not_file')
+      if (directory ? !entry.isDirectory() : !entry.isFile() || input.endsWith('/')) throw new DeliverablePathError('not_file')
       const canonical = await realpath(path)
       if (pathKey(canonical) !== pathKey(path)) throw new DeliverablePathError('symlink')
+      assertWithin(root, canonical)
       assertPublic(canonical)
       if (!isDeliverablePathInput(canonical)) throw new DeliverablePathError('invalid_path')
-      return { path: canonical, stat: entry }
+      return { path: canonical, stat: entry, assertPublic }
     }
     throw new DeliverablePathError('not_file')
   } catch (error) {

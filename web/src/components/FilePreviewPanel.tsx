@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { clampPreviewWidth } from './file-preview-layout'
 
@@ -11,12 +11,24 @@ function savedWidth() {
   } catch { return undefined }
 }
 
-export function FilePreviewPanel({ children, onClose }: { children: ReactNode; onClose: () => void }) {
+export function FilePreviewPanel({ children, onClose, onSplit }: {
+  children: ReactNode; onClose: () => void; onSplit: (split: boolean) => void
+}) {
   const { t } = useTranslation()
   const panel = useRef<HTMLElement>(null)
   const drag = useRef<{ pointer: number; x: number; width: number } | undefined>(undefined)
   const [dragging, setDragging] = useState(false)
   const [width, setWidth] = useState(savedWidth)
+
+  useLayoutEffect(() => {
+    const element = panel.current
+    if (!element || typeof ResizeObserver === 'undefined') return
+    const measure = () => onSplit(element.clientWidth >= 620)
+    const observer = new ResizeObserver(measure)
+    measure()
+    observer.observe(element)
+    return () => { observer.disconnect(); onSplit(false) }
+  }, [onSplit])
 
   function resize(next: number | undefined, persist = false) {
     const layout = panel.current?.parentElement

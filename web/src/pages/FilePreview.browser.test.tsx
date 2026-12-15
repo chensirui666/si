@@ -29,6 +29,8 @@ function conversation(running = false, seq = 1): ConversationSnapshot {
   const answer = [
     '[查看报告](docs/report.md) · `report.md` · `unique.ts` · `index.ts` · [`report.md`](https://example.test)',
     '[代码范围](code.ts#L10-L12) · [PDF](file:///tmp/handout.pdf) · [Excel](/tmp/book.xlsx) · [HTML](/tmp/index.html)',
+    '[越界](/tmp/elsewhere.txt)',
+    '```ts\nconst chatValue = 123\n```',
     '[缺失](missing.txt) · [拦截](blocked.pdf) · [慢文件](slow.txt)',
     '![工作区小图](chart.png) ![临时小图](/tmp/chart.png)',
   ].join('\n\n')
@@ -51,18 +53,25 @@ async function mockFiles(page: Page) {
   let reportVersion = 1
   let releaseSlow: () => void = () => {}
   const slow = new Promise<void>(resolve => { releaseSlow = resolve })
-  await page.route('**/api/sessions/session-a/files/**', async route => {
+  await page.route('**/api/*/*/files/**', async route => {
     const url = new URL(route.request().url())
     const action = url.pathname.split('/').at(-1)!
     const path = url.searchParams.get('path') ?? route.request().postDataJSON().path
     const name = path.split('/').at(-1) as string
     calls.push({ path, action })
+    if (name === 'elsewhere.txt') return route.fulfill({ status: 403, json: { code: 'outside_workspace' } })
+    if (action === 'list') {
+      const folders = path === '.' ? ['.git', 'src'] : []
+      const items = path === '.' ? ['.DS_Store', 'handout.pdf', 'index.html', 'icon.svg', 'raw.unknown', 'long.ts', 'guide.mdx'] : ['App.tsx']
+      return route.fulfill({ json: { path: path === '.' ? workspace : workspace + path.slice(1), truncated: false,
+        entries: [...folders.map(name => ({ name, kind: 'directory' })), ...items.map(name => ({ name, kind: 'file' }))] } })
+    }
     if (name === 'missing.txt') return route.fulfill({ status: 404, json: { code: 'not_found' } })
     if (action === 'metadata') {
-      const kind = name.endsWith('.md') ? 'markdown' : name.endsWith('.png') ? 'image' :
-        /\.(pdf|xlsx|html)$/.test(name) ? 'external' : 'text'
+      const kind = /\.mdx?$/.test(name) ? 'markdown' : name.endsWith('.png') ? 'image' :
+        /\.(pdf|xlsx)$/.test(name) ? 'external' : 'text'
       const metadata: SessionFileMetadata = {
-        path: path.startsWith('/') ? path : `${workspace}/${path}`, name, kind,
+        path: path.startsWith('/') ? path : `${workspace}/${path.replace(/^\.\//, '')}`, name, kind,
         version: kind === 'markdown' ? String(reportVersion) : '1', size: 100, desktopAvailable: true, canOpen: name !== 'blocked.pdf',
       }
       return route.fulfill({ json: metadata })
@@ -70,6 +79,11 @@ async function mockFiles(page: Page) {
     if (action === 'content') {
       if (name.endsWith('.png')) return route.fulfill({ contentType: 'image/png', body: png })
       if (name === 'slow.txt') await slow
+      const sources: Record<string, string> = {
+        'index.html': '<main>hello</main>', 'App.tsx': 'const App = <div />', 'icon.svg': '<svg width="12"/>',
+        'long.ts': 'const x = ' + 'x'.repeat(1001), 'guide.mdx': '# Guide\n\n<Test />', 'raw.unknown': 'const x = 42',
+      }
+      if (sources[name]) return route.fulfill({ contentType: 'text/plain', body: sources[name] })
       const body = name === 'report.md' ? `# 报告第 ${reportVersion} 版\n\n![附图](assets/chart.png)`
         : Array.from({ length: 35 }, (_, i) => `line ${i + 1}`).join('\n')
       return route.fulfill({ contentType: 'text/plain; charset=utf-8', body }).catch(() => {})
@@ -113,7 +127,7 @@ test('交付卡片、Markdown、反引号、工具和编辑汇总经同一入口
   const close = () => preview.getByRole('button', { name: '关闭' }).click()
   await cards.getByRole('button', { name: /report\.md/ }).click()
   await expect(preview.getByRole('heading', { name: '报告第 1 版' })).toBeVisible()
-  await expect(preview.locator('.file-preview-directory')).toHaveText('docs ›')
+  await expect(preview.locator('.file-preview-directory')).toHaveText('workspace › docs ›')
   await expect(preview.locator('.file-preview-header')).toHaveCSS('flex-wrap', 'nowrap')
   await preview.getByRole('heading', { name: '报告第 1 版' }).evaluate(node => {
     const range = document.createRange()
@@ -136,6 +150,7 @@ test('交付卡片、Markdown、反引号、工具和编辑汇总经同一入口
   await expect(preview.getByText('报告第 1 版')).toBeVisible()
   await close()
   await page.getByRole('link', { name: '代码范围' }).click()
+  await expect(preview.locator('.file-preview-code mark span').first()).toBeVisible()
   await expect(preview.locator('.file-preview-code mark')).toHaveText('line 10\nline 11\nline 12')
   await expect(preview.locator('.file-preview-numbers mark')).toHaveText('10\n11\n12')
   expect(await preview.locator('.file-preview-code').textContent()).toContain('line 12\nline 13')
@@ -163,12 +178,16 @@ test('外部格式走本机打开，缺失和拦截保留定位及刷新操作',
   await mount(<ChatPageHarness modelConfigured />)
   await publish(page, conversation())
   const preview = page.getByRole('complementary', { name: '文件预览' })
-  for (const [label, name] of [['PDF', 'handout.pdf'], ['Excel', 'book.xlsx'], ['HTML', 'index.html']]) {
+  for (const [label, name] of [['PDF', 'handout.pdf'], ['Excel', 'book.xlsx']]) {
     await page.getByRole('link', { name: label, exact: true }).click()
     await expect.poll(() => files.calls).toContainEqual({ action: 'open', path: `/tmp/${name}` })
     await expect(preview).toHaveCount(0)
   }
   await expect(page.getByText('已打开 handout.pdf')).toBeVisible()
+  await page.getByRole('link', { name: '越界' }).click()
+  await expect(preview.getByRole('alert')).toHaveText('此文件不在当前项目内。')
+  await expect(preview.getByRole('button', { name: /Finder|默认软件/ })).toHaveCount(0)
+  await expect(preview.getByRole('link', { name: '下载' })).toHaveCount(0)
   await page.getByRole('link', { name: '缺失' }).click()
   await expect(preview.getByRole('alert')).toHaveText('找不到此文件。')
   await expect(preview.getByRole('button', { name: '刷新文件' })).toBeEnabled()
@@ -223,4 +242,128 @@ test('切换文件取消旧请求，整批工具结算只检测一次版本，�
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   await expect(report).toBeFocused()
+})
+
+test('按需展开文件树，宽面板并排，窄面板和对话框切换，菜单优先响应 Escape', async ({ mount, page }) => {
+  const files = await mockFiles(page)
+  await page.setViewportSize({ width: 1920, height: 960 })
+  await mount(<ChatPageHarness modelConfigured />)
+  await publish(page, conversation())
+  await expect(page.locator('.markdown-code code span').first()).toBeVisible()
+  const toggle = page.getByRole('button', { name: '项目文件', exact: true })
+  await toggle.click()
+  const tree = page.getByRole('navigation', { name: '项目文件' })
+  await expect(tree.getByText('.git', { exact: true })).toBeVisible()
+  await expect(tree.getByText('.DS_Store')).toBeVisible()
+  expect(files.calls.filter(call => call.action === 'list')).toEqual([{ path: '.', action: 'list' }])
+  await tree.getByText('handout.pdf').click()
+  await expect.poll(() => files.calls).toContainEqual({ path: './handout.pdf', action: 'open' })
+  await expect(tree).toBeVisible()
+  await tree.getByText('src').click()
+  await tree.getByText('App.tsx').click()
+  const preview = page.locator('.file-preview-surface')
+  const code = preview.locator('.file-preview-code')
+  await expect(code.locator('span').first()).toBeVisible()
+  await expect(preview.locator('.file-preview-directory')).toHaveText('workspace › src ›')
+  await expect(tree).toBeVisible()
+  await expect(preview.locator('[data-response-text]')).toHaveCount(1)
+  await preview.getByRole('button', { name: 'src' }).click()
+  await page.getByRole('menuitem', { name: '返回上级' }).click()
+  await page.getByRole('menuitem', { name: 'src' }).click()
+  await expect(page.getByRole('menuitem', { name: 'App.tsx' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await expect(preview).toBeVisible()
+  for (const name of ['index.html', 'icon.svg']) {
+    await tree.getByText(name).click()
+    await expect(preview.getByRole('heading', { name, exact: true })).toBeVisible()
+    await expect(code.locator('span').first()).toBeVisible()
+    await preview.getByRole('button', { name: '预览', exact: true }).click()
+    await expect.poll(() => files.calls).toContainEqual({ path: './' + name, action: 'open' })
+  }
+  await tree.getByText('guide.mdx').click()
+  await expect(preview.getByRole('heading', { name: 'Guide', exact: true })).toBeVisible()
+  await preview.getByRole('button', { name: '源码' }).click()
+  await expect(code.locator('span').first()).toBeVisible()
+  for (const name of ['long.ts', 'raw.unknown']) {
+    await tree.getByText(name).click()
+    await expect(preview.locator('.file-preview-heading')).toContainText(name)
+    await expect(code).toContainText('const x')
+    await expect(code.locator('span')).toHaveCount(0)
+  }
+  await page.setViewportSize({ width: 1200, height: 780 })
+  await expect(tree).toBeHidden()
+  await preview.getByRole('button', { name: '显示文件树' }).click()
+  await expect(preview).toBeHidden()
+  await tree.getByText('App.tsx').click()
+  await expect(code.locator('span').first()).toBeVisible()
+  await page.setViewportSize({ width: 420, height: 750 })
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toHaveCount(1)
+  await dialog.getByRole('button', { name: '显示文件树' }).click()
+  await dialog.getByText('index.html', { exact: true }).click()
+  await dialog.getByRole('button', { name: 'workspace' }).click()
+  await expect(page.getByRole('menu')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeVisible()
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(toggle).toBeFocused()
+})
+
+test('草稿文件引用按项目清理，首发成功后沿用文件树并通过会话重新确认内容', async ({ mount, page }) => {
+  await mockFiles(page)
+  const projects = ['workspace', 'other'].map((name, i) => ({ name, id: 'workspace-' + i, path: '/tmp/' + name, available: true }))
+  const sessions: { id: string; name: string; workspaceId: string; createdAt: string }[] = []
+  await page.route('**/api/workspaces', route => route.fulfill({ json: { workspaces: projects } }))
+  await page.route('**/api/sessions', route => route.fulfill({ json: { sessions } }))
+  await page.route('**/api/settings/permission', route => route.fulfill({ json: { defaultPermissionMode: 'normal' } }))
+  let sent = ''
+  await page.route('**/api/sessions/start', route => {
+    const { clientMessageId, workspaceId, text } = route.request().postDataJSON()
+    sent = text
+    const session = { id: clientMessageId, name: '首发', workspaceId, createdAt: new Date().toISOString() }
+    sessions.push(session)
+    return route.fulfill({ status: 202, json: { session,
+      accepted: { kind: 'message', sessionId: session.id, clientMessageId, userMessageId: 'user', acceptedSeq: 1 } } })
+  })
+  await mount(<ChatPageHarness modelConfigured useWorkspaceApi />)
+  const select = async (name: string) => {
+    await page.getByRole('combobox', { name: '工作区', exact: true }).click()
+    await page.getByRole('option', { name, exact: true }).click()
+  }
+  const quote = page.getByRole('group', { name: '引用内容' })
+  const code = page.locator('.file-preview-code code')
+  for (const change of [true, false]) {
+    await select('workspace')
+    await page.getByRole('button', { name: '项目文件' }).click()
+    const tree = page.getByRole('navigation', { name: '项目文件' })
+    await tree.getByText('src').click()
+    await tree.getByText('App.tsx').click()
+    await expect(code.locator('span').nth(1)).toBeVisible()
+    await code.evaluate(node => {
+      const tokens = node.querySelectorAll('span')
+      const range = document.createRange()
+      range.setStart(tokens[0].firstChild!, 0)
+      range.setEndAfter(tokens[tokens.length - 1])
+      window.getSelection()!.removeAllRanges()
+      window.getSelection()!.addRange(range)
+    })
+    await page.getByRole('button', { name: '引用追问' }).click()
+    await expect(quote).toContainText('const App = <div />')
+    if (change) {
+      await select('other')
+      await expect(quote).toHaveCount(0)
+      await expect(code).toHaveCount(0)
+    }
+  }
+  const recheck = page.waitForRequest('**/api/sessions/*/files/content?*')
+  await page.getByRole('textbox', { name: '消息', exact: true }).fill('解释代码')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await recheck
+  expect(sent).toBe('> const App = <div />\n\n解释代码')
+  await expect(code).toHaveText('const App = <div />')
+  await expect(quote).toHaveCount(0)
+  expect(await page.evaluate(() => localStorage.getItem('agent-learning:draft:new-session'))).toBeNull()
 })

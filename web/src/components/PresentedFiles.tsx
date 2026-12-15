@@ -1,15 +1,15 @@
 import { ExternalLinkIcon, FolderOpenIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { PresentedFile } from '@agent-learning/server/protocol'
-import { fileName, type OpenFile } from '../chat/deliverables'
+import { fileName, outsideWorkspace, type OpenFile } from '../chat/deliverables'
 import { Button } from './ui/button'
 import { FileTypeIcon, fileFormat } from './FileTypeIcon'
 import './file-preview.css'
 
 export type FileCardAction = (action: 'open' | 'reveal', path: string) => void
 
-export function PresentedFiles({ files, onOpenFile, onFileAction }: {
-  files: readonly PresentedFile[]; onOpenFile: OpenFile; onFileAction?: FileCardAction
+export function PresentedFiles({ files, workspace, onOpenFile, onFileAction }: {
+  files: readonly PresentedFile[]; workspace?: string; onOpenFile: OpenFile; onFileAction?: FileCardAction
 }) {
   const { t } = useTranslation()
   if (!files.length) return null
@@ -23,7 +23,7 @@ export function PresentedFiles({ files, onOpenFile, onFileAction }: {
           <span className="presented-file-copy"><strong>{name}</strong>
             <span>{file.description?.trim() || fileFormat(file.path) || t('file.formatUnknown')}</span></span>
         </Button>
-        {onFileAction && <div className="presented-file-actions">
+        {onFileAction && !outsideWorkspace(file.path, workspace) && <div className="presented-file-actions">
           <Button type="button" variant="ghost" size="icon-sm" title={t('file.openDefault')} aria-label={t('file.openDefault')}
             onClick={() => onFileAction('open', file.path)}><ExternalLinkIcon aria-hidden="true" /></Button>
           <Button type="button" variant="ghost" size="icon-sm" title={t('file.reveal')} aria-label={t('file.reveal')}

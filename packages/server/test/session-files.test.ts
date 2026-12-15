@@ -1,7 +1,10 @@
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { chmod, link, mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { SessionStore } from '@agent-learning/coding-agent'
+import { desktopSessionFile, sessionFileMetadata } from '../src/webserver/session-files.js'
 import { WebServer } from '../src/webserver/index.js'
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8xkAAAAASUVORK5CYII=', 'base64')
@@ -12,10 +15,10 @@ async function fixture(desktop = true, legacyAuth?: string) {
   const dir = await mkdtemp(join(tmpdir(), 'agent-session-files-'))
   cleanup.push(() => rm(dir, { recursive: true, force: true }))
   const workspace = join(dir, 'workspace')
-  const memoryDirectory = join(dir, 'memory')
-  await mkdir(workspace)
+  const memoryDirectory = join(workspace, 'memory')
+  await mkdir(workspace, { mode: 0o700 })
   await mkdir(memoryDirectory)
-  const modelAuthPath = join(dir, 'credentials.json')
+  const modelAuthPath = join(workspace, 'credentials.json')
   if (legacyAuth !== undefined) await writeFile(modelAuthPath, legacyAuth, { mode: 0o600 })
   const execute = vi.fn(async (_command: string, _args: string[], signal: AbortSignal) => { signal.throwIfAborted() })
   const server = new WebServer({
@@ -27,6 +30,12 @@ async function fixture(desktop = true, legacyAuth?: string) {
     ...(legacyAuth !== undefined && { migrateLegacyModelProviders: true }),
     fileDesktop: desktop ? execute : false,
   })
+  const store = SessionStore.open(join(dir, 'sessions.sqlite'))
+  try {
+    const parent = { id: 'parent', workspaceId: 'test', name: 'Parent', createdAt: new Date().toISOString() }
+    store.save(parent.id, { summary: parent })
+    store.save('child', { summary: { ...parent, id: 'child', subagent: { parentSessionId: parent.id, cwd: workspace, allowedTools: [] } } })
+  } finally { store.close() }
   const app = await server.start()
   cleanup.push(() => server.close())
   const auth = await fetch(app.authUrl, { redirect: 'manual' })
@@ -39,14 +48,15 @@ async function fixture(desktop = true, legacyAuth?: string) {
   expect(session.status).toBe(201)
   const { id } = await session.json()
   const base = app.url + '/api/sessions/' + id + '/files/'
-  const get = (action: string, path: string, query = '') => fetch(base + action + '?' + new URLSearchParams({ path }) + query, {
+  const workspaceBase = app.url + '/api/workspaces/' + workspaceId + '/files/'
+  const get = (action: string, path: string, query = '', route = base) => fetch(route + action + '?' + new URLSearchParams({ path }) + query, {
     headers: { Cookie: cookie },
   })
-  const post = (action: string, path: string, origin: string | null = app.url, contentType = 'application/json') => fetch(base + action, {
+  const post = (action: string, path: string, origin: string | null = app.url, contentType = 'application/json', route = base) => fetch(route + action, {
     method: 'POST', headers: { Cookie: cookie, ...(origin && { Origin: origin }), 'Content-Type': contentType },
     body: JSON.stringify({ path }),
   })
-  return { dir, workspace, memoryDirectory, modelAuthPath, execute, base, get, post }
+  return { dir, workspace, memoryDirectory, modelAuthPath, execute, base, get, post, cookie, workspaceBase, workspaceId, id }
 }
 
 async function expectError(res: Response, status: number, code: string) {
@@ -73,7 +83,7 @@ it('requires cookie authentication and a same-origin JSON POST for desktop actio
   expect(app.execute).not.toHaveBeenCalled()
 })
 
-it('serves safe Markdown, verified in-workspace and external bitmaps, and attachment downloads', async () => {
+it('serves safe Markdown, verified in-workspace bitmaps, and attachment downloads', async () => {
   const app = await fixture()
   const md = '报告 "2026".md'
   const markdown = '# 交付报告\n\n内容'
@@ -88,14 +98,15 @@ it('serves safe Markdown, verified in-workspace and external bitmaps, and attach
   const content = await app.get('content', md)
   expect(content.headers.get('content-type')).toBe('text/plain; charset=utf-8')
   expect(await content.text()).toBe(markdown)
-  for (const path of ['image.png', outside]) {
+  await expectError(await app.get('content', outside, '&image=1'), 403, 'outside_workspace')
+  for (const path of ['image.png', join(app.workspace, 'image.png')]) {
     const image = await app.get('content', path, '&image=1')
     expect(image.status).toBe(200)
     expect(image.headers.get('content-type')).toBe('image/png')
     expect(Buffer.from(await image.arrayBuffer())).toEqual(png)
   }
   if (process.platform === 'darwin') {
-    const throughAlias = '/tmp/../..' + await realpath(outside)
+    const throughAlias = '/tmp/../..' + await realpath(join(app.workspace, 'image.png'))
     const image = await app.get('content', throughAlias, '&image=1')
     expect(image.status).toBe(200)
     expect(Buffer.from(await image.arrayBuffer())).toEqual(png)
@@ -118,7 +129,7 @@ it('serves safe Markdown, verified in-workspace and external bitmaps, and attach
 
 it('dispatches open and reveal only after validating the path and file contents', async () => {
   const app = await fixture()
-  const pdf = join(app.dir, 'report.pdf')
+  const pdf = join(app.workspace, 'report.pdf')
   await writeFile(pdf, '%PDF-1.4')
   expect(await (await app.post('open', pdf)).json()).toEqual({ status: 'opened' })
   expect(await (await app.post('reveal', pdf)).json()).toEqual({ status: 'revealed' })
@@ -182,7 +193,7 @@ it('blocks script files, executable permissions and magic, and active or unknown
     'mode.pdf': '%PDF-1.4',
     'magic.pdf': Buffer.from([0x7f, 0x45, 0x4c, 0x46]),
     'script.pdf': '\uFEFF#!/bin/sh\necho example',
-    'vector.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
+    'vector.svgz': '<svg xmlns="http://www.w3.org/2000/svg"/>',
     'unknown.bin': Buffer.from([0x80, 0x00, 0xff]),
   }
   for (const [path, bytes] of Object.entries(files)) await writeFile(join(app.workspace, path), bytes)
@@ -193,12 +204,13 @@ it('blocks script files, executable permissions and magic, and active or unknown
     expect(await (await app.post('reveal', path)).json()).toEqual({ status: 'revealed' })
   }
   expect(app.execute.mock.calls.every(([, args]) => args[0] === '-R')).toBe(true)
-  for (const path of ['vector.svg', 'unknown.bin']) await expectError(await app.get('content', path), 415, 'unsupported_content')
+  for (const path of ['vector.svgz', 'unknown.bin']) await expectError(await app.get('content', path), 415, 'unsupported_content')
   expect(await (await app.get('content', 'script.sh')).text()).toBe(files['script.sh'])
+  expect((await (await app.get('metadata', 'vector.svgz')).json()).kind).toBe('unsupported')
   await writeFile(join(app.workspace, 'wrong.png'), '<svg/>')
   await expectError(await app.get('content', 'wrong.png', '&image=1'), 415, 'unsupported_content')
   await writeFile(join(app.workspace, 'document.html'), '<script>document.title = "example"</script>')
-  await expectError(await app.get('content', 'document.html'), 415, 'unsupported_content')
+  expect(await (await app.get('content', 'document.html')).text()).toContain('<script>')
   expect((await app.get('download', 'document.html')).headers.get('content-disposition')).toMatch(/^attachment/)
 })
 
@@ -211,4 +223,105 @@ it('falls back to a download when there is no desktop executor', async () => {
     expect(await (await app.post(action, 'report.pdf')).json()).toEqual({ status: 'download' })
   }
   expect(app.execute).not.toHaveBeenCalled()
+})
+
+it('uses the same fenced routes and filtered one-level listing for drafts and sessions', async () => {
+  const app = await fixture()
+  const { workspace, modelAuthPath } = app
+  for (const action of ['list', 'metadata', 'content', 'download']) {
+    await expectError(await app.get(action, '.', '', app.base.replace(app.id, 'child')), 404, 'not_found')
+  }
+  await writeFile(modelAuthPath, '{}')
+  await link(modelAuthPath, join(workspace, 'secret-alias'))
+  await writeFile(modelAuthPath + '.lock.' + 'a'.repeat(24) + '.tmp', '')
+  execFileSync('mkfifo', [join(workspace, 'pipe')])
+  await mkdir(join(workspace, '.git'))
+  await mkdir(join(workspace, 'src'))
+  await symlink(workspace, join(workspace, 'link'))
+  await writeFile(join(workspace, '.DS_Store'), 'metadata')
+  await writeFile(join(workspace, 'report.txt'), 'hello')
+  await writeFile(join(app.dir, 'outside.pdf'), '%PDF')
+  await Promise.all(Array.from({ length: 501 }, (_, i) => writeFile(join(workspace, 'src', String(i)), '')))
+  for (const route of [app.base, app.workspaceBase]) {
+    for (const action of ['list', 'content', 'metadata', 'download', 'open', 'reveal']) {
+      const url = route + action + '?path=.'
+      expect((await fetch(url)).status).toBe(401)
+      await expectError(await fetch(url, { headers: { Cookie: app.cookie, Origin: 'https://external.example' } }), 403, 'invalid_origin')
+      const request = (path: string) => ['open', 'reveal'].includes(action)
+        ? app.post(action, path, undefined, undefined, route) : app.get(action, path, '', route)
+      await expectError(await request('../outside.pdf'), 403, 'outside_workspace')
+      await expectError(await request('secret-alias'), 403, 'protected_path')
+    }
+    const list = (path: string) => app.get('list', path, '', route)
+    await expectError(await app.get('metadata', 'pipe', '', route), 403, 'not_file')
+    await expectError(await list('link'), 403, 'symlink')
+    await expectError(await list('memory'), 403, 'protected_path')
+    const listing = await (await list('.')).json()
+    expect(listing).toEqual({ path: await realpath(workspace), truncated: false, entries: [
+      { name: '.git', kind: 'directory' }, { name: 'src', kind: 'directory' },
+      { name: '.DS_Store', kind: 'file' }, { name: 'report.txt', kind: 'file' },
+    ] })
+    const large = await (await list('src')).json()
+    expect(large.entries).toHaveLength(500)
+    expect(large.truncated).toBe(true)
+    expect(await (await app.get('download', 'report.txt', '', route)).text()).toBe('hello')
+    await expectError(await app.post('open', 'report.txt', null, undefined, route), 403, 'invalid_origin')
+    await expectError(await app.post('open', 'report.txt', undefined, 'text/plain', route), 415, 'invalid_path')
+  }
+  expect(app.execute).not.toHaveBeenCalled()
+})
+
+it('checks full text before opening source documents and sandboxes inline source on both routes', async () => {
+  const app = await fixture()
+  await writeFile(join(app.workspace, 'prefix.csv'), 'GIF89a,b')
+  expect((await app.get('content', 'prefix.csv')).headers.get('content-type')).toBe('text/plain; charset=utf-8')
+  await writeFile(join(app.workspace, 'script.html'), ' '.repeat(9000) + '#!/bin/sh')
+  await expectError(await app.post('open', 'script.html'), 403, 'open_blocked')
+  for (const extension of ['html', 'htm', 'csv', 'tsv', 'svg', 'mdx']) {
+    const path = 'source.' + extension
+    const file = join(app.workspace, path)
+    const text = extension === 'svg' ? '<svg><script/></svg>' : extension === 'mdx' ? '# Title' : '<script>data</script>'
+    await writeFile(file, text)
+    for (const route of [app.base, app.workspaceBase]) {
+      const metadata = await (await app.get('metadata', path, '', route)).json()
+      expect(metadata).toMatchObject({ kind: extension === 'mdx' ? 'markdown' : 'text', canOpen: extension !== 'mdx' })
+      const content = await app.get('content', path, '', route)
+      expect(content.headers.get('content-type')).toBe('text/plain; charset=utf-8')
+      expect(content.headers.get('content-security-policy')).toContain('sandbox')
+      expect(content.headers.get('x-content-type-options')).toBe('nosniff')
+      expect(await content.text()).toBe(text)
+      const opened = await app.post('open', path, undefined, undefined, route)
+      if (extension === 'mdx') await expectError(opened, 403, 'open_blocked')
+      else expect(await opened.json()).toEqual({ status: 'opened' })
+    }
+    await writeFile(file, Buffer.concat([Buffer.alloc(9000, 65), Buffer.from([255])]))
+    expect((await (await app.get('metadata', path)).json()).canOpen).toBe(false)
+    await expectError(await app.post('open', path), 403, 'open_blocked')
+    await expectError(await app.get('content', path), 415, 'unsupported_content')
+    await writeFile(file, 'a'.repeat(2 * 1024 * 1024 + 1))
+    await expectError(await app.get('content', path), 413, 'too_large')
+    const canOpenLarge = extension !== 'svg' && extension !== 'mdx'
+    expect((await (await app.get('metadata', path)).json()).canOpen).toBe(canOpenLarge)
+    if (!canOpenLarge) await expectError(await app.post('open', path), 403, 'open_blocked')
+    else expect((await app.post('open', path)).status).toBe(200)
+    await chmod(file, 0o755)
+    await expectError(await app.post('open', path), 403, 'open_blocked')
+  }
+})
+
+it('keeps MDX preview-only while allowing regular Markdown to open at both sizes', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'agent-mdx-'))
+  cleanup.push(() => rm(cwd, { recursive: true, force: true }))
+  const desktop = vi.fn(async () => {})
+  for (const text of ['# hello', 'a'.repeat(2 * 1024 * 1024 + 1)]) {
+    for (const path of ['page.md', 'page.markdown', 'page.mdx']) {
+      await writeFile(join(cwd, path), text)
+      const input = { cwd, path, desktop, protectedPaths: [], signal: new AbortController().signal }
+      const canOpen = path !== 'page.mdx'
+      await expect(sessionFileMetadata(input)).resolves.toMatchObject({ kind: 'markdown', canOpen })
+      if (canOpen) await expect(desktopSessionFile(input, 'open')).resolves.toEqual({ status: 'opened' })
+      else await expect(desktopSessionFile(input, 'open')).rejects.toMatchObject({ status: 403, code: 'open_blocked' })
+    }
+  }
+  expect(desktop).toHaveBeenCalledTimes(4)
 })

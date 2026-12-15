@@ -5,7 +5,7 @@ import { isModelOAuthErrorCode, isPermissionMode, isSettingsErrorCode } from '@a
 import type { BashJobsView, StopBashJobResult, WorkspaceSkills, PermissionMode, PermissionSettings, SessionPermission, SaveModelSelectionRequest, AbortRequest, AbortResult, ClientFrame, InterfaceLanguage, McpOAuthStartView, McpServerView, ManagedSkillView, PluginView, SaveMcpServerRequest, SessionList, SessionSummary, StartSessionResult, StartSessionRequest, SubmitMessageAccepted, SubmitMessageRequest, SubmitMessageResult, WebSettingsView, WorkspacePick, WorkspaceView } from '@agent-learning/server/protocol'
 import type { QuestionAnswer, QuestionReply, QuestionWaitSettings, QueueAction, QueueResult } from '@agent-learning/server/protocol'
 import type { AppConnectionCancel, AppConnectionStart, AppConnectionView, ComposioSettingsView } from '@agent-learning/server/protocol'
-import type { GoalControlInput, GoalView, SessionFileActionResult, SessionFileErrorCode, SessionFileMetadata } from '@agent-learning/server/protocol'
+import type { GoalControlInput, GoalView, DirectoryListing, SessionFileActionResult, SessionFileErrorCode, SessionFileMetadata } from '@agent-learning/server/protocol'
 import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, ProjectMemoryView, ScheduledRunView, SchedulePatch, ScheduleView, UserMemoryView } from '@agent-learning/server/protocol'
 import { RequestError } from '../i18n/messages'
 import type { CopyKey } from '../i18n/en'
@@ -955,18 +955,25 @@ export async function reviewPlan(sessionId: string, planId: string, action: Plan
   })
 }
 
-export function sessionFileUrl(sessionId: string, action: 'metadata' | 'content' | 'download', path: string, options?: {
+export type FileScope = `session:${string}` | `workspace:${string}`
+
+function fileBase(scope: FileScope) {
+  const kind = scope.startsWith('session:') ? 'sessions' : 'workspaces'
+  return `/api/${kind}/${encodeURIComponent(scope.slice(scope.indexOf(':') + 1))}/files`
+}
+
+export function sessionFileUrl(scope: FileScope, action: 'list' | 'metadata' | 'content' | 'download', path: string, options?: {
   image?: boolean; version?: string; imageRevision?: number
 }) {
   const query = new URLSearchParams({ path })
   if (options?.image) query.set('image', '1')
   if (options?.version) query.set('v', options.version)
   if (options?.imageRevision) query.set('r', String(options.imageRevision))
-  return `/api/sessions/${encodeURIComponent(sessionId)}/files/${action}?${query}`
+  return `${fileBase(scope)}/${action}?${query}`
 }
 
 const sessionFileErrors = new Set([
-  'invalid_path', 'not_found', 'symlink', 'not_file', 'protected_path', 'unreadable', 'too_large',
+  'outside_workspace', 'invalid_path', 'not_found', 'symlink', 'not_file', 'protected_path', 'unreadable', 'too_large',
   'unsupported_content', 'open_blocked', 'open_failed', 'changed', 'invalid_origin', 'request_failed',
 ] satisfies SessionFileErrorCode[])
 
@@ -981,8 +988,20 @@ async function requestSessionFile(path: string, signal: AbortSignal, options?: R
     : response.status === 403 ? 'request.forbidden' : 'file.error.request_failed', status: response.status })
 }
 
-export async function getSessionFileMetadata(sessionId: string, path: string, signal: AbortSignal): Promise<SessionFileMetadata> {
-  const response = await requestSessionFile(sessionFileUrl(sessionId, 'metadata', path), signal)
+export async function getDirectoryListing(scope: FileScope, path: string, signal: AbortSignal): Promise<DirectoryListing> {
+  const response = await requestSessionFile(sessionFileUrl(scope, 'list', path), signal)
+  const value: unknown = await response.json()
+  if (!record(value) || typeof value.path !== 'string' || !value.path.startsWith('/') || typeof value.truncated !== 'boolean'
+    || !Array.isArray(value.entries) || !value.entries.every(entry => record(entry) && typeof entry.name === 'string'
+      && entry.name && entry.name !== '.' && entry.name !== '..' && !entry.name.includes('/')
+      && (entry.kind === 'directory' || entry.kind === 'file'))) {
+    throw new RequestError({ key: 'file.error.request_failed' })
+  }
+  return value as DirectoryListing
+}
+
+export async function getSessionFileMetadata(scope: FileScope, path: string, signal: AbortSignal): Promise<SessionFileMetadata> {
+  const response = await requestSessionFile(sessionFileUrl(scope, 'metadata', path), signal)
   const value: unknown = await response.json()
   if (!record(value) || typeof value.path !== 'string' || !value.path.startsWith('/') || typeof value.name !== 'string' ||
     typeof value.version !== 'string' || typeof value.size !== 'number' || !Number.isSafeInteger(value.size) || value.size < 0 ||
@@ -993,14 +1012,14 @@ export async function getSessionFileMetadata(sessionId: string, path: string, si
   return value as SessionFileMetadata
 }
 
-export async function getSessionFileContent(sessionId: string, file: SessionFileMetadata, signal: AbortSignal) {
+export async function getSessionFileContent(scope: FileScope, file: SessionFileMetadata, signal: AbortSignal) {
   const image = file.kind === 'image'
-  const response = await requestSessionFile(sessionFileUrl(sessionId, 'content', file.path, { image, version: file.version }), signal)
+  const response = await requestSessionFile(sessionFileUrl(scope, 'content', file.path, { image, version: file.version }), signal)
   return image ? response.blob() : response.text()
 }
 
-export async function actOnSessionFile(sessionId: string, action: 'open' | 'reveal', path: string, signal: AbortSignal): Promise<SessionFileActionResult> {
-  const response = await requestSessionFile(`/api/sessions/${encodeURIComponent(sessionId)}/files/${action}`, signal, postJson({ path }))
+export async function actOnSessionFile(scope: FileScope, action: 'open' | 'reveal', path: string, signal: AbortSignal): Promise<SessionFileActionResult> {
+  const response = await requestSessionFile(`${fileBase(scope)}/${action}`, signal, postJson({ path }))
   const value: unknown = await response.json()
   const expected = action === 'open' ? 'opened' : 'revealed'
   if (record(value)) {

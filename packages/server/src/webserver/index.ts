@@ -34,6 +34,7 @@ import { ModelSettings } from './model-settings.js'
 import { ModelOAuth, ModelOAuthError } from './model-oauth.js'
 import { classifyScheduleHandoffError } from './schedule-handoff.js'
 import { formatSessionExport, isSessionExportFormat } from './session-export.js'
+import { listDirectory } from './directory-listing.js'
 import { desktopSessionFile, downloadSessionFile, fileContentCsp, SessionFileError, sessionFileContent, sessionFileMetadata, type FileDesktopExecutor } from './session-files.js'
 import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, ScheduleView, UserMemoryView } from './protocol.js'
 import type { BashJobsView, StopBashJobResult, GoalControlInput, ClientFrame, ConversationMessage as BrowserMessage, LanguageSettings, PermissionSettings, SessionPermission, ServerFrame, StartSessionResult, StartSessionRequest, WorkspaceSkills } from './protocol.js'
@@ -137,7 +138,7 @@ export type WebServerOptions = {
 }
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' }
 const maxBufferedBytes = 1024 * 1024
-const sessionFileRoute = /^\/api\/sessions\/([^/]+)\/files\/(metadata|content|download|open|reveal)$/
+const fileRoute = /^\/api\/(sessions|workspaces)\/([^/]+)\/files\/(list|metadata|content|download|open|reveal)$/
 const responseSecurityHeaders = {
   'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
 }
@@ -530,14 +531,14 @@ export class WebServer {
       return
     }
     if (!trustedRequest(req.headers, this.listenOrigin)) {
-      if (sessionFileRoute.test(target.split('?', 1)[0]!)) this.respond(res, 403, JSON.stringify({ code: 'invalid_origin' }), {
+      if (fileRoute.test(target.split('?', 1)[0]!)) this.respond(res, 403, JSON.stringify({ code: 'invalid_origin' }), {
         'content-type': 'application/json; charset=utf-8', 'content-security-policy': fileContentCsp,
       })
       else this.respond(res, 403, '访问地址或来源不可信')
       return
     }
     const url = new URL(target, 'http://local.invalid')
-    const files = sessionFileRoute.exec(url.pathname)
+    const files = fileRoute.exec(url.pathname)
     const tokens = url.searchParams.getAll('token')
     if (url.pathname === '/' && req.method === 'GET' && tokens.length) {
       if (tokens.length === 1 && this.auth!.matchesToken(tokens[0]!)) {
@@ -548,7 +549,7 @@ export class WebServer {
     }
     if (this.admit(req) !== 200) { this.respond(res, 401, '需要网页授权，请重新打开终端中的启动链接。'); return }
     if (this.closing) { this.json(res, 503, { error: '服务正在关闭' }); return }
-    if (files) { await this.handleSessionFile(req, res, url, files[1]!, files[2]!); return }
+    if (files) { await this.handleFile(req, res, url, files[1]!, files[2]!, files[3]!); return }
     if (isAppConnectionPath(url.pathname)) {
       try {
         if (!this.appConnections) throw new InputError(503, '应用连接设置暂时不可用。')
@@ -896,7 +897,7 @@ export class WebServer {
   }
   private modelDiscovery() { return this.modelSettings.view() }
 
-  private async handleSessionFile(req: IncomingMessage, res: ServerResponse, url: URL, segment: string, action: string) {
+  private async handleFile(req: IncomingMessage, res: ServerResponse, url: URL, scope: string, segment: string, action: string) {
     const controller = new AbortController()
     const abort = () => controller.abort()
     res.once('close', abort)
@@ -924,11 +925,16 @@ export class WebServer {
         path = paths[0]!
       }
       const id = checkedPathId(segment)
-      const session = this.store ? this.store.readSessionSummary(id) : this.sessions.list().find(item => item.id === id)
-      if (!session || session.subagent) throw new SessionFileError(404, 'not_found')
-      const cwd = await this.workspaces.resolveDirectory(session.workspaceId)
+      let workspaceId = id
+      if (scope === 'sessions') {
+        const session = this.store ? this.store.readSessionSummary(id) : this.sessions.list().find(item => item.id === id)
+        if (!session || session.subagent) throw new SessionFileError(404, 'not_found')
+        workspaceId = session.workspaceId
+      }
+      const cwd = await this.workspaces.resolveDirectory(workspaceId)
       const input = { cwd, path, protectedPaths: this.protectedFilePaths, desktop: this.options.fileDesktop, signal: controller.signal }
       if (desktop) json(200, await desktopSessionFile(input, action))
+      else if (action === 'list') json(200, await listDirectory(input))
       else if (action === 'metadata') json(200, await sessionFileMetadata(input))
       else if (action === 'download') {
         await downloadSessionFile(input, async ({ headers, stream }) => {

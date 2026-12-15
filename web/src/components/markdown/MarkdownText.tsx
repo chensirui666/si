@@ -24,7 +24,7 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
       const sourceOffset = block.key - (block.node.position?.start.offset ?? block.key)
       const filesReady = !streaming || index < parser.current.stableCount
       const rendered = streaming && cache.current.has(block) ? cache.current.get(block) : renderNode(block.node, block.key, { ...context, sourceOffset, filesReady })
-      if (!files || filesReady) nextCache.set(block, rendered)
+      if (filesReady) nextCache.set(block, rendered)
       return rendered
     })
     cache.current = streaming ? nextCache : new Map()

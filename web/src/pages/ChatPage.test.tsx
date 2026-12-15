@@ -972,3 +972,52 @@ it.each([
     sessionId, ...configured.defaultSelection, directoryVersion: 1, text: '续聊草稿',
   }))
 })
+
+it('新会话跨高亮片段引用后按原草稿清空，并在正式会话重新加载项目文件', async () => {
+  localStorage.removeItem(recentSessionKey)
+  localStorage.setItem('agent-learning:recent-workspace', 'workspace-1')
+  const source = controlled()
+  const sessions: typeof sessionA[] = []
+  const startSession = vi.fn<typeof client.startSession>(async input => {
+    const session = { ...sessionA, id: input.clientMessageId }
+    sessions.push(session)
+    return { session, accepted: { kind: 'message', sessionId: session.id, clientMessageId: session.id, userMessageId: 'first', acceptedSeq: 1 } }
+  })
+  const files = vi.spyOn(client, 'getDirectoryListing').mockResolvedValue({
+    path: '/tmp/workspace', entries: [{ name: 'answer.ts', kind: 'file' }], truncated: false,
+  })
+  const metadata = vi.spyOn(client, 'getSessionFileMetadata').mockResolvedValue({
+    name: 'answer.ts', path: '/tmp/workspace/answer.ts', kind: 'text', version: '1', size: 17, canOpen: false, desktopAvailable: true,
+  })
+  const content = vi.spyOn(client, 'getSessionFileContent').mockResolvedValue('const answer = 42')
+  const rects = vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([new DOMRect(85, 40, 90, 16)] as unknown as DOMRectList)
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 810, 620))
+  try {
+    render(<ChatPage getWorkspaces={getConfiguredWorkspaces} subscribe={source.subscribe} getModels={async () => configured}
+      getDefaultPermission={async () => 'normal'} getSessions={async () => [...sessions]} startSession={startSession} />)
+    await act(async () => { source.emit({ ...idle, snapshot: null }) })
+    fireEvent.click(await screen.findByRole('button', { name: '项目文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'answer.ts' }))
+    await waitFor(() => expect(document.querySelectorAll('.file-preview-code span').length).toBeGreaterThan(1))
+    const tokens = document.querySelectorAll('.file-preview-code span')
+    const range = document.createRange()
+    range.setStart(tokens[0].firstChild!, 0)
+    range.setEndAfter(tokens[tokens.length - 1])
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    fireEvent(document, new Event('selectionchange'))
+    fireEvent.click(screen.getByRole('button', { name: '引用追问' }))
+    expect(screen.getByRole('group', { name: '引用内容' })).toHaveTextContent('const answer = 42')
+    const editor = await pasteDraft('解释代码')
+    await act(async () => { fireEvent.keyDown(editor, { key: 'Enter' }) })
+    expect(startSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '> const answer = 42\n\n解释代码' }))
+    expect(localStorage.getItem(draftKey('new-session'))).toBeNull()
+    expect(screen.queryByRole('group', { name: '引用内容' })).toBeNull()
+    expect(content.mock.calls.map(call => call[0])).toEqual(['workspace:workspace-1', 'session:' + sessions[0].id])
+    expect(files.mock.calls.map(call => call[0])).toEqual(['workspace:workspace-1', 'session:' + sessions[0].id])
+    expect(document.querySelector('.file-preview-code')).toHaveTextContent('const answer = 42')
+  } finally {
+    for (const mock of [files, metadata, content, rects, bounds]) mock.mockRestore()
+  }
+})

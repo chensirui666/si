@@ -48,6 +48,14 @@ function resolveChangePath(displayPath: string, directory?: string) {
   return '/' + parts.join('/')
 }
 
+export function outsideWorkspace(path: string, workspace?: string) {
+  if (!workspace?.startsWith('/')) return false
+  const canonical = (value: string) => value.replace(/^\/(tmp|var|etc)(?=\/|$)/, '/private/$1')
+  const root = canonical(resolveChangePath(workspace))
+  const file = canonical(resolveChangePath(path, workspace))
+  return file.startsWith('/') && root !== '/' && file !== root && !file.startsWith(root + '/')
+}
+
 export function collectDeliverables(results: Iterable<ConversationMessage>, assistantRuns: ReadonlyMap<string, string>,
   argumentPaths?: ReadonlyMap<string, string>, directory?: string): Map<string, TurnDeliverables> {
   const turns = new Map<string, TurnDeliverables>()

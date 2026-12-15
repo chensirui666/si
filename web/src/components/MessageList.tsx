@@ -42,7 +42,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
   const markdownFiles = useMemo(() => fileSessionId && onOpenFile ? {
     link: parseFileLink,
     open: onOpenFile,
-    url: (path: string, image?: boolean) => sessionFileUrl(fileSessionId, image ? 'content' : 'download', path, { image }),
+    url: (path: string, image?: boolean) => sessionFileUrl(`session:${fileSessionId}`, image ? 'content' : 'download', path, { image }),
   } : undefined, [fileSessionId, onOpenFile])
   const list = useRef<HTMLElement>(null)
   const rows: MessageRow[] = []
@@ -193,7 +193,7 @@ export function MessageList({ messages, activeContent = [], running = null, show
                 </div>}
               </>}
             {row.type === 'assistant' && isLatest && settled && turn && onOpenFile &&
-              <PresentedFiles files={turn.files} onOpenFile={onOpenFile} onFileAction={onFileAction} />}
+              <PresentedFiles files={turn.files} workspace={fileDirectory} onOpenFile={onOpenFile} onFileAction={onFileAction} />}
             {row.type === 'assistant' && row.id === summaryRow && changedFiles.length > 0 && <FileChangesSummary files={changedFiles} onOpenFile={onOpenFile} />}
             {endsTurn && failure && <SaveFailureNotice failure={failure} />}
           </li>})}

@@ -37,6 +37,11 @@ export type ConversationMessage = Omit<StoredMessage, 'skillInvocation' | 'refer
   agentSource?: Omit<NonNullable<StoredMessage['agentSource']>, 'modelText'>
 }
 export type ConversationSnapshot = Omit<StoredSnapshot, 'messages'> & { messages: ConversationMessage[] }
+export type DirectoryListing = {
+  path: string
+  entries: { name: string; kind: 'directory' | 'file' }[]
+  truncated: boolean
+}
 export type SessionFileMetadata = {
   path: string
   name: string
@@ -47,7 +52,7 @@ export type SessionFileMetadata = {
   canOpen: boolean
 }
 export type SessionFileActionResult = { status: 'opened' | 'revealed' | 'download' }
-export type SessionFileErrorCode = 'invalid_path' | 'not_found' | 'symlink' | 'not_file' | 'protected_path' | 'unreadable'
+export type SessionFileErrorCode = 'outside_workspace' | 'invalid_path' | 'not_found' | 'symlink' | 'not_file' | 'protected_path' | 'unreadable'
   | 'too_large' | 'unsupported_content' | 'open_blocked' | 'open_failed' | 'changed' | 'invalid_origin' | 'request_failed'
 type Change = StoredUpdate['change']
 type Accepted = Extract<Change, { type: 'accepted' }>

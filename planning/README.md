@@ -23,6 +23,7 @@
 
 通用规范和基础功能的设计与验收见[项目文档](../docs/README.md)。各项计划及后续功能的设计和验收入口见里程碑页。
 
+- [项目文件浏览与预览需求卡](./coding-agent/deliverables/项目文件浏览与预览需求卡.md)
 - [定时任务](./里程碑2/README.md#定时任务)
 - [Code Mode](./里程碑2/README.md#第十三步code-mode)
 

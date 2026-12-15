@@ -9,8 +9,10 @@ import type { SessionFileActionResult, SessionFileErrorCode, SessionFileMetadata
 const textLimit = 2 * 1024 * 1024
 const imageLimit = 20 * 1024 * 1024
 const downloadLimit = 128 * 1024 * 1024
-const documents = new Set('pdf doc docx xls xlsx ppt pptx rtf odt ods odp pages numbers key csv tsv epub html htm'.split(' '))
-const textDocuments = new Set(['md', 'markdown', 'txt'])
+const documents = new Set('pdf doc docx xls xlsx ppt pptx rtf odt ods odp pages numbers key epub'.split(' '))
+const sourceDocuments = new Set(['html', 'htm', 'csv', 'tsv', 'svg'])
+const markdown = new Set(['md', 'markdown', 'mdx'])
+const openableText = new Set(['md', 'markdown', 'txt', ...sourceDocuments])
 const media = new Set('png jpeg jpg gif webp bmp ico avif tiff tif heic heif mp3 wav flac m4a aac ogg opus mp4 mov m4v webm mpeg mpg avi'.split(' '))
 const raster = new Set('png jpeg jpg gif webp'.split(' '))
 const executableMagic = new Set([
@@ -27,9 +29,9 @@ export class SessionFileError extends Error {
   constructor(readonly status: number, readonly code: SessionFileErrorCode) { super(code) }
 }
 
-const pathStatus = { invalid_path: 400, not_found: 404, symlink: 403, not_file: 403, protected_path: 403, unreadable: 403 }
+const pathStatus = { outside_workspace: 403, invalid_path: 400, not_found: 404, symlink: 403, not_file: 403, protected_path: 403, unreadable: 403 }
 
-function fileError(error: unknown): SessionFileError {
+export function fileError(error: unknown): SessionFileError {
   if (error instanceof SessionFileError) return error
   if (error instanceof DeliverablePathError) return new SessionFileError(pathStatus[error.code], error.code)
   switch ((error as NodeJS.ErrnoException | undefined)?.code) {
@@ -70,13 +72,17 @@ function isText(bytes: Buffer, partial = false): boolean {
 }
 
 function kindFor(extension: string, bytes: Buffer, image: string | undefined, partial: boolean): SessionFileMetadata['kind'] {
-  if (extension === 'svg' || extension === 'svgz') return 'unsupported'
+  if (extension === 'svgz') return 'unsupported'
+  if (sourceDocuments.has(extension) || extension === 'mdx') {
+    if (!isText(bytes, partial)) return 'unsupported'
+    return extension === 'mdx' ? 'markdown' : 'text'
+  }
   if (image) return 'image'
   if (raster.has(extension)) return 'unsupported'
   if (documents.has(extension) || media.has(extension)) return 'external'
   if (/^\s*(?:<!doctype\s+html\b|<html\b|<svg\b|<\?xml[^>]*>\s*<svg\b)/i.test(bytes.toString('utf8'))) return 'unsupported'
   if (!isText(bytes, partial)) return 'unsupported'
-  return extension === 'md' || extension === 'markdown' ? 'markdown' : 'text'
+  return markdown.has(extension) ? 'markdown' : 'text'
 }
 
 function attachmentHeader(name: string): string {
@@ -95,7 +101,7 @@ async function desktopExecutor(setting: FileDesktopExecutor | false | undefined)
   return (command, args, signal) => exec(command, args, { signal, timeout: 10_000 })
 }
 
-type Input = {
+export type FileInput = {
   cwd: string
   path: string
   protectedPaths: readonly string[]
@@ -104,7 +110,7 @@ type Input = {
 }
 type FileResponse = { body: Buffer; headers: Record<string, string> }
 
-async function withFile<T>(input: Input, operation: (file: {
+async function withFile<T>(input: FileInput, operation: (file: {
   handle: FileHandle; path: string; info: BigIntStats; verifyPath: () => Promise<void>
 }) => Promise<T>): Promise<T> {
   const { path: requestedPath, cwd, protectedPaths, signal } = input
@@ -140,12 +146,16 @@ async function readBytes(handle: FileHandle, length: number, signal: AbortSignal
   return bytes
 }
 
-export function sessionFileMetadata(input: Input): Promise<SessionFileMetadata> {
+function inspectionSize(extension: string, size: number) {
+  return (openableText.has(extension) || extension === 'mdx') && size <= textLimit ? size : Math.min(size, 8192)
+}
+
+export function sessionFileMetadata(input: FileInput): Promise<SessionFileMetadata> {
   return withFile(input, async ({ handle, path, info }) => {
     const size = Number(info.size)
-    const bytes = await readBytes(handle, Math.min(size, 8192), input.signal)
-    assertVersion(await handle.stat({ bigint: true }), version(info))
     const extension = extname(path).slice(1).toLowerCase()
+    const bytes = await readBytes(handle, inspectionSize(extension, size), input.signal)
+    assertVersion(await handle.stat({ bigint: true }), version(info))
     const image = bitmapType(bytes)
     return {
       path, name: basename(path), size, version: version(info),
@@ -157,12 +167,13 @@ export function sessionFileMetadata(input: Input): Promise<SessionFileMetadata> 
 }
 
 function canOpen(extension: string, bytes: Buffer, info: BigIntStats): boolean {
+  if (extension === 'svg' && info.size > BigInt(textLimit)) return false
   const supported = documents.has(extension) || media.has(extension)
-    || textDocuments.has(extension) && isText(bytes, BigInt(bytes.length) < info.size)
+    || openableText.has(extension) && isText(bytes, BigInt(bytes.length) < info.size)
   return supported && (!raster.has(extension) || !!bitmapType(bytes)) && !isExecutable(bytes, info)
 }
 
-export function sessionFileContent(input: Input, imageOnly: boolean, expected?: string): Promise<FileResponse> {
+export function sessionFileContent(input: FileInput, imageOnly: boolean, expected?: string): Promise<FileResponse> {
   return withFile(input, async ({ handle, path, info }) => {
     if (expected !== undefined) assertVersion(info, expected)
     const size = Number(info.size)
@@ -172,15 +183,15 @@ export function sessionFileContent(input: Input, imageOnly: boolean, expected?: 
     if (imageOnly && kind !== 'image' || kind === 'external' || kind === 'unsupported') {
       throw new SessionFileError(415, 'unsupported_content')
     }
-    if (size > (image ? imageLimit : textLimit)) throw new SessionFileError(413, 'too_large')
+    if (size > (kind === 'image' ? imageLimit : textLimit)) throw new SessionFileError(413, 'too_large')
     const body = size === sample.length ? sample : await readBytes(handle, size, input.signal)
     assertVersion(await handle.stat({ bigint: true }), version(info))
-    if (!image && !isText(body)) throw new SessionFileError(415, 'unsupported_content')
-    return { body, headers: { 'content-type': image ?? 'text/plain; charset=utf-8' } }
+    if (kind !== 'image' && !isText(body)) throw new SessionFileError(415, 'unsupported_content')
+    return { body, headers: { 'content-type': kind === 'image' ? image! : 'text/plain; charset=utf-8' } }
   })
 }
 
-export function downloadSessionFile(input: Input, send: (file: {
+export function downloadSessionFile(input: FileInput, send: (file: {
   headers: Record<string, string>; stream?: ReadStream
 }) => Promise<void>): Promise<void> {
   return withFile(input, async ({ handle, path, info }) => {
@@ -196,11 +207,12 @@ export function downloadSessionFile(input: Input, send: (file: {
   })
 }
 
-export function desktopSessionFile(input: Input, action: 'open' | 'reveal'): Promise<SessionFileActionResult> {
+export function desktopSessionFile(input: FileInput, action: 'open' | 'reveal'): Promise<SessionFileActionResult> {
   return withFile(input, async ({ handle, path, info, verifyPath }) => {
     if (action === 'open') {
-      const bytes = await readBytes(handle, Math.min(Number(info.size), 8192), input.signal)
-      if (!canOpen(extname(path).slice(1).toLowerCase(), bytes, info)) throw new SessionFileError(403, 'open_blocked')
+      const extension = extname(path).slice(1).toLowerCase()
+      const bytes = await readBytes(handle, inspectionSize(extension, Number(info.size)), input.signal)
+      if (!canOpen(extension, bytes, info)) throw new SessionFileError(403, 'open_blocked')
     }
     const run = await desktopExecutor(input.desktop)
     if (!run) return { status: 'download' }

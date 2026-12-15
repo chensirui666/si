@@ -22,6 +22,7 @@ import { CompactionRecords } from '../components/CompactionRecords'
 import { MessageQueue } from '../components/MessageQueue'
 import { QuestionComposer } from '../components/QuestionComposer'
 import { FilePreview } from '../components/FilePreview'
+import type { FileScope } from '../chat/client'
 import { useFilePreview } from '../chat/file-preview'
 import { MessageList } from '../components/MessageList'
 import { BackgroundTasks } from '../components/BackgroundTasks'
@@ -57,7 +58,7 @@ type Props = {
   abortMessage?: (input: AbortRequest) => Promise<AbortResult>
 }
 
-type FirstSend = { input: StartSessionRequest; source?: 'schedule'; scheduleDraft?: ScheduleCreationDraft; revision: number; sending: boolean }
+type FirstSend = { rawText?: string; input: StartSessionRequest; source?: 'schedule'; scheduleDraft?: ScheduleCreationDraft; revision: number; sending: boolean }
 type SentDraft = {
   key: string; text: string; revision?: number; attachmentIds?: string[]; referenceSessionIds?: string[]
 }
@@ -163,7 +164,6 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
   const restoringScheduled = scheduleId !== undefined && (!scheduleCatalog.view || selectedSchedule !== undefined)
   const displaySnapshot = state.snapshot ?? retainedSnapshot
   const fileSessionId = section === 'home' || showingScheduledChat ? sessionId : null
-  const filePreview = useFilePreview(fileSessionId, displaySnapshot?.running)
   const { scrollRef, showToBottom, updatePosition, scrollToBottom, followFirstSend } = useChatScroll(sessionId, displaySnapshot !== null)
   const stateRef = useRef(state)
   const [allSubmissions, setSubmissions] = useState<LocalSubmission[]>([])
@@ -291,7 +291,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
   const planDrafts = useRef(new Map<string, NonNullable<ReturnType<typeof readPlanDraft>>>())
   const [planBusy, setPlanBusy] = useState(false)
   const discuss = useRef<{ sessionId: string; planId: string } | undefined>(undefined)
-  const pendingQuote = sessionId === null ? undefined : quotes[sessionId]
+  const pendingQuote = quotes[sessionId ?? newSessionDraft]
   const quote = typeof pendingQuote === 'string' ? pendingQuote : undefined
   const { draft, currentText, storageUnavailable, load: loadDraft, save: saveDraft, restore: restoreDraft, read: readStorage, write: writeStorage, revision: draftRevision, clearSent: clearSentDraft, isStored: isDraftStored } = useDrafts()
   const session = sessions?.find(item => item.id === sessionId)
@@ -306,6 +306,19 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
   const showingNewDraft = isNew && !restoringHome
   const submissions = allSubmissions.filter(item => item.sessionId === sessionId)
   const draftId = sessionId ?? newSessionDraft
+  const fileWorkspace = isNew ? draftWorkspace : workspace
+  const fileScope: FileScope | null = fileSessionId ? `session:${fileSessionId}`
+    : isNew && section === 'home' && draftWorkspace?.available ? `workspace:${draftWorkspace.id}` : null
+  const filePreview = useFilePreview(fileScope, displaySnapshot?.running)
+  const { promote } = filePreview
+  const fileQuote = useRef<{ key: string; text: string } | null>(null)
+  useEffect(() => () => {
+    const previous = fileQuote.current
+    if (previous) {
+      setQuotes(current => current[previous.key] === previous.text ? { ...current, [previous.key]: undefined } : current)
+      fileQuote.current = null
+    }
+  }, [fileScope])
   const attachments = attachmentDrafts.items(draftId)
   const references = referenceView.get(draftId) ?? []
   const [selectedQuestion, setSelectedQuestion] = useState<{ sessionId: string; batchId: string }>()
@@ -468,12 +481,12 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
     const savedChat = readFirstSend()
     const savedSchedule = readFirstSend('schedule')
     if (savedChat) {
-      const { source: _source, scheduleDraft: _scheduleDraft, ...input } = savedChat
-      firstSend.current = { input, revision: draftRevision(newSessionDraft), sending: false }
+      const { source: _source, scheduleDraft: _scheduleDraft, rawText, ...input } = savedChat
+      firstSend.current = { input, rawText, revision: draftRevision(newSessionDraft), sending: false }
       setFirstPhase('unconfirmed')
     }
     if (savedSchedule) {
-      const { source, scheduleDraft, ...input } = savedSchedule
+      const { source, scheduleDraft, rawText: _rawText, ...input } = savedSchedule
       scheduleSend.current = { input, source, scheduleDraft, revision: draftRevision(newSessionDraft), sending: false }
       setScheduleFirstPhase('unconfirmed')
       if (currentLocation.current.section === 'scheduled') setScheduleCreateOpen(true)
@@ -549,14 +562,16 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
     setDraftPermission(null)
     setDefaultPermissionView(null)
     void refreshPermission()
-    clearSentDraft(newSessionDraft, pending.input.text, pending.revision)
+    clearSentDraft(newSessionDraft, pending.rawText ?? pending.input.text, pending.revision)
+    setQuotes(current => ({ ...current, [newSessionDraft]: undefined }))
     if (location.homeSessionId === null) {
       if (location.section === 'home') {
+        promote(session.workspaceId, session.id)
         followFirstSend(session.id)
         openSession(session.id)
       } else updateLocation({ ...location, homeSessionId: session.id })
     }
-  }, [clearFirstSend, clearSentDraft, consumeSources, followFirstSend, openSession, refreshPermission, scheduleCreateOpen, setDefaultPermissionView, updateLocation, updateSaveNotice])
+  }, [clearFirstSend, clearSentDraft, consumeSources, followFirstSend, openSession, promote, refreshPermission, scheduleCreateOpen, setDefaultPermissionView, updateLocation, updateSaveNotice])
 
   function attemptFirstSend(pending: FirstSend) {
     if (pending.sending || stateRef.current.connection !== 'ready') return
@@ -579,7 +594,8 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
         const { workspaceId, text } = pending.input
         extensionDrafts.current.set(workspaceId, result.draftSessionId)
         writeExtensionDraft(workspaceId, result.draftSessionId)
-        if (clearSentDraft(newSessionDraft, text, pending.revision) && selected.current === null) loadDraft(newSessionDraft)
+        setQuotes(current => ({ ...current, [newSessionDraft]: undefined }))
+        if (clearSentDraft(newSessionDraft, pending.rawText ?? text, pending.revision) && selected.current === null) loadDraft(newSessionDraft)
         toastExtensionNotices(result.notices)
         return
       }
@@ -909,11 +925,12 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
         && local.accepted?.kind !== 'queued' && local.accepted?.kind !== 'steering')
   }
 
-  function queueFirstSend(input: StartSessionRequest, source?: FirstSend['source'], scheduleDraft?: ScheduleCreationDraft) {
-    const pending = { input, source, scheduleDraft, revision: draftRevision(newSessionDraft), sending: false }
+  function queueFirstSend(input: StartSessionRequest, options: Pick<FirstSend, 'source' | 'scheduleDraft' | 'rawText'>) {
+    const { source, scheduleDraft, rawText } = options
+    const pending = { input, rawText, source, scheduleDraft, revision: draftRevision(newSessionDraft), sending: false }
     if (source === 'schedule') scheduleSend.current = pending
     else firstSend.current = pending
-    writeFirstSend(input, source, scheduleDraft)
+    writeFirstSend(input, source, scheduleDraft, rawText)
     attemptFirstSend(pending)
   }
 
@@ -932,7 +949,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
       || stateRef.current.connection !== 'ready' || defaultPermission !== 'normal'
       || workspaceError || !workspaces?.workspaces.some(item => item.id === workspaceId && item.available)) return
     setScheduleCreatedSession(undefined)
-    queueFirstSend({ ...choice, workspaceId, clientMessageId: crypto.randomUUID(), text, permissionMode: defaultPermission }, 'schedule', draft)
+    queueFirstSend({ ...choice, workspaceId, clientMessageId: crypto.randomUUID(), text, permissionMode: defaultPermission }, { source: 'schedule', scheduleDraft: draft })
   }
 
   async function activatePlan(draftText: string) {
@@ -1147,12 +1164,20 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
       ...(attachmentIds.length && { attachmentIds }),
       ...(referenceSessionIds.length && { referenceSessionIds }),
     }
+    const quotedText = draftQuote && draftQuote.split(/\r\n|\n|\r/).map(line => `> ${line}`).join('\n')
+    const body = text.trimStart()
+    let requestText = text
+    if (quotedText) {
+      requestText = /^\/plan\s/u.test(body)
+        ? `/plan ${quotedText}\n\n${body.slice(5).trimStart()}`
+        : `${quotedText}\n\n${text}`
+    }
     const keepDraft = attachmentIds.length > 0 || referenceSessionIds.length > 0
     setDraftIssue(undefined)
     if (sessionId === null) {
       if (fromSchedule) return false
       if (!canStart() || !draftWorkspace || !draftPermission) return false
-      if (text.trim() === '/compact') {
+      if (control) {
         setFirstError({ key: 'chat.compactNeedsHistory' })
         return false
       }
@@ -1172,8 +1197,8 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
         extensionDrafts.current.delete(draftWorkspace.id)
         writeExtensionDraft(draftWorkspace.id)
       }
-      queueFirstSend({ workspaceId: draftWorkspace.id, clientMessageId: crypto.randomUUID(), ...selection, text, permissionMode: draftPermission,
-        ...sources, ...(draftSessionId && { draftSessionId }) })
+      queueFirstSend({ workspaceId: draftWorkspace.id, clientMessageId: crypto.randomUUID(), ...selection, text: requestText, permissionMode: draftPermission,
+        ...sources, ...(draftSessionId && { draftSessionId }) }, { rawText: draftQuote ? text : undefined })
       // Keep the text until the server accepts the first message.
       return false
     }
@@ -1184,14 +1209,6 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
       return next
     })
     setSelectionError(undefined)
-    const quotedText = draftQuote && draftQuote.split(/\r\n|\n|\r/).map(line => `> ${line}`).join('\n')
-    const body = text.trimStart()
-    let requestText = text
-    if (quotedText) {
-      requestText = /^\/plan\s/u.test(body)
-        ? `/plan ${quotedText}\n\n${body.slice(5).trimStart()}`
-        : `${quotedText}\n\n${text}`
-    }
     const input: SubmitMessageRequest = {
       clientMessageId: crypto.randomUUID(), ...selection, ...sources, sessionId, text: requestText, ...(mode && { mode }),
     }
@@ -1342,9 +1359,9 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
   } : undefined
   const pluginCatalog = { plugins, selection: pluginSelection, onSelect: setPluginSelection }
 
-  const quoteText = (text: string) => {
-    if (sessionId === null) return
-    setQuotes(current => ({ ...current, [sessionId]: text }))
+  const quoteText = (text: string, fromFile = false) => {
+    fileQuote.current = fromFile ? { key: draftId, text } : null
+    setQuotes(current => ({ ...current, [draftId]: text }))
     editor.current?.focus({ preventScroll: true })
   }
 
@@ -1462,10 +1479,16 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
       </main>}
       <div className="chat-workspace" hidden={restoringHome || section === 'plugins' || section === 'scheduled' && !showingScheduledChat}>
       <div className="chat-page" data-new-session={isNew || undefined} data-connection={state.connection} data-session-id={sessionId ?? undefined}>
-      {!isNew && <header className="chat-header">
-        <h1 title={session?.name}>{session?.name || t('chat.title')}</h1>
+      {(!isNew || fileScope) && <header className="chat-header">
+        {!isNew && <h1 title={session?.name}>{session?.name || t('chat.title')}</h1>}
         <div className="chat-header-controls">
-          <p className="connection-status" role="status">{stopPending ? t('background.stopping') : status}</p>
+          {!isNew && <p className="connection-status" role="status">{stopPending ? t('background.stopping') : status}</p>}
+          {fileScope && <Button type="button" variant="ghost" size="xs" className="project-files-toggle"
+            aria-label={t('file.project')} title={t('file.project')} aria-expanded={filePreview.treeVisible}
+            onClick={event => {
+              if (filePreview.treeVisible) filePreview.hideTree()
+              else filePreview.showTree(event.currentTarget)
+            }}><FolderOpenIcon aria-hidden="true" /><span>{t('file.project')}</span></Button>}
           {sessionId && <SessionExport key={sessionId} sessionId={sessionId} />}
           {sessionId && <BackgroundTasks sessionId={sessionId} subagents={state.snapshot?.subagents}
             stopDisabled={state.connection !== 'ready' || stopPending} onSync={() => syncConversation(sessionId)} />}
@@ -1627,9 +1650,9 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
                 </span>
               })}
             </div>}
-            quote={quote} onRemoveQuote={sessionId === null ? undefined : () => setQuotes(current => {
+            quote={quote} onRemoveQuote={() => setQuotes(current => {
               const next = { ...current }
-              delete next[sessionId]
+              delete next[draftId]
               return next
             })}
             contextMeter={<ContextMeter usage={state.snapshot?.contextUsage} />}
@@ -1649,7 +1672,7 @@ function ChatPageContent({ subscribe = subscribeToChat, getDefaultPermission = q
         </div>
       </main>
       </div>
-      <FilePreview {...filePreview} workspace={workspace?.path} onQuote={quoteText} />
+      <FilePreview {...filePreview} workspace={fileWorkspace?.path} onQuote={isNew && pendingInput ? undefined : text => quoteText(text, true)} />
       </div>
       </div>
       </div>

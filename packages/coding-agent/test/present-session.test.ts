@@ -58,6 +58,7 @@ it.each(['normal', 'read-only', 'plan'] as const)('presents files through %s, st
     await writeFile(join(cwd, 'report.md'), '# Report')
     store.save(summary.id, { summary })
     session = open(store, [present('delivered', 'report.md'), present('missing', 'missing.md'),
+      { ...present('outside', 'report.md'), arguments: { files: [{ path: 'report.md' }, { path: '../report.md' }] } },
       present('managed', 'managed/private.md'), present('redacted', 'report.md')])
     if (mode === 'plan') await session.submit({ clientMessageId: 'plan', modelId: 'deepseek-flash', text: '/plan' })
     await expect(session.submit({ clientMessageId: 'first', modelId: 'deepseek-flash', text: 'Present the report' }))
@@ -74,7 +75,9 @@ it.each(['normal', 'read-only', 'plan'] as const)('presents files through %s, st
     const history = store.loadSession(summary.id)!
     const delivered = result(history.messages, 'delivered')
     expect(delivered?.presentedFiles).toEqual([{ path: await realpath(join(cwd, 'report.md')), description: 'Report for the user' }])
-    for (const id of ['missing', 'managed', 'redacted']) expect(result(history.messages, id)?.presentedFiles).toBeUndefined()
+    for (const id of ['missing', 'outside', 'managed', 'redacted']) expect(result(history.messages, id)?.presentedFiles).toBeUndefined()
+    expect(result(history.messages, 'outside')?.message).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('outside the current workspace') }] })
+    expect(requests[1]?.messages).toContainEqual(result(history.messages, 'outside')?.message)
     expect(result(history.messages, 'managed')?.message).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('protected by SI') }] })
     session = open(store, [], history)
     await session.submit({ clientMessageId: 'followup', modelId: 'deepseek-flash', text: 'Continue' })
