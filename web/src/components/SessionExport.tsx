@@ -1,4 +1,4 @@
-import { ChevronDownIcon, DownloadIcon } from 'lucide-react'
+import { DownloadIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { getSessionExport, type SessionExportFormat } from '../chat/client'
 import { Button } from './ui/button'
@@ -15,7 +15,6 @@ export function SessionExport({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation()
   const showToast = useToast()
   const label = t('chat.exportConversation')
-  const formatLabel = t('chat.exportFormat')
 
   async function download(format: SessionExportFormat) {
     try {
@@ -32,24 +31,16 @@ export function SessionExport({ sessionId }: { sessionId: string }) {
     }
   }
 
-  return <div className="session-export">
-    <Button type="button" variant="secondary" size="sm" className="rounded-e-none"
-      title={label} aria-label={label} onClick={() => void download('markdown')}>
-      <DownloadIcon aria-hidden="true" />
-      <span className="session-export-label">{label}</span>
-    </Button>
-    <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
-        <Button type="button" variant="secondary" size="icon-sm" className="rounded-s-none border-s border-[var(--border)]"
-          title={formatLabel} aria-label={formatLabel}>
-          <ChevronDownIcon aria-hidden="true" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {formats.map(({ value, label }) => <DropdownMenuItem key={value} onSelect={() => void download(value)}>
-          {label}
-        </DropdownMenuItem>)}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  </div>
+  return <DropdownMenu modal={false}>
+    <DropdownMenuTrigger asChild>
+      <Button type="button" variant="ghost" size="icon" title={label} aria-label={label}>
+        <DownloadIcon aria-hidden="true" />
+      </Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent align="end">
+      {formats.map(({ value, label }) => <DropdownMenuItem key={value} onSelect={() => void download(value)}>
+        {label}
+      </DropdownMenuItem>)}
+    </DropdownMenuContent>
+  </DropdownMenu>
 }

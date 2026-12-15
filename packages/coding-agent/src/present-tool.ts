@@ -4,7 +4,7 @@ import { MAX_PRESENTED_DESCRIPTION_LENGTH, MAX_PRESENTED_FILES, MAX_PRESENTED_PA
 
 const parameters = Type.Object({
   files: Type.Array(Type.Object({
-    path: Type.String({ description: 'Existing regular file path. Relative paths use the working directory.', minLength: 1, maxLength: MAX_PRESENTED_PATH_LENGTH }),
+    path: Type.String({ description: 'Existing regular file inside the current workspace. Relative paths use the workspace root.', minLength: 1, maxLength: MAX_PRESENTED_PATH_LENGTH }),
     description: Type.Optional(Type.String({ description: 'Short description for the user.', maxLength: MAX_PRESENTED_DESCRIPTION_LENGTH })),
   }, { additionalProperties: false }), { minItems: 1, maxItems: MAX_PRESENTED_FILES }),
 }, { additionalProperties: false })

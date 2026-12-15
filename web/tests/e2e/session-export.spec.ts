@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { Download, Locator, Page } from '@playwright/test'
+import type { Download, Page } from '@playwright/test'
 import { expect, test as base } from './chinese-fixture'
 import { startModelServer } from './model-server'
 import { addWorkspace, authorize, observe, openSession, saveKey, seedSession, startBackend, stop } from './test-utils'
@@ -32,8 +32,14 @@ function exportButton(page: Page) {
   return page.getByRole('button', { name: '导出对话', exact: true })
 }
 
-async function clickDownload(page: Page, action: Locator) {
-  const [download] = await Promise.all([page.waitForEvent('download'), action.click()])
+async function selectExport(page: Page, name: 'Markdown' | 'HTML' | 'JSON') {
+  await exportButton(page).click()
+  await expect(page.getByRole('menuitem')).toHaveText(['Markdown', 'HTML', 'JSON'])
+  await page.getByRole('menuitem', { name, exact: true }).click()
+}
+
+async function clickDownload(page: Page, format: 'Markdown' | 'HTML') {
+  const [download] = await Promise.all([page.waitForEvent('download'), selectExport(page, format)])
   return download
 }
 
@@ -48,9 +54,7 @@ async function sendMessage(page: Page, text: string) {
 
 test('从原会话下载 Markdown、离线 HTML 和切换会话前选择的 JSON', async ({ page, browser, chat }, testInfo) => {
   const { provider, observed, workspaceId } = chat
-  const format = page.getByRole('button', { name: '导出格式', exact: true })
   await expect(exportButton(page)).toHaveCount(0)
-  await expect(format).toHaveCount(0)
 
   const sessionA = await seedSession(page, observed, workspaceId)
   await expect(exportButton(page)).toBeVisible()
@@ -62,15 +66,22 @@ test('从原会话下载 Markdown、离线 HTML 和切换会话前选择的 JSON
   await expect(page.getByRole('region', { name: '消息列表' })).toContainText('第二行答复')
   await expect(page.getByRole('button', { name: '发送', exact: true })).toBeVisible()
 
-  const markdown = await clickDownload(page, exportButton(page))
+  const header = page.locator('.chat-main-frame > .chat-header')
+  const panel = page.locator('.file-preview-panel')
+  await header.getByRole('button', { name: '右侧栏' }).click()
+  await expect(header.getByRole('button', { name: '右侧栏' })).toHaveCount(0)
+  await expect(header.getByRole('button', { name: '任务', exact: true })).toBeVisible()
+  await expect(header.getByRole('button', { name: '导出对话' })).toBeVisible()
+  await expect(panel.getByRole('tab', { name: '新标签页' })).toBeVisible()
+  const markdown = await clickDownload(page, 'Markdown')
+  await panel.getByRole('button', { name: '右侧栏' }).click()
+  await expect(panel).toHaveCount(0)
   expect(markdown.suggestedFilename()).toBe('甲会话的提问.md')
   const markdownText = await downloadedText(markdown)
   expect(markdownText).toContain('甲会话的提问')
   expect(markdownText).toContain(replyA)
 
-  await format.click()
-  await expect(page.getByRole('menuitem', { name: 'Markdown', exact: true })).toBeVisible()
-  const html = await clickDownload(page, page.getByRole('menuitem', { name: 'HTML', exact: true }))
+  const html = await clickDownload(page, 'HTML')
   expect(html.suggestedFilename()).toBe('甲会话的提问.html')
   const htmlPath = testInfo.outputPath('offline.html')
   await html.saveAs(htmlPath)
@@ -104,9 +115,8 @@ test('从原会话下载 Markdown、离线 HTML 和切换会话前选择的 JSON
     await route.fulfill({ response })
   })
   try {
-    await format.click()
     const [json] = await Promise.all([page.waitForEvent('download'), (async () => {
-      await page.getByRole('menuitem', { name: 'JSON', exact: true }).click()
+      await selectExport(page, 'JSON')
       await expect.poll(() => responseHeld).toBe(true)
       expect((await openSession(page, observed, sessionB)).sessionId).toBe(sessionB)
       release()
@@ -125,7 +135,7 @@ test('从原会话下载 Markdown、离线 HTML 和切换会话前选择的 JSON
     release()
   }
 
-  const bMarkdown = await downloadedText(await clickDownload(page, exportButton(page)))
+  const bMarkdown = await downloadedText(await clickDownload(page, 'Markdown'))
   expect(bMarkdown).toContain('乙会话的提问')
   expect(bMarkdown).toContain('乙会话的答复')
   expect(bMarkdown).not.toContain('甲会话的提问')
@@ -147,7 +157,7 @@ test('生成中只下载已保存的内容，下载失败后可以重试', async
   await expect(page.getByRole('button', { name: '中止', exact: true })).toBeEnabled()
   await page.getByRole('textbox', { name: '消息', exact: true }).fill('还没发送的草稿')
 
-  const original = await downloadedText(await clickDownload(page, exportButton(page)))
+  const original = await downloadedText(await clickDownload(page, 'Markdown'))
   expect(original).toContain('已经保存的提问')
   expect(original).not.toMatch(/内部思考|尚未保存的生成片段|还没发送的草稿/)
 
@@ -156,8 +166,7 @@ test('生成中只下载已保存的内容，下载失败后可以重试', async
     status: 500,
     json: { error: '受控导出失败' },
   }), { times: 1 })
-  await page.getByRole('button', { name: '导出格式', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Markdown', exact: true }).click()
+  await selectExport(page, 'Markdown')
   const failed = page.getByRole('status').filter({ hasText: '导出对话失败' })
   await expect(failed).toBeVisible()
   await expect(failed).toHaveText('导出对话失败')
@@ -174,7 +183,7 @@ test('生成中只下载已保存的内容，下载失败后可以重试', async
   await section.click()
   await page.getByRole('option', { name: '首页', exact: true }).click()
   await expect(page.getByRole('textbox', { name: '消息', exact: true })).toHaveText('还没发送的草稿')
-  const retry = await clickDownload(page, exportButton(page))
+  const retry = await clickDownload(page, 'Markdown')
   expect(await downloadedText(retry)).toBe(original)
   expect(downloads).toHaveLength(2)
   active.finish()

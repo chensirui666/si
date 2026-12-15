@@ -25,13 +25,21 @@ export function BackgroundTasks(props: TaskPanelProps) {
   const [open, setOpen] = useState(false)
   const panelId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
-  return <div className="background-tasks" onKeyDown={event => {
-    if (event.key === 'Escape' && open) {
+  useEffect(() => {
+    if (!open) return
+    function escape(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (trigger.current?.closest('[hidden], [aria-hidden="true"]')
+        || document.querySelector('[role="menu"][data-state="open"], [role="dialog"][data-state="open"], [role="listbox"][data-state="open"]')) return
+      event.preventDefault()
       setOpen(false)
       trigger.current?.focus()
     }
-  }}>
-    <Button ref={trigger} type="button" variant={open ? 'secondary' : 'ghost'} size="icon" aria-label={title} title={title}
+    document.addEventListener('keydown', escape)
+    return () => document.removeEventListener('keydown', escape)
+  }, [open])
+  return <div className="background-tasks">
+    <Button ref={trigger} type="button" variant="ghost" size="icon" aria-label={title} title={title}
       aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={() => setOpen(value => !value)}>
       <ListIcon aria-hidden="true" />
     </Button>

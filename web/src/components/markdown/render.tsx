@@ -21,6 +21,15 @@ export function createContext(nodes: readonly Nodes[], prefix: string, t: TFunct
   return context
 }
 
+function closedFence(node: Extract<Nodes, { type: 'code' }>, context: RenderContext) {
+  const position = node.position
+  if (position?.start.offset === undefined || position.end.offset === undefined) return false
+  const block = context.source.slice(position.start.offset + context.sourceOffset, position.end.offset + context.sourceOffset)
+  const fence = /^(`{3,}|~{3,})/.exec(block)?.[1]
+  const closing = /(?:\r|\n) {0,3}(`+|~+)[ \t]*$/.exec(block)?.[1]
+  return !!fence && !!closing?.startsWith(fence)
+}
+
 function safeUrl(url: string, image = false): string | undefined {
   try {
     const parsed = new URL(url, 'https://markdown.invalid')
@@ -48,7 +57,7 @@ export function renderNode(node: Nodes, key: string | number, context: RenderCon
       return path && files ? <Button key={key} type="button" size="xs" variant="ghost" className="file-code-link" title={path}
         onClick={event => files.open({ path }, event.currentTarget)}>{code}</Button> : code
     }
-    case 'code': return <CodeBlock key={key} code={node.value} language={node.lang} />
+    case 'code': return <CodeBlock key={key} code={node.value} language={node.lang} stable={context.filesReady || closedFence(node, context)} />
     case 'blockquote': return <blockquote key={key}>{children}</blockquote>
     case 'break': return <br key={key} />
     case 'thematicBreak': return <hr key={key} />
