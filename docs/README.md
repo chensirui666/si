@@ -2,12 +2,16 @@
 
 这里存放项目规范、已定稿的设计、验收记录和运行时提示词。里程碑、待确认的方案、验收标准和实施计划见[项目规划](../planning/README.md)。
 
+- [统一术语表（GLOSSARY）](GLOSSARY.md)
 - [开发指南](development.md)
+- [查看交付物](development.md#查看交付物)
+- [文件改动与会话用量](development.md#文件改动与用量)
 - [Skill 使用与编写规则](skills.md)
 - [创建和使用子 Agent 角色](subagents.md)
 - [数据库结构和功能来源](database/README.md)
 - [交流与讲解约定](communication.md)
 - [视觉设计规范](design.md)
+- [界面设计决策](design-decisions.md)
 - [设计妥协记录](设计妥协记录.md)
 - [systemPrompt（普通任务）](prompts/systemPrompt.md)
 - [持续目标提示词](prompts/systemPrompt.md#持续目标提示词)

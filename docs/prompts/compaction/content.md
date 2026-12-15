@@ -6,7 +6,7 @@
 
 ## 位置
 
-普通任务通过 `AgentSession.contextFromHistory` 组装消息。旧摘要可以回填时，`buildModelHistory` 把这条 `UserMessage` 放在 `ModelContext.messages` 最前面。关闭长期记忆时，只有确认生成时已关闭长期记忆的摘要才能继续回填。 [会话组装](../../../packages/coding-agent/src/agent-session.ts#L1467) · [历史与摘要](../../../packages/coding-agent/src/compaction.ts#L241)
+普通任务通过 `AgentSession.contextFromHistory` 组装消息。`buildModelHistory` 用一条 `UserMessage` 把可复用的摘要放在保留的对话原文之前。复原的开场 `system` 快照可以排在摘要之前。关闭长期记忆时，只有确认生成时已关闭长期记忆的摘要才能继续回填。 [会话组装](../../../packages/coding-agent/src/agent-session.ts#L1632) · [历史与摘要](../../../packages/coding-agent/src/compaction.ts#L256)
 
 ```ts
 const message: UserMessage = {

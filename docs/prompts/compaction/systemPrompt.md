@@ -1,6 +1,6 @@
 # systemPrompt
 
-本页原文对应当前工作区中的未提交实现。主干 `46c5e5c` 使用独立的摘要系统指令，把旧摘要和历史整理成一条用户消息。 [主干组装源码](https://github.com/chensirui666/si/blob/46c5e5c1571f728bdb73a788cdc74cef7ab620a2/packages/coding-agent/src/compaction.ts#L372-L427)
+本页原文对应已合入主干的 `bac006e`。此前的 `46c5e5c` 使用独立的摘要系统指令，把旧摘要和历史整理成一条用户消息。 [现行组装源码](https://github.com/chensirui666/si/blob/bac006ecbc4d1d6c369bea6011a2357e92c5a2e3/packages/coding-agent/src/compaction.ts#L447) · [此前的组装源码](https://github.com/chensirui666/si/blob/46c5e5c1571f728bdb73a788cdc74cef7ab620a2/packages/coding-agent/src/compaction.ts#L372-L427)
 
 ## 用处
 
