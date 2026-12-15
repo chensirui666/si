@@ -52,9 +52,12 @@ it('shares directory requests, navigates one menu, and restores focus on Escape'
   expect(requests.filter(url => url.includes('/list:'))).toEqual([
     '/api/workspaces/demo/files/list:.', '/api/workspaces/demo/files/list:./src',
   ])
-  const crumb = document.querySelectorAll('.file-preview-directory button')[1]
-  fireEvent.click(crumb)
-  const next = await screen.findByRole('menuitem', { name: 'gone.ts' })
+  const crumb = document.querySelectorAll<HTMLButtonElement>('.file-preview-directory button')[1]
+  crumb.focus()
+  fireEvent.keyDown(crumb, { key: 'ArrowDown' })
+  const current = await screen.findByRole('menuitem', { name: 'a.ts' })
+  expect(current).toHaveAttribute('data-current', 'true')
+  const next = screen.getByRole('menuitem', { name: 'gone.ts' })
   fireEvent.keyDown(next, { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
   const button = document.querySelectorAll('.file-preview-directory button')[1]
@@ -70,8 +73,10 @@ it('shares directory requests, navigates one menu, and restores focus on Escape'
 
 it('retries the breadcrumb request by keyboard without closing the menu', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  let resolveRetry!: (response: Response) => void
+  const retryPromise = new Promise<Response>(resolve => { resolveRetry = resolve })
   const fetch = vi.fn().mockResolvedValueOnce(Response.json({ code: 'request_failed' }, { status: 500 }))
-    .mockResolvedValueOnce(Response.json({ path: '/project', truncated: false, entries: [{ name: 'ok.ts', kind: 'file' }] }))
+    .mockReturnValueOnce(retryPromise)
   vi.stubGlobal('fetch', fetch)
   function Breadcrumbs() {
     const directories = useDirectories('workspace:demo')
@@ -87,6 +92,9 @@ it('retries the breadcrumb request by keyboard without closing the menu', async 
   fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
   await waitFor(() => expect(retry).toHaveFocus())
   fireEvent.keyDown(retry, { key: 'Enter' })
+  expect(await within(menu).findByRole('status')).toHaveTextContent('正在加载文件')
+  expect(within(menu).queryByRole('menuitem', { name: '重试' })).toBeNull()
+  resolveRetry(Response.json({ path: '/project', truncated: false, entries: [{ name: 'ok.ts', kind: 'file' }] }))
   const file = await within(menu).findByRole('menuitem', { name: 'ok.ts' })
   expect(screen.getByRole('menu')).toBe(menu)
   expect(fetch).toHaveBeenCalledTimes(2)

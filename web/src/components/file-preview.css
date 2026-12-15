@@ -94,14 +94,20 @@ body:has(.file-preview-divider[data-dragging]) { cursor: col-resize; user-select
   display: flex; flex: none; align-items: center; gap: 4px; padding: 4px 8px;
   min-height: 44px; min-width: 0; border-bottom: 1px solid var(--border);
 }
-.file-tree h2 { flex: 1; margin: 0 4px; font: var(--type-control); font-weight: 500; outline: none; }
+.file-tree h2 { flex: 1; margin: 0 4px; font: var(--type-control); font-weight: 500; }
+.file-tree h2:focus { outline: none; }
+.file-tree h2:focus-visible, .file-preview-heading:focus-visible { outline: 2px solid var(--control-border); outline-offset: 2px; border-radius: 4px; }
 .file-tree-list { overflow: auto; overscroll-behavior: contain; padding: 8px; }
 .file-tree ul { list-style: none; margin: 0; padding: 0; }
-.file-tree ul ul { padding-inline-start: 16px; }
+.file-tree ul ul {
+  margin-inline-start: 11px; padding-inline-start: 9px;
+  border-inline-start: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+}
 .file-tree li > button { width: 100%; justify-content: start; gap: 4px; font: var(--type-control); }
 .file-tree li > button[aria-current] { background: var(--interaction); font-weight: 500; }
 .file-tree li > button > .file-type-icon { margin-inline-start: 20px; width: 16px; }
 .file-tree li > button > svg, .file-directory-menu svg { color: var(--secondary-text); flex: none; }
+.file-directory-menu [data-slot="dropdown-menu-item"][data-current] { background: var(--interaction); font-weight: 500; }
 .file-tree-note { display: block; padding: 8px; color: var(--secondary-text); font: var(--type-support); }
 .file-entry-name, .file-tree h2, .file-preview-heading > span:last-child {
   min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -117,34 +123,32 @@ body:has(.file-preview-divider[data-dragging]) { cursor: col-resize; user-select
 .file-browser[data-split] .file-tree:has(+ .file-preview-surface) .file-tree-close,
 .file-browser[data-split] .file-tree + .file-preview-surface .file-show-tree { display: none; }
 .file-preview-surface { container-type: inline-size; position: relative; }
-.file-preview-header { flex-direction: column; align-items: stretch; }
+.file-preview-header { flex-direction: row; flex-wrap: nowrap; align-items: center; }
 .file-preview-path, .file-preview-toolbar, .file-preview-directory, .file-preview-heading {
   display: flex; align-items: center; min-width: 0; gap: 4px;
 }
-.file-preview-path { overflow: hidden; }
+.file-preview-path { flex: 1 1 120px; overflow: hidden; }
 .file-preview-heading {
-  flex: 0 0 auto; max-width: 52%; margin: 0; font: var(--type-support); font-weight: 600; outline: none;
+  flex: 0 0 auto; max-width: 52%; margin: 0; font: var(--type-support); font-weight: 600;
 }
-.file-preview-directory { overflow-x: auto; scrollbar-width: thin; color: var(--secondary-text); }
-.file-preview-directory button { padding-inline: 4px; }
-.file-preview-toolbar, .file-preview-actions { flex-wrap: wrap; }
-.file-preview-actions, .file-preview-modes { display: flex; align-items: center; gap: 1px; }
+.file-preview-heading:focus { outline: none; }
+.file-preview-directory { flex: 0 1 auto; overflow-x: auto; scrollbar-width: none; color: var(--secondary-text); }
+.file-preview-directory button { padding-inline: 4px; flex: none; }
+.file-preview-toolbar { flex: none; margin-inline-start: auto; flex-wrap: nowrap; }
+.file-preview-actions, .file-preview-modes { display: flex; flex: none; align-items: center; gap: 1px; }
 .file-preview-modes { padding: 2px; border-radius: var(--radius-lg); background: var(--surface); }
 .file-preview-modes > button[aria-pressed="true"] { background: var(--interaction); font-weight: 500; }
 .file-preview-actions { margin-inline-start: auto; }
-@container (width >= 680px) {
-  .file-preview-header { flex-direction: row; }
-  .file-preview-toolbar { margin-inline-start: auto; flex: none; }
-}
-@media (pointer: coarse) {
-  .file-tree button, .file-directory-menu [data-slot="dropdown-menu-item"], .file-preview-header [data-slot="button"] {
-    min-width: 44px; min-height: 44px;
-  }
+@container (width < 430px) {
+  .file-preview-header { flex-direction: column; align-items: stretch; }
+  .file-preview-path { flex: none; }
+  .file-preview-toolbar { margin-inline-start: 0; flex-wrap: wrap; }
+  .file-preview-actions { flex-wrap: wrap; }
 }
 .file-preview-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; outline: none; }
 .file-preview-body > .markdown-text {
-  min-width: 0; max-width: 760px; margin-inline: auto;
-  padding: 18px clamp(16px, 4%, 32px) 26px; overflow-wrap: anywhere;
+  min-width: 0; max-width: 760px; margin-inline: auto; font: var(--type-reading);
+  padding: 18px clamp(16px, 4%, 24px) 26px; overflow-wrap: anywhere;
 }
 .file-preview-body > .markdown-text > :first-child { margin-block-start: 0; }
 .file-preview-body > .markdown-text img { max-width: 100%; height: auto; border-radius: 8px; }

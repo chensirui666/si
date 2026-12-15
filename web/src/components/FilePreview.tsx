@@ -104,7 +104,7 @@ function PreviewBody({ file, treeOpen, treeFirst, directories, showTree, imageRe
       <div className="file-preview-path">
         <Button type="button" size="icon-sm" variant="ghost" className="file-show-tree" title={t('file.project')}
           aria-label={t('file.showTree')} onClick={event => showTree(event.currentTarget)}><PanelLeftOpenIcon aria-hidden="true" /></Button>
-        {names.length > 0 && <FileBreadcrumbs key={path} names={names} directories={directories} open={open} />}
+        {names.length > 0 && <FileBreadcrumbs key={path} names={names} directories={directories} open={open} activePath={metadata?.path} />}
         <h2 ref={heading} className="file-preview-heading" tabIndex={-1} title={path}>
           <FileTypeIcon path={path} small /><span>{name}</span>
         </h2>

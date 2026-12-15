@@ -29,12 +29,15 @@ export function QuoteSelection({ list, onQuote, positionWithin }: {
         || !text.trim()) return setSelection(null)
       const bounds = scroll.getBoundingClientRect()
       const bottom = Math.min(bounds.bottom, composer?.getBoundingClientRect().top ?? bounds.bottom)
-      const visible = [...range.getClientRects()].find(rect => rect.width > 0 && rect.right > bounds.left && rect.left < bounds.right
+      const visibleRects = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.right > bounds.left && rect.left < bounds.right
         && rect.bottom > bounds.top && rect.top < bottom)
-      if (!visible) return setSelection(null)
-      const center = (Math.max(visible.left, bounds.left) + Math.min(visible.right, bounds.right)) / 2
-      const above = visible.top - bounds.top >= 52
-      const y = above ? visible.top - 50 : visible.bottom + 4
+      if (!visibleRects.length) return setSelection(null)
+      const first = visibleRects[0]
+      const selectionTop = Math.min(...visibleRects.map(rect => rect.top))
+      const selectionBottom = Math.max(...visibleRects.map(rect => rect.bottom))
+      const center = (Math.max(first.left, bounds.left) + Math.min(first.right, bounds.right)) / 2
+      const above = selectionTop - bounds.top >= 52
+      const y = above ? selectionTop - 50 : selectionBottom + 6
       const host = positionWithin?.current?.getBoundingClientRect()
       if (host) {
         const left = Math.max(0, bounds.left)

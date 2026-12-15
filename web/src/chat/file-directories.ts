@@ -3,7 +3,7 @@ import type { DirectoryListing } from '@agent-learning/server/protocol'
 import { RequestError, type Notice } from '../i18n/messages'
 import { getDirectoryListing, type FileScope } from './client'
 
-type Directory = { listing?: DirectoryListing; error?: Notice }
+type Directory = { listing?: DirectoryListing; error?: Notice; loading?: boolean }
 
 export function invalidFilePath({ key }: Notice) {
   return key === 'file.error.outside_workspace' || key === 'file.error.not_found' || key === 'file.error.protected_path'
@@ -31,6 +31,10 @@ export function useDirectories(scope: FileScope | null) {
     if (!scope || requests.current.has(path)) return
     const controller = new AbortController()
     requests.current.set(path, controller)
+    setCache(previous => {
+      const current = previous.get(path)
+      return new Map(previous).set(path, { listing: current?.listing, loading: true })
+    })
     const publish = (value: Directory) => {
       if (controller.signal.aborted) return
       requests.current.delete(path)
@@ -47,7 +51,7 @@ export function useDirectories(scope: FileScope | null) {
         if (invalid) {
           for (const child of next.keys()) if (child.startsWith(path + '/')) next.delete(child)
         }
-        return next.set(path, value.error && !invalid ? { ...previous.get(path), ...value } : value)
+        return next.set(path, value.error && !invalid ? { listing: previous.get(path)?.listing, error: value.error } : value)
       })
     }
     void getDirectoryListing(scope, path, controller.signal).then(
