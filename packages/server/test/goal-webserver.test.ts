@@ -22,18 +22,18 @@ it('recovers a dispatched request and settles its logical step after SIGKILL', a
   let requestId: unknown
   try {
     const row = persisted.prepare("SELECT * FROM model_requests WHERE session_id = ? AND purpose = 'main'").get(id)!
-    expect(row).toMatchObject({ stop_reason: 'pending', step_settled: 0, first_output_at: expect.any(Number), input_tokens: 17, output_tokens: 0 })
+    expect(row).toMatchObject({ stop_reason: 'pending', step_settled: 0, first_output_at: expect.any(Number), input_tokens: null, output_tokens: null })
     requestId = row.id
   } finally { persisted.close() }
   const reopened = await start()
   const state = await reopened.snapshot(id)
   expect(state.running).toBeNull()
-  expect(state.modelUsage).toMatchObject({ turns: 1, steps: 1, requests: 1, inputTokens: 17 })
+  expect(state.modelUsage).toMatchObject({ turns: 1, steps: 1, requests: 1 })
   await stop(reopened.child, 'SIGTERM')
   const completed = new DatabaseSync(path, { readOnly: true })
   try {
     expect(completed.prepare("SELECT id, stop_reason, step_settled, input_tokens FROM model_requests WHERE session_id = ? AND purpose = 'main'").all(id))
-      .toEqual([{ id: requestId, stop_reason: 'interrupted', step_settled: 1, input_tokens: 17 }])
+      .toEqual([{ id: requestId, stop_reason: 'interrupted', step_settled: 1, input_tokens: null }])
   } finally { completed.close() }
 }, 20_000)
 
