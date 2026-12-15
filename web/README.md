@@ -40,6 +40,7 @@ npm start
 ```sh
 # 仓库根
 npm run build
+npm run check
 npm run test:packages
 npm --prefix web run test:unit
 npm --prefix web run test:browser
@@ -49,7 +50,7 @@ npm --prefix web run test:e2e
 - test:unit：DOM 输入、页面与设置、状态校验、客户端假时钟测试；覆盖完整模型帧应用、HTTP/WS 接收竞态、迟到错误、十秒未确认、4xx 明确拒绝、所有发送门禁与同步重复手势、安全 GFM、草稿保护、配置与重连。
 - test:browser：真实 Chromium 组件测试，覆盖命令发现/选择/撤销、容量浮层及窄屏交互；覆盖三类内容、五种终止、思考展开保持、GFM 安全与最终校准、HTTP/WS 两种先后顺序；保留原文、剪贴板、撤销、焦点、流式增长中的阅读位置、字体、窄屏与低高度回归。受控快照只用于页面测试，不代表后端生成。
 - test:e2e：先完整构建，启动实际 Node 服务并由它提供构建后的页面；验证授权、Cookie、WS、设置、受控 SDK/SSE 经真实后端的流式回答、历史、刷新/断线/多页面恢复与重启。真实 DeepSeek 用独立 live 用例验证，是否实际执行与结果以验收记录为准。
-- 根 npm test：依次执行全部自动校验。
+- `npm run check` 检查代码规则和架构边界。根 `npm test` 运行后端包测试、检查脚本自检、网页单元和浏览器测试。 [开发指南](../docs/development.md#校验)
 
 浏览器组件测试使用系统剪贴板，单 worker 顺序执行；组件端口 3100 需空闲，E2E 使用 Node 服务的临时端口。结果在 test-results/；E2E 为避免记录启动令牌和 Cookie 不保存 trace，仅保留干净页面截图。签名文件、模型文件和日志使用临时目录，测试后清理。
 
