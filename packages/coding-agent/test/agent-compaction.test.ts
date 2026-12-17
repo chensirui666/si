@@ -1021,6 +1021,21 @@ it('运行中改选模型后，当前工具回填和自动摘要继续用原模�
   } finally { release.resolve(); await agent.close() }
 })
 
+it('整体替换压缩配置后，下一次运行显示新的自动压缩线', async () => {
+  const options = {
+    skillHome: directory, resolveDirectory: async () => directory, tools: () => [], stream: () => output(reply()),
+    compaction: { triggerTokens: 50_000, keepRecentTokens: 100 },
+  }
+  const agent = new AgentSession(options)
+  try {
+    await agent.submit(input); await idle(agent)
+    expect((await state(agent)).contextUsage?.compactionTriggerTokens).toBe(50_000)
+    options.compaction = { triggerTokens: 20_000, keepRecentTokens: 100 }
+    await agent.submit({ ...input, clientMessageId: 'next' }); await idle(agent)
+    expect((await state(agent)).contextUsage?.compactionTriggerTokens).toBe(20_000)
+  } finally { await agent.close() }
+})
+
 it('defaults auto-compaction trigger to 80% of contextWindow (clamped by safe input budget) and reports it in contextUsage', async () => {
   const models = await import('@agent-learning/model')
   const original = models.findModel

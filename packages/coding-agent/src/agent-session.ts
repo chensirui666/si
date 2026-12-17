@@ -5,18 +5,19 @@ import { applyGoalVerdict, goalArgument, goalCheck, goalConclusionText, goalView
 import { Check } from 'typebox/value'
 import { CODEMODE_TOOL, createCodeModeTool } from './codemode.js'
 import { summarizeNestedTool } from './nested-tool-record.js'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { Agent } from '@agent-learning/agent'
 import type { AgentEvent, AgentRunInput } from '@agent-learning/agent'
-import { IMAGE_BUDGET_BYTES, cleanupSessionResources, createModelStream, defaultSelection, discoverModels, estimateContextTokens as estimateModelContextTokens, findModel, isAvailableModelSelection, isLegacyModelSelection, omittedToolImageIndexes, sameSelection, stream, type ModelRegistry } from '@agent-learning/model'
-import type { AssistantMessage, ContextEstimate, JsonObject, ModelContext, ModelDiscovery, ModelEvent, ModelInfo, ModelSelection, ModelStreamOptions, ReasoningEffort, ToolResultMessage } from '@agent-learning/model'
+import { IMAGE_BUDGET_BYTES, cleanupSessionResources, createModelStream, defaultSelection, discoverModels, findModel, isAvailableModelSelection, isLegacyModelSelection, omittedToolImageIndexes, sameSelection, stream, type ModelRegistry } from '@agent-learning/model'
+import type { AssistantMessage, JsonObject, ModelContext, ModelDiscovery, ModelEvent, ModelInfo, ModelSelection, ModelStreamOptions, ReasoningEffort, ToolResultMessage } from '@agent-learning/model'
 import { ToolResultRetention } from './tool-result-retention.js'
 import { getBashCapture } from './tool-runtime.js'
 import { getFetchPresentation } from './web-tools.js'
 import { buildModelHistory, createSummaryContext, omitMemory, prepareCompaction, replayableCompaction } from './compaction.js'
 import { loadProjectContextFiles, ProjectContextOverflow, type ProjectContextFile } from './project-context.js'
-import { SessionWriteError, runSelection, submissionReceipt, type ContextMeterState, type SessionPersistence, type StoredRun } from './session-store.js'
+import { SessionWriteError, runSelection, submissionReceipt, type SessionPersistence, type StoredRun } from './session-store.js'
+import { SessionContextMeter, type ContextMeterState } from './session-context-meter.js'
 import type { SessionSummary } from './sessions.js'
 import { discoverSkills, loadSkill, skillCommand, type SkillSummary } from './skills.js'
 import type { PluginManager } from './plugins/manager.js'
@@ -78,23 +79,9 @@ function delegatedOutcome(entry: ConversationMessage | undefined) {
 type SubmissionResult = SubmissionAccepted | SubmissionHandled
 type AvailableTools = { local: CodingTool[]; remote?: CodingTool[]; servers?: ReturnType<McpToolSource['listDiscoveryServers']> }
 type MemorySettings = { enabled: boolean; generation: number }
-type UsageAnchor = NonNullable<ContextMeterState['anchor']>
-type UsageSample = UsageAnchor & { key: string; estimated?: true }
-
-function estimateTotal({ systemTokens, toolsTokens, messageTokens }: ContextEstimate) {
-  return systemTokens + toolsTokens + messageTokens
-}
 
 function visibleConversationMessage(entry: ConversationMessage) {
   return !entry.extension && entry.message.role !== 'system'
-}
-
-function estimateContextTokens(context: ModelContext, model?: ModelInfo) {
-  return estimateModelContextTokens(context, model)
-}
-
-function fingerprint(value: unknown) {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
 
 type QuestionWaiter = {
@@ -160,15 +147,12 @@ export class AgentSession {
   private closed = false
   private model?: ModelInfo
   private configuration: Omit<ModelContext, 'messages'> = {}
-  private configurationKeyBeforeMemory?: string
+  private readonly meter: SessionContextMeter
   private projectContext?: { cwd: string; files: ProjectContextFile[] }
   private memoryEnabled = false
   private modelUsageChanged = false
   private planningStep = false
   private delegatedReadOnly = false
-  private sample?: UsageSample
-  private gateSample?: UsageSample
-  private meterHeader?: Pick<ContextEstimate, 'systemTokens' | 'toolsTokens'> & { key: string }
   private readonly storedRuns = new Map<string, StoredRun>()
   private readonly savedMessages = new Set<string>()
   private readonly loadedMcpTools = new Map<string, McpToolIdentity>()
@@ -208,6 +192,7 @@ export class AgentSession {
     compaction?: { triggerTokens: number; keepRecentTokens: number }
     memory?: { store: MemoryStore; settings: () => Promise<MemorySettings> }
   }) {
+    this.meter = new SessionContextMeter(() => options.compaction?.triggerTokens)
     this.modelStream = options.stream ?? (options.modelRegistry ? createModelStream(options.modelRegistry) : stream)
     this.sessionId = options.persistence?.summary.id ?? options.sessionId ?? randomUUID()
     this.toolResultRetention = new ToolResultRetention(options.toolResultsRoot)
@@ -459,7 +444,7 @@ export class AgentSession {
     sections = buildSystemSections(cwd, local, this.options.documentationRoot, files, skills, this.options.skillHome, servers)) {
     const tools = remote ? [...local, ...remote] : local
     const declarations = tools.map(({ name, description, parameters }) => ({ name, description, parameters }))
-    this.configurationKeyBeforeMemory = undefined
+    this.meter.clearConfigPin()
     this.configuration = {
       systemPrompt: [...Object.values(sections), this.agentPrompt(local)].filter(Boolean).join('\n\n'),
       ...(declarations.length ? { tools: declarations } : {}),
@@ -1096,7 +1081,7 @@ export class AgentSession {
       model = this.submissionModel(selection)
       selection = { ...selection, directoryVersion: 1 }
     }
-    if (!this.model && this.sample && this.options.memory) {
+    if (!this.model && this.meter.hasSample() && this.options.memory) {
       await this.loadMemorySettings()
       this.checkPreparing(signal)
     }
@@ -1576,7 +1561,7 @@ export class AgentSession {
         if (data.mcpActivation) history.push(data.mcpActivation)
         contextMeterState = {
           selection: defaultSelection(model), compactionId: compaction?.id, lastMessageId: history.at(-1)?.id,
-          ...this.measureContext(this.contextFromHistory(history, compaction), model, contextChanged),
+          ...this.meter.measure(this.contextFromHistory(history, compaction), model, contextChanged),
         }
       }
     }
@@ -1590,7 +1575,7 @@ export class AgentSession {
     if (!(error instanceof SessionWriteError)) throw error
     const runId = this.state.running!.runId
     this.failure ??= { runId, stage, reason: error.reason, ...(toolCall && { toolCall }) }
-    this.sample = this.gateSample = undefined
+    this.meter.resetSamples()
   }
 
   private historyMessages() {
@@ -1647,61 +1632,16 @@ export class AgentSession {
     }
     const model = this.model
     if (model && compaction && !replayableCompaction(compaction, hiddenPath)
-      && this.estimate(context, model) + model.maxTokens > model.contextWindow) context.messages = messages(true)
+      && this.meter.estimate(context, model) + model.maxTokens > model.contextWindow) context.messages = messages(true)
     return context
   }
 
-  private estimate(context: ModelContext, model = this.model) {
-    return estimateTotal(estimateContextTokens(context, model))
+  private meterConfig() {
+    return { memoryEnabled: this.memoryEnabled, configuration: this.configuration }
   }
-
-  private configKey() { return this.configurationKeyBeforeMemory ?? JSON.stringify([this.memoryEnabled, this.configuration]) }
-  private modelKey(model: ModelInfo) { return JSON.stringify([model.provider, model.id, model.defaultReasoningEffort]) }
 
   private pressure(context: ModelContext, model: ModelInfo) {
-    const estimate = this.estimate(context), sample = this.gateSample
-    return this.matchesUsagePrefix(context, model, sample) && sample.configFingerprint === fingerprint(this.configKey())
-      ? Math.max(0, sample.input + estimate - sample.estimate) : estimate
-  }
-
-  private matchesUsagePrefix(context: ModelContext, model: ModelInfo, sample?: UsageSample): sample is UsageSample {
-    return !!sample && sample.key === this.modelKey(model) && sample.messageCount <= context.messages.length
-      && fingerprint(context.messages.slice(0, sample.messageCount)) === sample.messagesFingerprint
-  }
-
-  private usageAnchor(context: ModelContext, input: number, estimate: number): UsageAnchor {
-    return { input, estimate, configFingerprint: fingerprint(this.configKey()),
-      messageCount: context.messages.length, messagesFingerprint: fingerprint(context.messages) }
-  }
-
-  private rememberMeterHeader(model: ModelInfo, { systemTokens, toolsTokens }: ContextEstimate) {
-    this.meterHeader = { key: this.modelKey(model), systemTokens, toolsTokens }
-  }
-
-  private compactionTriggerTokens(model: ModelInfo): number {
-    const inputBudget = Math.max(1, model.contextWindow - model.maxTokens)
-    const margin = Math.min(16_384, Math.floor(inputBudget / 8))
-    const defaultTrigger = Math.min(Math.floor(model.contextWindow * 0.8), inputBudget - margin)
-    return Math.max(1, Math.min(this.options.compaction?.triggerTokens ?? Infinity, defaultTrigger))
-  }
-
-  private measureContext(context: ModelContext, model: ModelInfo, compacted = false): Pick<ContextMeterState, 'usage' | 'anchor'> {
-    const breakdown = estimateContextTokens(context, model)
-    // Admission assembles a provisional prompt and tool list. Keep the last complete header until a main request settles.
-    const header = this.meterHeader
-    if (header?.key === this.modelKey(model) && !context.messages.some(message => message.role === 'system' && message.snapshot)) {
-      breakdown.systemTokens = header.systemTokens
-      breakdown.toolsTokens = header.toolsTokens
-    }
-    const estimate = estimateTotal(breakdown)
-    const compactionTriggerTokens = this.compactionTriggerTokens(model)
-    const sample = this.sample
-    if (compacted || !this.matchesUsagePrefix(context, model, sample)) return {
-      usage: { tokens: estimate, contextWindow: model.contextWindow, compactionTriggerTokens, breakdown },
-    }
-    const { key: _key, estimated, ...anchor } = sample
-    return { usage: { tokens: Math.max(0, anchor.input + estimate - anchor.estimate), contextWindow: model.contextWindow, compactionTriggerTokens, breakdown },
-      ...(!estimated && { anchor }) }
+    return this.meter.pressure(context, model, this.meterConfig())
   }
 
   private meterModel() {
@@ -1714,39 +1654,18 @@ export class AgentSession {
 
   private restoreContextUsage(saved?: ContextMeterState) {
     this.state.contextUsage = null
-    const model = this.meterModel()
-    const lastMessageId = this.historyMessages().at(-1)?.id
-    if (!model || !lastMessageId) return
-    const compactionTriggerTokens = this.compactionTriggerTokens(model)
-    if (saved && sameSelection(saved.selection, this.state.modelSelection)
-      && saved.lastMessageId === lastMessageId && saved.compactionId === this.latestCompaction()?.id) {
-      this.state.contextUsage = { ...saved.usage, contextWindow: model.contextWindow, compactionTriggerTokens }
-      this.rememberMeterHeader(model, saved.usage.breakdown)
-      const key = this.modelKey(model)
-      if (saved.anchor) {
-        // Request preparation applies the current memory policy before checking the saved prefix.
-        this.sample = { ...saved.anchor, key }
-      } else {
-        // Older complete snapshots can still carry an estimate forward until the next model report.
-        this.sample = { ...this.usageAnchor(this.context(), saved.usage.tokens, estimateTotal(saved.usage.breakdown)), key, estimated: true }
-      }
-      return
-    }
-    const context = this.context()
-    if (context.messages.some(message => message.role === 'system' && message.snapshot)) {
-      this.state.contextUsage = this.measureContext(context, model).usage
-      return
-    }
-    // Older sessions can recover the effective messages, but have no saved prompt or tool estimates.
-    const { messageTokens } = estimateContextTokens({ messages: context.messages }, model)
-    this.state.contextUsage = { tokens: messageTokens, contextWindow: model.contextWindow, compactionTriggerTokens, breakdown: { messageTokens } }
+    this.state.contextUsage = this.meter.restore({
+      model: this.meterModel(), selection: this.state.modelSelection,
+      lastMessageId: this.historyMessages().at(-1)?.id, compactionId: this.latestCompaction()?.id,
+      saved, config: this.meterConfig(), getContext: () => this.context(),
+    })
   }
 
   private refreshUsage() {
     if (!this.model) return
     const selection = this.state.modelSelection
     if (selection && !sameSelection(defaultSelection(this.model), selection)) this.restoreContextUsage()
-    else this.state.contextUsage = this.measureContext(this.context(), this.model).usage
+    else this.state.contextUsage = this.meter.measure(this.context(), this.model).usage
   }
 
   private newCompaction(trigger: CompactionRecord['trigger'], clientMessageId?: string): CompactionRecord {
@@ -1791,12 +1710,12 @@ export class AgentSession {
         Boolean(this.configuration.tools?.length), !!this.options.persistence, model, this.options.attachments, hiddenPath, this.state.nestedToolCalls, retainBoundary, activeApproval)
       let preparation = prepare()
       if (preparation.status === 'ready' && latest && !replayableCompaction(latest, hiddenPath)
-        && this.estimate(createSummaryContext(preparation, baseContext), model) + model.maxTokens > model.contextWindow) preparation = prepare(true)
+        && this.meter.estimate(createSummaryContext(preparation, baseContext), model) + model.maxTokens > model.contextWindow) preparation = prepare(true)
       if (preparation.status === 'skipped') {
         final = { ...record, status: 'skipped', finishedAt: Date.now(), reason: preparation.reason === 'already_compacted' ? '刚压缩完成，尚无新内容。' : '没有可压缩的较早内容。' }
       } else {
         const context = createSummaryContext(preparation, baseContext)
-        if (this.estimate(context, model) + model.maxTokens > model.contextWindow) throw new Error('摘要请求预计超出模型容量。')
+        if (this.meter.estimate(context, model) + model.maxTokens > model.contextWindow) throw new Error('摘要请求预计超出模型容量。')
         let terminal: AssistantMessage | undefined
         try {
           for await (const event of this.auxiliaryStream('compaction', running.runId)(model, context, { signal, reasoningEffort, ...this.providerHooks(ctx, model, running.runId) })) {
@@ -1812,12 +1731,12 @@ export class AgentSession {
         const candidate: Extract<CompactionRecord, { status: 'success' }> = {
           ...record, status: 'success', finishedAt: Date.now(), summary,
           firstKeptMessageId: preparation.firstKeptMessageId, contextLastMessageId: preparation.contextLastMessageId,
-          estimatedBefore: this.estimate(requestContext(), model), estimatedAfter: 0,
+          estimatedBefore: this.meter.estimate(requestContext(), model), estimatedAfter: 0,
           ...(hiddenPath && { memoryExcluded: true }),
           ...(summaryUsage && { summaryUsage }),
           ...(preparation.fileOperations && { fileOperations: preparation.fileOperations }),
         }
-        candidate.estimatedAfter = this.estimate(requestContext(candidate), model)
+        candidate.estimatedAfter = this.meter.estimate(requestContext(candidate), model)
         if (candidate.estimatedAfter >= candidate.estimatedBefore) throw new Error('摘要未有效缩短输入，保留原上下文。')
         if (candidate.estimatedAfter + model.maxTokens > model.contextWindow) throw new Error('压缩后仍预计超出模型容量，保留原上下文。')
         signal.throwIfAborted()
@@ -1843,10 +1762,7 @@ export class AgentSession {
         { ...boundary, aborted: signal.aborted, ...(!signal.aborted && { errorMessage: failed.reason }) }, ctx(), running.runId)
       throw error
     }
-    if (final.status === 'success') {
-      this.sample = this.gateSample = undefined
-      if (this.meterHeader?.key !== this.modelKey(model)) this.rememberMeterHeader(model, estimateContextTokens(this.context(final), model))
-    }
+    if (final.status === 'success') this.meter.onCompacted(model, () => this.context(final))
     this.state.compactions[index] = final
     this.publish({ type: 'compaction', record: final, running: working }, run && this.publicRun(run))
     if (final.status === 'success' && runtime?.has('session_compact')) {
@@ -2159,7 +2075,7 @@ export class AgentSession {
     const projectedCompaction = (compaction?: Extract<CompactionRecord, { status: 'success' }>) =>
       withTodoReminder(projectRound(this.context(compaction, stagedSteering.map(({ entry }) => entry))).context)
     const inputBudget = model.contextWindow - model.maxTokens
-    const trigger = this.compactionTriggerTokens(model)
+    const trigger = this.meter.compactionTriggerTokens(model)
     const autoCandidate = (source: ModelContext, projected: ModelContext) => {
       if (attemptedStep === stepId || this.pressure(projected, model) < trigger) return
       const fingerprint = JSON.stringify(source.messages)
@@ -2196,7 +2112,7 @@ export class AgentSession {
       signal.throwIfAborted()
       this.projectContext = { cwd, files }
       configure(files)
-      if (this.estimate({ ...this.configuration, messages: [] }) > inputBudget) {
+      if (this.meter.estimate({ ...this.configuration, messages: [] }, model) > inputBudget) {
         return { error: files.length ? new ProjectContextOverflow().message : '系统提示和工具定义超出当前模型容量，请切换模型。' }
       }
       if (!scheduled && this.steeringForRun(runId).length) {
@@ -2231,7 +2147,7 @@ export class AgentSession {
       const base = () => ({ ...prepared, ...this.configuration, tools: this.configuration.tools })
       let context: ModelContext = base()
       if (this.memoryEnabled) {
-        const baseKey = this.configKey()
+        const baseConfig = this.meter.snapshotConfig(this.meterConfig())
         const candidate = (context: ModelContext, block: string) => ({ ...context, systemPrompt: `${context.systemPrompt ?? ''}\n\n${block}` })
         const fits = (name: string, block: string, next: ModelContext) => {
           if (!block) return false
@@ -2253,7 +2169,7 @@ export class AgentSession {
         const declared = (name: string) => this.configuration.tools?.some(tool => tool.name === name) ?? false
         if (memoryTools.length) {
           configure(files, memoryTools)
-          this.configurationKeyBeforeMemory = baseKey
+          this.meter.pinConfig(baseConfig)
           const rules = formatMemoryInstructions(declared(MEMORY_TOOL_NAME), declared(MEMORY_SOURCE_TOOL_NAME))
           const withMemory = candidate(base(), rules)
           if (fits('memoryRules', rules, withMemory)) context = withMemory
@@ -2274,7 +2190,7 @@ export class AgentSession {
           if (low) append('projectMemory', formatProjectMemory(projectMemory, lines.slice(0, low)))
         }
         // Memory data can change each round, so calibrate against the underlying task configuration.
-        this.configurationKeyBeforeMemory = baseKey
+        this.meter.pinConfig(baseConfig)
         this.configuration.systemPrompt = context.systemPrompt
       }
       const projected = projectRound(context)
@@ -2455,12 +2371,7 @@ export class AgentSession {
         }
         if (terminal) {
           if (terminal.errorCode !== 'context_overflow') this.settleModelStep(runId, stepId)
-          const breakdown = estimateContextTokens(event.context, model)
-          this.rememberMeterHeader(model, breakdown)
-          const input = terminal.usage?.input
-          if (input !== undefined && input > 0) this.sample = this.gateSample = {
-            ...this.usageAnchor(event.context, input, estimateTotal(breakdown)), key: this.modelKey(model),
-          }
+          this.meter.recordTerminal(event.context, model, terminal.usage?.input, this.meterConfig())
         }
         this.publish({ type: 'model', messageId, event: published })
         if (terminal) {
