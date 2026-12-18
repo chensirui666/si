@@ -6,17 +6,16 @@ import { homedir } from 'node:os'
 import { dirname, extname, join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
-import { WebSocketServer, WebSocket } from 'ws'
 import {
   AgentSession, SessionSubmitError, Sessions, SessionStore, SessionReadError, SessionWriteError, ToolRuntime, createTools, createWebTools, discoverSkills, isPermissionMode, loadExtensions,
   AttachmentInputError, SessionAttachments, ATTACHMENT_TTL_MS, MAX_ATTACHMENT_UPLOAD_BYTES,
   McpManager, McpSettingsError, AppConnections, type AppConnectionOptions, MemoryStore, MemoryStoreError, PluginManager, type PluginManagerOptions,
-  type AttachmentScope, type ConversationMessage, type ExtensionEntry, type PermissionMode, type QuestionWaitSettings, type SessionPersistence, type SessionSubscriptionEvent, type WebProvider,
+  type AttachmentScope, type ExtensionEntry, type PermissionMode, type QuestionWaitSettings, type SessionPersistence, type SessionSubscriptionEvent, type WebProvider,
 } from '@agent-learning/coding-agent'
 import { Credentials, OAuthReplacementRequiredError, loadOrCreateBrowserSecret } from '@agent-learning/credentials'
 import {
   cleanupSessionResources, createModelStream, EndpointDiscoveryError, isAvailableModelSelection, ModelRegistry, ModelsConfigError,
-  type AssistantMessage, type ModelSelection, type ToolCall,
+  type ModelSelection,
 } from '@agent-learning/model'
 import { ScheduleError, ScheduleRunner, Schedules, type ScheduledPlan, type ScheduledRun, type ScheduledSubmission } from '@agent-learning/scheduler'
 import { pickDirectory, type DirectoryPicker } from '../directory-picker.js'
@@ -25,6 +24,8 @@ import { WebSettings } from '../web-settings.js'
 import { isSettingsObject, readSettingsFile, updateSettingsFile } from '../settings-file.js'
 import { createTavilyProvider } from '../web-providers.js'
 import { BrowserAuth, trustedRequest } from './browser-auth.js'
+import { EventHub, type Notification } from './event-hub.js'
+import { validId, uuid } from './request-validation.js'
 import { listenOnLoopback } from './listen.js'
 import { finishMcpOAuth, handleMcpSettings, isMcpOAuthCallback, isMcpSettingsPath, mcpClientMetadataDocuments } from './mcp.js'
 import { handlePluginSettings, isPluginSettingsPath } from './plugins.js'
@@ -37,72 +38,14 @@ import { formatSessionExport, isSessionExportFormat } from './session-export.js'
 import { listDirectory } from './directory-listing.js'
 import { desktopSessionFile, downloadSessionFile, fileContentCsp, SessionFileError, sessionFileContent, sessionFileMetadata, type FileDesktopExecutor } from './session-files.js'
 import type { DeleteMemoryEntryView, MemorySettingsView, ProjectMemoriesView, ScheduleView, UserMemoryView } from './protocol.js'
-import type { BashJobsView, StopBashJobResult, GoalControlInput, ClientFrame, ConversationMessage as BrowserMessage, LanguageSettings, PermissionSettings, SessionPermission, ServerFrame, StartSessionResult, StartSessionRequest, WorkspaceSkills } from './protocol.js'
+import type { BashJobsView, StopBashJobResult, GoalControlInput, LanguageSettings, PermissionSettings, SessionPermission, StartSessionResult, StartSessionRequest, WorkspaceSkills } from './protocol.js'
 
 type SessionTarget = {
   subscribe(signal: AbortSignal): AsyncIterable<SessionSubscriptionEvent>
 } & Partial<Pick<AgentSession, 'submit' | 'abort' | 'close' | 'initialize' | 'selectModel' | 'selectPermissionMode' | 'reviewPlan' | 'getScheduledSettings' | 'submitScheduled' | 'updateQueue' | 'replyToQuestion' | 'freezeQueue' | 'controlGoal' | 'hasActiveWork'>>
 
-type Notification = Exclude<ServerFrame, { subscriptionId: string } | { loginId: string } | { type: 'pong' }>['type']
-
 function scheduleView({ creationRunId: _run, deleted: _deleted, ...plan }: ScheduledPlan): ScheduleView {
   return plan
-}
-
-function visibleToolCall({ thoughtSignature: _signature, namespace: _namespace, ...call }: ToolCall): ToolCall {
-  return call
-}
-
-function visibleAssistant({ providerThinkingLevel: _effort, ...message }: AssistantMessage): AssistantMessage {
-  return { ...message, content: message.content.map(block => {
-    if (block.type === 'toolCall') return visibleToolCall(block)
-    if (block.type === 'thinking') return { type: 'thinking', thinking: block.redacted ? '' : block.thinking }
-    return { type: 'text', text: block.text }
-  }) }
-}
-
-function browserMessage({ message, skillInvocation, references, toolDisplay, agentSource, ...stored }: ConversationMessage): BrowserMessage {
-  const source = agentSource && { kind: agentSource.kind, sessionId: agentSource.sessionId, name: agentSource.name }
-  const entry = { ...stored, ...(source && { agentSource: source }),
-    ...(references && { references: references.map(({ sourceSessionId, label }) => ({ sourceSessionId, label })) }) }
-  if (skillInvocation) {
-    const { name, source, status } = skillInvocation
-    return { ...entry, message, skillInvocation: status === 'loaded'
-      ? { name, source, status } : { name, source, status, reason: skillInvocation.reason } }
-  }
-  if (message.role === 'assistant') return { ...entry, message: visibleAssistant(message) }
-  if (message.role !== 'toolResult' || toolDisplay === undefined && !message.content.some(block => block.type === 'image')) return { ...entry, message }
-  const content = message.content.flatMap((block, index) => block.type === 'text'
-    ? [index === 0 && toolDisplay !== undefined ? { ...block, text: toolDisplay } : block] : [])
-  return { ...entry, message: { ...message, content } }
-}
-
-type BrowserEvent = Omit<Extract<ServerFrame, { type: 'snapshot' }>, 'sessionId' | 'subscriptionId'>
-  | Omit<Extract<ServerFrame, { type: 'update' }>, 'sessionId' | 'subscriptionId'>
-
-function browserEvent(event: SessionSubscriptionEvent): BrowserEvent {
-  if (event.type === 'snapshot') {
-    return { ...event, snapshot: { ...event.snapshot,
-      messages: event.snapshot.messages.filter(entry => entry.message.role !== 'system').map(browserMessage) } }
-  }
-  const { change } = event.update
-  if (change.type === 'accepted') {
-    return { ...event, update: { ...event.update, change: { ...change, user: browserMessage(change.user), ...(change.steering && { steering: change.steering.map(browserMessage) }) } } }
-  }
-  if (change.type === 'task') {
-    return { ...event, update: { ...event.update, change: change.message
-      ? { ...change, message: browserMessage(change.message) } : change } }
-  }
-  if (change.type === 'goal') {
-    return { ...event, update: { ...event.update, change: change.conclusion
-      ? { ...change, conclusion: browserMessage(change.conclusion) } : change } }
-  }
-  if (change.type !== 'model') return { ...event, update: { ...event.update, change } }
-  const frame = change.event
-  const visible = frame.type === 'done' || frame.type === 'replace' ? { ...frame, message: visibleAssistant(frame.message) }
-    : frame.type === 'error' ? { ...frame, error: visibleAssistant(frame.error) }
-    : frame.type === 'toolcall_end' ? { ...frame, toolCall: visibleToolCall(frame.toolCall) } : frame
-  return { ...event, update: { ...event.update, change: { ...change, event: visible } } }
 }
 
 const siRoot = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -137,7 +80,6 @@ export type WebServerOptions = {
   sessionIdleMs?: number
 }
 const mime: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8' }
-const maxBufferedBytes = 1024 * 1024
 const fileRoute = /^\/api\/(sessions|workspaces)\/([^/]+)\/files\/(list|metadata|content|download|open|reveal)$/
 const responseSecurityHeaders = {
   'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
@@ -168,9 +110,6 @@ async function readBody(req: IncomingMessage, limit: number, message: string): P
   }
   return Buffer.concat(chunks, size)
 }
-function validId(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 128 && !!value.trim()
-}
 function checkedPathId(segment: string): string {
   let id: string
   try { id = decodeURIComponent(segment) }
@@ -178,7 +117,6 @@ function checkedPathId(segment: string): string {
   if (!validId(id)) throw new InputError(400, '编号无效')
   return id
 }
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 function sourceIds(value: unknown, validate: (id: string) => boolean): string[] {
   if (!Array.isArray(value) || !value.every(id => validId(id) && validate(id))) {
     throw new InputError(400, '附件或会话引用编号无效')
@@ -216,17 +154,12 @@ async function messageInput(req: IncomingMessage, target: 'sessionId' | 'workspa
     ...('directoryVersion' in value && value.directoryVersion === 1 && { directoryVersion: 1 as const }),
     ...('reasoningEffort' in value && { reasoningEffort: value.reasoningEffort as ModelSelection['reasoningEffort'] }), } }
 }
-function validFrame(value: unknown): value is ClientFrame {
-  if (!value || typeof value !== 'object') return false
-  const frame = value as Partial<ClientFrame>
-  switch (frame.type) {
-    case 'ping': return validId(frame.probeId)
-    case 'subscribe': return validId(frame.subscriptionId) && validId(frame.sessionId)
-    case 'unsubscribe': return validId(frame.subscriptionId)
-    case 'subscribe_model_oauth':
-    case 'unsubscribe_model_oauth': return typeof frame.loginId === 'string' && uuid.test(frame.loginId)
-    default: return false
-  }
+
+function closeHttpServer(server: Server) {
+  return new Promise<void>((done, reject) => {
+    server.close(error => error ? reject(error) : done())
+    server.closeAllConnections()
+  })
 }
 
 export class WebServer {
@@ -236,11 +169,9 @@ export class WebServer {
   private schedules?: Schedules
   private scheduleRunner?: ScheduleRunner
   private server?: Server
-  private ws?: WebSocketServer
-  private heartbeat?: ReturnType<typeof setInterval>
+  private eventHub?: EventHub
   private listenOrigin?: string
   private auth?: BrowserAuth
-  private readonly disposers = new Map<WebSocket, () => void>()
   private closing?: Promise<void>
   private readonly credentials: Credentials
   private readonly modelRegistry: ModelRegistry
@@ -349,15 +280,20 @@ export class WebServer {
   }
 
   async start(): Promise<{ url: string; authUrl: string }> {
-    if (this.closing) await this.closing
+    const priorClosing = this.closing
+    if (priorClosing) await priorClosing
     if (this.server) throw new Error('服务已经启动')
     const secret = await loadOrCreateBrowserSecret(this.options.browserSecretPath)
+    if (this.closing !== priorClosing) throw new Error('服务启动已取消')
     const extensions = this.options.createSession ? [] : await loadExtensions(this.options.extensionsDirectory
       ?? join(this.options.globalContextDirectory ?? join(homedir(), '.agent-learning'), 'extensions'),
     (path, error) => console.error('个人扩展加载失败', path, error))
+    if (this.closing !== priorClosing) throw new Error('服务启动已取消')
     if (this.server) throw new Error('服务已经启动')
     this.auth = new BrowserAuth(secret, this.options.now)
     this.closing = undefined
+    // A concurrent close owns teardown. Preserve the original startup error if teardown fails.
+    const waitForClose = () => this.closing?.catch(() => undefined)
     this.modelOAuth = this.createModelOAuth()
     if (!this.options.createSession || this.options.sessionPath) {
       this.store = SessionStore.open(this.sessionPath)
@@ -365,9 +301,15 @@ export class WebServer {
     }
     try {
       await this.initializeModelDirectory()
+      if (this.closing) throw new Error('服务启动已取消')
       this.sessions = this.createSessions(extensions)
+    } catch (error) {
+      if (this.closing) await waitForClose()
+      this.schedules = undefined
+      this.store?.close()
+      this.store = undefined
+      throw error
     }
-    catch (error) { this.store?.close(); this.store = undefined; throw error }
     if (this.store) {
       void this.pruneAttachments(this.store).catch(() => undefined)
       this.attachmentCleanup = setInterval(() => {
@@ -382,7 +324,13 @@ export class WebServer {
         else res.destroy()
       }).finally(() => { for (const release of releases) release() })
     })
-    const ws = this.ws = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024, perMessageDeflate: false })
+    const sessions = this.sessions
+    const modelOAuth = this.modelOAuth
+    const hub = this.eventHub = new EventHub({
+      acquirePublic: (sessionId, signal, restoring) => sessions.acquirePublic(sessionId, signal, restoring),
+      subscribeModelOAuth: (loginId, listener) => modelOAuth.subscribe(loginId, listener),
+    })
+    const cancelled = () => !!this.closing || this.server !== server || this.eventHub !== hub
     server.on('upgrade', (req, socket, head) => {
       if (this.closing) { socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); return }
       const status = this.admit(req)
@@ -391,11 +339,11 @@ export class WebServer {
         socket.end(`HTTP/1.1 ${code} ${code === 401 ? 'Unauthorized' : 'Forbidden'}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
         return
       }
-      ws.handleUpgrade(req, socket, head, client => this.connect(client))
+      hub.upgrade(req, socket, head)
     })
     try {
       const port = await listenOnLoopback(server, this.options.port)
-      if (this.server !== server) throw new Error('服务启动已取消')
+      if (cancelled()) throw new Error('服务启动已取消')
       const url = `http://127.0.0.1:${port}`
       const configDirectory = this.mcpConfigDirectory
       const mcp = this.mcp = new McpManager(configDirectory, mcpClientMetadataDocuments(this.options.mcpClientMetadataBaseUrl), this.options.appConnections?.fetch)
@@ -403,22 +351,27 @@ export class WebServer {
       const stopCatalog = mcp.subscribeToolCatalog(catalog => this.store?.reconcileMcpToolLoads(catalog))
       this.stopWatchingMcp = () => { stopCatalog(); stopChanges() }
       await mcp.start()
-      const appConnections = new AppConnections(configDirectory, mcp, this.options.appConnections)
+      if (cancelled()) throw new Error('服务启动已取消')
+      let appConnections: AppConnections | undefined = new AppConnections(configDirectory, mcp, this.options.appConnections)
       try {
         await appConnections.start()
-        this.appConnections = appConnections
       } catch {
         await appConnections.close()
+        appConnections = undefined
         console.error('无法读取本机应用连接配置。')
       }
-      if (this.server !== server) throw new Error('服务启动已取消')
+      if (cancelled()) {
+        await appConnections?.close()
+        throw new Error('服务启动已取消')
+      }
+      this.appConnections = appConnections
       this.plugins = new PluginManager(configDirectory, mcp, {
         applicationRoot: this.options.plugins?.applicationRoot ?? siRoot,
         fetch: this.options.plugins?.fetch, findChrome: this.options.plugins?.findChrome,
         home: this.options.skillHome, onChange: () => this.notify('mcp_settings_changed'),
       })
       await this.plugins.recoverPackages()
-      if (this.server !== server) throw new Error('服务启动已取消')
+      if (cancelled()) throw new Error('服务启动已取消')
       if (this.options.plugins?.refreshOnStart !== false) this.plugins.start()
       const registeredMcp = mcp.registeredToolReferences()
       if (registeredMcp && this.appConnections) {
@@ -426,16 +379,13 @@ export class WebServer {
         catch { console.error('无法清理已移除的 MCP 工具引用。') }
       }
       this.listenOrigin = url
-      this.stopWatching = await this.modelSettings.start(() => this.notify('web_settings_changed'))
-      this.heartbeat = setInterval(() => {
-        for (const client of ws.clients) {
-          const state = this.missedPongs.get(client) ?? 0
-          if (state >= 2 || client.bufferedAmount > maxBufferedBytes) { this.disposers.get(client)?.(); client.terminate(); continue }
-          this.missedPongs.set(client, state + 1)
-          client.ping(undefined, undefined, error => { if (error) { this.disposers.get(client)?.(); client.terminate() } })
-        }
-      }, 2000)
-      this.heartbeat.unref()
+      const stopWatching = await this.modelSettings.start(() => this.notify('web_settings_changed'))
+      if (cancelled()) {
+        stopWatching()
+        throw new Error('服务启动已取消')
+      }
+      this.stopWatching = stopWatching
+      hub.startHeartbeat()
       this.sessions.subagents?.recover()
       this.sessions.recoverGoals()
       if (this.store) {
@@ -456,10 +406,14 @@ export class WebServer {
         })
         await this.scheduleRunner.start()
       }
-      if (this.server !== server) throw new Error('服务启动已取消')
+      if (cancelled()) throw new Error('服务启动已取消')
       return { url, authUrl: this.auth.authenticatedUrl(url) }
     } catch (error) {
       if (this.server === server) await this.close()
+      else {
+        if (this.closing) await waitForClose()
+        if (server.listening) await closeHttpServer(server)
+      }
       throw error
     }
   }
@@ -1305,127 +1259,8 @@ export class WebServer {
     }
   }
 
-  private readonly missedPongs = new Map<WebSocket, number>()
-  private readonly sends = new Map<WebSocket, Promise<void>>()
-  private readonly notifications = new Map<WebSocket, Set<Notification>>()
-  private send(client: WebSocket, frame: ServerFrame, signal?: AbortSignal): Promise<void> {
-    const pending = (this.sends.get(client) ?? Promise.resolve()).then(() => new Promise<void>((done, reject) => {
-      if (signal?.aborted) { done(); return }
-      if (client.readyState !== WebSocket.OPEN || client.bufferedAmount > maxBufferedBytes) { reject(new Error('Connection unavailable')); return }
-      if (frame.type !== 'pong' && !('subscriptionId' in frame) && !('loginId' in frame)) {
-        const notifications = this.notifications.get(client)
-        notifications?.delete(frame.type)
-        if (!notifications?.size) this.notifications.delete(client)
-      }
-      client.send(JSON.stringify(frame), error => error ? reject(error) : done())
-    }))
-    this.sends.set(client, pending)
-    return pending
-  }
-  private notify(type: Notification) {
-    for (const client of this.ws?.clients ?? []) {
-      const pending = this.notifications.get(client) ?? new Set()
-      if (pending.has(type)) continue
-      pending.add(type)
-      this.notifications.set(client, pending)
-      // Notifications only request a refresh; coalesce each kind while a frame is pending.
-      void this.send(client, { type }).catch(() => { this.disposers.get(client)?.(); client.terminate() })
-    }
-  }
-  private connect(client: WebSocket) {
-    let current: { id: string; controller: AbortController } | undefined
-    const cancel = () => { current?.controller.abort(); current = undefined }
-    const logins = new Map<string, { controller: AbortController; stop(): void }>()
-    const cancelLogin = (id: string) => {
-      const item = logins.get(id)
-      item?.controller.abort()
-      item?.stop()
-      logins.delete(id)
-    }
-    const cleanup = () => { cancel(); for (const id of logins.keys()) cancelLogin(id); this.disposers.delete(client); this.missedPongs.delete(client); this.sends.delete(client); this.notifications.delete(client) }
-    this.disposers.set(client, cleanup)
-    this.missedPongs.set(client, 0)
-    client.on('pong', () => this.missedPongs.set(client, 0))
-    client.on('close', cleanup)
-    client.on('error', () => { cleanup(); client.terminate() })
-    client.on('message', (data, binary) => {
-      if (client.readyState !== WebSocket.OPEN) return
-      let frame: unknown
-      try {
-        const text = Buffer.isBuffer(data)
-          ? data.toString('utf8')
-          : Array.isArray(data)
-            ? Buffer.concat(data).toString('utf8')
-            : Buffer.from(data).toString('utf8')
-        frame = binary ? undefined : JSON.parse(text)
-      } catch { frame = undefined }
-      if (!validFrame(frame)) { cleanup(); client.close(1008, 'Invalid subscription frame'); return }
-      if (frame.type === 'ping') {
-        void this.send(client, { type: 'pong', probeId: frame.probeId }).catch(() => { cleanup(); client.terminate() })
-        return
-      }
-      if (frame.type === 'unsubscribe') {
-        if (current?.id === frame.subscriptionId) cancel()
-        return
-      }
-      if (frame.type === 'unsubscribe_model_oauth') {
-        cancelLogin(frame.loginId)
-        return
-      }
-      if (frame.type === 'subscribe_model_oauth') {
-        const { loginId } = frame
-        cancelLogin(loginId)
-        const controller = new AbortController()
-        try {
-          const stop = this.modelOAuth.subscribe(loginId, state => {
-            void this.send(client, { type: 'model_oauth_state', loginId, state }, controller.signal)
-              .catch(() => { cleanup(); client.terminate() })
-          })
-          logins.set(loginId, { controller, stop })
-        } catch {
-          void this.send(client, { type: 'model_oauth_expired', loginId }).catch(() => { cleanup(); client.terminate() })
-        }
-        return
-      }
-      cancel()
-      const subscription = current = { id: frame.subscriptionId, controller: new AbortController() }
-      const { sessionId } = frame
-      const signal = subscription.controller.signal
-      const send = async (event: BrowserEvent | { type: 'subscription_error'; error: string } | { type: 'subscription_restoring' }) => {
-        try { await this.send(client, { ...event, sessionId, subscriptionId: subscription.id }, signal) }
-        catch { cleanup(); client.terminate() }
-      }
-      void (async () => {
-        let release: (() => void) | undefined
-        let restoring = false
-        try {
-          await this.sends.get(client)
-          if (signal.aborted) return
-          const lease = await this.sessions.acquirePublic(sessionId, signal, () => {
-            restoring = true
-            void send({ type: 'subscription_restoring' })
-          })
-          if (!lease) { await send({ type: 'subscription_error', error: '会话已不可用' }); return }
-          release = lease.release
-          if (signal.aborted) return
-          signal.addEventListener('abort', release, { once: true })
-          for await (const event of lease.session.subscribe(signal)) {
-            if (signal.aborted) break
-            await send(browserEvent(event))
-          }
-        } catch (error) {
-          if (!signal.aborted && error instanceof SessionReadError) await send({ type: 'subscription_error', error: error.message })
-          else if (!signal.aborted && restoring && !release) await send({ type: 'subscription_error', error: '无法恢复会话，请重试。' })
-          else if (!signal.aborted) { cleanup(); client.close(1011, 'Subscription unavailable') }
-        } finally {
-          if (release) {
-            signal.removeEventListener('abort', release)
-            release()
-          }
-        }
-      })()
-    })
-  }
+  private notify(type: Notification) { this.eventHub?.notify(type) }
+
   close(): Promise<void> {
     if (this.closing) return this.closing
     this.sessions?.freezeQueues()
@@ -1434,8 +1269,6 @@ export class WebServer {
       await this.scheduleRunner?.stop()
       this.scheduleRunner = undefined
       this.schedules = undefined
-      if (this.heartbeat) clearInterval(this.heartbeat)
-      this.heartbeat = undefined
       if (this.attachmentCleanup) clearInterval(this.attachmentCleanup)
       this.attachmentCleanup = undefined
       this.selection?.abort()
@@ -1443,13 +1276,11 @@ export class WebServer {
       this.stopWatching = undefined
       this.stopWatchingMcp?.()
       this.stopWatchingMcp = undefined
-      for (const cleanup of this.disposers.values()) cleanup()
-      for (const client of this.ws?.clients ?? []) client.terminate()
-      this.missedPongs.clear()
+      const hub = this.eventHub
+      hub?.disconnectAll()
+      this.eventHub = undefined
       const server = this.server
-      const ws = this.ws
       this.server = undefined
-      this.ws = undefined
       const appConnections = this.appConnections
       this.appConnections = undefined
       const mcp = this.mcp
@@ -1465,9 +1296,9 @@ export class WebServer {
         cleanupSessionResources()
         this.store?.close()
         this.store = undefined
-        if (ws) await new Promise<void>(done => ws.close(() => done()))
+        await hub?.close()
         this.listenOrigin = undefined
-        if (server?.listening) await new Promise<void>((done, reject) => { server.close(error => error ? reject(error) : done()); server.closeAllConnections() })
+        if (server?.listening) await closeHttpServer(server)
       }
     })()
     return this.closing

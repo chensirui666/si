@@ -15,20 +15,14 @@ import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import { BrowserAuth } from '../src/webserver/browser-auth.js'
 import { WebServer, type WebServerOptions } from '../src/webserver/index.js'
 import type { ModelSettings } from '../src/webserver/model-settings.js'
-import type { ClientFrame, ModelLoginState, ServerFrame } from '../src/webserver/protocol.js'
+import { HubSocket } from './event-hub-socket.js'
+import { EventHub } from '../src/webserver/event-hub.js'
+import type { ModelOAuth } from '../src/webserver/model-oauth.js'
+import type { ModelLoginState } from '../src/webserver/protocol.js'
 import { classifyScheduleHandoffError } from '../src/webserver/schedule-handoff.js'
 
 const cleanups: (() => Promise<unknown>)[] = []
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close() })
-
-class Socket extends EventEmitter {
-  readyState = 1
-  bufferedAmount = 0
-  readonly sent: ServerFrame[] = []
-  send(message: string, complete: () => void) { this.sent.push(JSON.parse(message)); complete() }
-  frame(frame: ClientFrame) { this.emit('message', Buffer.from(JSON.stringify(frame)), false) }
-  terminate() { this.readyState = 3; this.emit('close') }
-}
 
 async function fixture(login?: (prompt: (request: { type: 'manual_code'; message: string }) => Promise<string>) => Promise<void>,
   webProviders?: WebServerOptions['webProviders'], modelOptions?: WebServerOptions['modelOptions'], migrateLegacyModelProviders?: boolean,
@@ -50,8 +44,8 @@ async function fixture(login?: (prompt: (request: { type: 'manual_code'; message
     sessionPath: join(dir, 'sessions.sqlite'), globalContextDirectory: dir, memoryDirectory: join(dir, 'memory'), skillHome: dir,
     browserSecretPath: join(dir, 'browser-auth.json'), plugins: { refreshOnStart: false } })
   const internal = web as unknown as {
-    listenOrigin: string; auth: BrowserAuth; ws: { clients: Set<Socket> } | undefined
-    connect(socket: Socket): void; handleHttp(req: IncomingMessage, res: ServerResponse, onRelease: (release: () => void) => void): Promise<void>
+    listenOrigin: string; auth: BrowserAuth; eventHub?: EventHub; modelOAuth: ModelOAuth
+    handleHttp(req: IncomingMessage, res: ServerResponse, onRelease: (release: () => void) => void): Promise<void>
     initializeModelDirectory(): Promise<void>
     modelSettings: Pick<ModelSettings, 'changeBuiltin' | 'start'>
     prepareScheduled(run: ScheduledRun): Promise<ScheduledSubmission>
@@ -63,20 +57,14 @@ async function fixture(login?: (prompt: (request: { type: 'manual_code'; message
   const host = '127.0.0.1:37111'
   internal.auth = new BrowserAuth(Buffer.alloc(32, 7))
   internal.listenOrigin = `http://${host}`
-  const sockets = new Set<Socket>()
   const socket = () => {
-    const client = new Socket()
-    sockets.add(client)
-    internal.connect(client)
-    client.on('close', () => sockets.delete(client))
-    return client
+    const hub = internal.eventHub ??= new EventHub({
+      acquirePublic: (id, signal, restoring) => internal.sessions.acquirePublic(id, signal, restoring),
+      subscribeModelOAuth: (id, listener) => internal.modelOAuth.subscribe(id, listener),
+    })
+    return new HubSocket().upgrade(hub)
   }
-  internal.ws = { clients: sockets }
-  cleanups.push(async () => {
-    for (const socket of sockets) socket.terminate()
-    if (internal.ws?.clients === sockets) internal.ws = undefined
-    await web.close()
-  })
+  cleanups.push(() => web.close())
   const request = async (url: string, method = 'GET', body?: unknown, extra?: Record<string, string | undefined>) => {
     const cookie = internal.auth.issue(host).split(';')[0]
     const request = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), {
