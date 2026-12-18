@@ -9,7 +9,7 @@ import { connect as connectTcp, createServer as createTcpServer } from 'node:net
 import { once } from 'node:events'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { Type } from 'typebox'
-import WebSocket from 'ws'
+import WebSocket, { WebSocketServer } from 'ws'
 import { eventStream, fixtureReply, fixtureRequest, fixtureStream } from '../../../web/tests/e2e/model-wire.js'
 import { WebServer } from '../src/webserver/index.js'
 import { AgentSession, McpManager, MemoryStore, SessionStore, SessionWriteError, SessionReadError, ToolRuntime, createTools, isCompactionSummaryContext, type SessionSubscriptionEvent, type ConversationSnapshot, type SessionSummary } from '@agent-learning/coding-agent'
@@ -1747,10 +1747,19 @@ describe('压缩的正式 HTTP/WS 生命周期', () => {
     }))
     expect(accepted.status).toBe(202)
     await vi.waitFor(() => expect(provider.summaryCalls).toBe(1))
+    let serverSocket!: WebSocket
+    const handleUpgrade = WebSocketServer.prototype.handleUpgrade
+    vi.spyOn(WebSocketServer.prototype, 'handleUpgrade').mockImplementationOnce(function (
+      this: WebSocketServer, req, socket, head, accept,
+    ) {
+      handleUpgrade.call(this, req, socket, head, (client, request) => {
+        serverSocket = client
+        accept(client, request)
+      })
+    })
     const slow = await connect(app.url, auth)
     slow.pause()
     slow.send(JSON.stringify({ type: 'subscribe', sessionId, subscriptionId: 'slow-large' }))
-    const serverSocket = [...(app.server as unknown as { ws: import('ws').WebSocketServer }).ws.clients][0]
     await vi.waitFor(() => expect(serverSocket.bufferedAmount).toBeGreaterThan(1024 * 1024))
     heartbeat()
     await vi.waitFor(() => expect(serverSocket.readyState).toBe(WebSocket.CLOSED))
