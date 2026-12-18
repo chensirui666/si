@@ -1,6 +1,7 @@
 import { isFileChangeResult } from './file-change.js'
 import { isPresentedFilesResult } from './presented-files.js'
-import type { ContextEstimate, ModelSelection } from '@agent-learning/model'
+import type { ModelSelection } from '@agent-learning/model'
+import type { ContextMeterState } from './session-context-meter.js'
 import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
@@ -28,13 +29,7 @@ export type StoredRun = Omit<RunRecord, 'restored'> & {
   text: string; finalText?: string; acceptedSeq: number; firstPermissionMode?: PermissionMode; approvedPlanId?: string
   attachmentIds?: string[]; referenceSessionIds?: string[]; firstTitle?: string; mode?: SubmissionInput['mode']; goal?: GoalRun
 }
-export type ContextMeterState = {
-  selection: ModelSelection
-  compactionId?: string
-  lastMessageId?: string
-  usage: { tokens: number; contextWindow: number; compactionTriggerTokens?: number; breakdown: ContextEstimate }
-  anchor?: { input: number; estimate: number; configFingerprint: string; messagesFingerprint: string; messageCount: number }
-}
+export type { ContextMeterState }
 export type SessionHistory = {
   summary: SessionSummary
   runs: StoredRun[]
