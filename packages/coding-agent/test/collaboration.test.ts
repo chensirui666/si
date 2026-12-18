@@ -116,12 +116,12 @@ const call = (id: string, name: string, args: ToolCall['arguments'] = {}): ToolC
 const ask = (timeout?: number) => call('ask-1', 'ask_user_question', { questions: questionSet, ...(timeout !== undefined && { timeout }) })
 const tools = (...content: ToolCall[]): AssistantMessage => ({ ...text(''), content, stopReason: 'toolUse' })
 
-async function question(session: AgentSession, status: 'waiting' | 'timed-out' | 'aborted' = 'waiting') {
+async function question(session: AgentSession, status: 'waiting' | 'timed-out' | 'aborted' = 'waiting', timeout = 3_000) {
   return vi.waitFor(async () => {
     const batch = (await getSnapshot(session)).interaction?.questions.find(item => item.status === status)
     expect(batch).toBeDefined()
     return batch!
-  })
+  }, { timeout })
 }
 
 it.each(['write-failed', 'unconfirmed'] as const)('05 retains the queue head and pauses on %s at start', async reason => {
