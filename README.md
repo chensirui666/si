@@ -50,7 +50,7 @@ Switch between English and Simplified Chinese in **Settings → General → Lang
 
 - **Work on a project.** SI reads instructions such as `AGENTS.md`. Open **Activity** to see its tool calls and results. SI can read archived long results in sections when it needs more detail. Choose normal or read-only permissions, or use `/plan` to investigate and review a plan before approving it.
 - **Review file changes.** Expand a successful file edit or write in **Activity** to see its diff. After the latest turn finishes, its changes appear below the reply, grouped by file. [File changes](docs/development.md#文件改动与用量)
-- **Open deliverables from chat.** Click a file card or a local file link to preview Markdown, text, or images. Supported documents such as PDFs open in the Mac’s default app. [File preview](docs/development.md#查看交付物)
+- **Browse project files and deliverables.** Open **Files** in the right sidebar to browse the current workspace, or open a file from a chat link or deliverable card. Preview Markdown, highlighted code, and supported images in tabs. Supported documents such as PDFs open in the Mac’s default app. [File preview](docs/development.md#查看交付物)
 - **See model usage.** The line below the composer shows session totals and the reported cache hit rate. [How usage is counted](docs/development.md#文件改动与用量)
 - **Pick up where you left off.** Switch between project chats while tasks run, or reopen saved chats after a restart. SI can compact older messages automatically or when you send `/compact`. The original messages remain available. Manage long-term memory in **Settings → Personalization**.
 - **Export a conversation.** Open a saved chat and use the download button in its header to export the saved text as Markdown, HTML, or JSON.
@@ -82,7 +82,7 @@ The browser submits tasks over HTTP and subscribes to session updates over WebSo
 
 ## Permissions and data
 
-Tools use the workspace as the starting point for relative paths. When allowed by the session, file tools and Bash run with the permissions of the user who starts SI and can access files outside the workspace. File changes already written to disk persist when you stop a task.
+Tools use the workspace as the starting point for relative paths. When allowed by the session, file inspection and editing tools and Bash run with the permissions of the user who starts SI and can access files outside the workspace. The file panel and `present` use the current workspace as their access boundary. File changes already written to disk persist when you stop a task.
 
 Sessions, workspace settings, and API keys are stored in `~/.agent-learning/` by default. SI sends the relevant conversation, project instructions, and tool results to the selected model provider. Web tools send search queries and page URLs to Tavily. Keep the startup authorization link private, since it grants access to the local server.
 
@@ -103,6 +103,8 @@ Run the automated tests with Chromium installed.
 npx playwright install chromium
 npm test
 ```
+
+GitHub Actions builds and checks pull requests targeting `main` and pushes to `main`. Run `npm test` locally to include Chromium component and end-to-end tests. [CI workflow](.github/workflows/ci.yml)
 
 See the [development guide](docs/development.md), [project documentation](docs/README.md), and [roadmap](planning/README.md) for more detail. These documents are in Chinese.
 

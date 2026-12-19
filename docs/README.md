@@ -4,7 +4,7 @@
 
 - [统一术语表（GLOSSARY）](GLOSSARY.md)
 - [开发指南](development.md)
-- [查看交付物](development.md#查看交付物)
+- [浏览项目文件和查看交付物](development.md#查看交付物)
 - [文件改动与会话用量](development.md#文件改动与用量)
 - [Skill 使用与编写规则](skills.md)
 - [创建和使用子 Agent 角色](subagents.md)

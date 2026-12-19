@@ -2,6 +2,8 @@
 
 ## 项目资料
 
+当前本地检出 `4f9e1e6`。远程主干 `ba1797d` 已将会话容量计量、网页目录缓存和 WebSocket 事件分发分别提取到独立模块。 [容量计量](https://github.com/chensirui666/si/blob/6326fc2/packages/coding-agent/src/session-context-meter.ts) · [目录缓存](https://github.com/chensirui666/si/blob/fd1b7a2/web/src/chat/server-catalogs.ts) · [事件分发](https://github.com/chensirui666/si/blob/ba1797d/packages/server/src/webserver/event-hub.ts)
+
 视觉规范、已定稿的技术设计、验收记录与提示词见[项目文档](README.md)。里程碑和实施安排见[项目规划](../planning/README.md)。
 
 ## 运行项目
@@ -14,7 +16,7 @@
 
 网页会自动尝试恢复断开的连接。浏览器在线且聊天连接断开时，也可从会话顶部手动重连。收到当前会话快照后，网页恢复已保存的任务进度。 [断线与重连测试](../web/tests/e2e/chat.spec.ts#L483)
 
-在已保存会话的顶部点击「导出对话」可下载 Markdown，旁边的「导出格式」可选 HTML 和 JSON。任务运行中也能导出，内容截至下载时已保存的用户与助手正文。 [导出验收](../web/tests/e2e/session-export.spec.ts)
+在已保存会话的顶部点「导出对话」，从菜单选择 Markdown、HTML 或 JSON。任务运行中也能导出，内容截至下载时已保存的用户与助手正文。 [导出验收](../web/tests/e2e/session-export.spec.ts)
 
 ```sh
 npm ci
@@ -86,11 +88,13 @@ Bash 前台默认限时 240 秒。Agent 可以显式启动后台命令，并在�
 
 ### 查看交付物
 
+在聊天页顶栏点「右侧栏」，再点「文件」打开当前工作区的文件树。已选工作区的草稿会话也可浏览文件。预览顶部的目录导航可切换文件，也可同时打开多个预览标签页。 [项目文件设计](../planning/coding-agent/deliverables/项目文件浏览与预览需求卡.md) · [浏览器验收](../web/tests/e2e/deliverables.spec.ts#L208)
+
 点击回复下方的交付物卡片、回复里的本地链接，或执行过程与文件改动汇总中的路径。回答结束后，行内代码里的文件名若能唯一对应本轮改动或呈递的文件，也会成为按钮。带 `#L24` 或 `#L24-L30` 的链接会在源码中标出相应的行。 [浏览器验收](../web/tests/e2e/deliverables.spec.ts)
 
-Markdown、代码、纯文本和支持的图片可在网页里预览。宽屏使用右侧面板，窄屏使用对话框。Markdown 可以切换排版和源码，也可以选中文字引用到输入框。面板支持刷新和下载。PDF、HTML 和支持的 Office 格式交给本机默认软件。没有可用的 macOS 图形桌面时，符合打开条件的文件会改为下载。 [预览界面测试](../web/src/pages/FilePreview.browser.test.tsx)
+Markdown、代码、纯文本和支持的图片可在网页里预览。宽屏使用右侧面板，窄屏使用对话框。Markdown 可以切换排版和源码，预览中的文字可选中后引用到输入框。代码和常见配置文件按后缀高亮。HTML、CSV、TSV 和 SVG 可以先看源码，再通过「预览」用本机默认软件打开。PDF 和支持的 Office 格式直接交给本机默认软件。没有可用的 macOS 图形桌面时，符合打开条件的文件会改为下载。 [预览界面测试](../web/src/pages/FilePreview.browser.test.tsx) · [文件类型判定](../packages/server/src/webserver/session-files.ts#L73)
 
-登录后可查看工作区内外的常规文件。服务在打开、预览或下载前重新核验路径和文件。符号链接、目录和受保护的本机数据会被拒绝。网页预览上限为文本 2 MiB、图片 20 MiB，下载上限为 128 MiB。 [文件服务测试](../packages/server/test/session-files.test.ts) · [设计与范围](../planning/coding-agent/deliverables/产物点击查看需求卡.md)
+目录浏览、预览、下载、用本机软件打开、Finder 定位和 `present` 均限于当前工作区及其子目录。服务逐次核验路径，拒绝符号链接和受保护的本机数据。旧会话的交付物卡片仍可恢复，点击时按当前范围重新检查。网页预览上限为文本 2 MiB、图片 20 MiB，下载上限为 128 MiB。 [文件路径检查](../packages/coding-agent/src/deliverable-path.ts#L39) · [文件服务测试](../packages/server/test/session-files.test.ts)
 
 ### 文件改动与用量
 
@@ -117,6 +121,8 @@ npm test
 ```
 
 根 `npm test` 先构建后端并运行七个包的测试，再执行检查脚本的正反例测试、网页单元测试、Chromium 组件测试和通过单端口 Node 服务的端到端测试。独立运行 `npm run test:checks` 可验证检查脚本是否正确放行和拦截测试样例。进入端到端测试前，根命令只重新构建网页。独立执行 `npm --prefix web run test:e2e` 会先完整构建。默认测试使用临时签名与模型配置。 [脚本定义](../package.json)
+
+GitHub Actions 在面向 `main` 的拉取请求和对 `main` 的推送上运行。它在 Ubuntu 上使用 Node.js 24 安装依赖、构建前后端、执行 `npm run check`，并运行后端包测试、检查脚本自检和网页单元测试。本节的本机命令还覆盖 Chromium 组件、端到端测试和真实模型验收。 [CI 工作流](../.github/workflows/ci.yml)
 
 真实服务商验收需显式提供已有 dotenv 文件位置，文件包含 `DEEPSEEK` 或 `DEEPSEEK_API_KEY`。Key 只读入内存，再经真实设置页面保存到测试临时目录；不改原文件、不输出 Key、不保存包含凭据的浏览器 trace。未提供时该项明确跳过，不能据此声称通过真实模型验收。
 

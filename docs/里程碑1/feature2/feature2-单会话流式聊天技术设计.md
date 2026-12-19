@@ -1027,7 +1027,7 @@ function stream(
 
 **做法：** 原生 `node:http` + `ws`，单进程；连接、订阅、后台生成分开。工程生命周期直接沿用 dsh，包括固定 30 天 Cookie、持久签名密钥、请求与握手授权、心跳和退避重连，不增加 Cookie 到期主动断开已有连接的规则。
 
-**源码对照：** dsh 的 [WebServer](</Users/stardust/agent learning/deepseek-harness/packages/host/webserver/src/index.ts:462>) 用原生 HTTP；[StreamServer](</Users/stardust/agent learning/deepseek-harness/packages/api/gateway/src/stream-server.ts:45>) 用 `ws` 接管升级；[BrowserAuth](</Users/stardust/agent learning/deepseek-harness/packages/client/connection/src/browser-auth.ts:202>) 管理启动令牌和签名 Cookie，[RPC admission](</Users/stardust/agent learning/deepseek-harness/packages/client/connection/src/rpc-host.ts:129>) 先检查请求可信性与凭据。本项目保留同样的职责分工，按唯一当前对话收敛传输协议，不复制完整 RPC 目录、远程 Peer 与权限体系。
+**源码对照：** dsh 的 [WebServer](</Users/stardust/agent learning/deepseek-harness/packages/host/webserver/src/index.ts:462>) 用原生 HTTP；[StreamServer](</Users/stardust/agent learning/deepseek-harness/packages/api/gateway/src/stream-server.ts:45>) 用 `ws` 接管升级；[BrowserAuth](</Users/stardust/agent learning/deepseek-harness/packages/host/authentication-token/src/browser-auth.ts:332>) 管理启动令牌和签名 Cookie，[RPC admission](</Users/stardust/agent learning/deepseek-harness/packages/client/connection/src/rpc-host.ts:129>) 先检查请求可信性与凭据。本项目保留同样的职责分工，按唯一当前对话收敛传输协议，不复制完整 RPC 目录、远程 Peer 与权限体系。
 
 ### 【工程决策｜服务入口与传输、凭据】保留 Vite，并分离网页授权签名文件
 
@@ -1035,7 +1035,7 @@ function stream(
 
 **做法：** 日常入口与 dsh 一样由后端提供构建网页；开发使用已确认的 Vite 同源代理。网页授权签名文件单独保存，共用 Credentials 的安全文件操作。
 
-**源码对照：** dsh [initializeSecret](</Users/stardust/agent learning/deepseek-harness/packages/client/connection/src/browser-auth.ts:181>) 将签名密钥放入其通用凭据记录。本项目已选 Pi 形式的模型 `auth.json`，因此另存 `browser-auth.json`，防止坏模型文件阻断授权；这是文件组织适配，代价是管理两个受保护文件。Vite 代理是已确认开发方式所需适配，必须验证 Host、Origin 和 Cookie 一致，不用来源改写规避校验。
+**源码对照：** dsh [initializeSecret](</Users/stardust/agent learning/deepseek-harness/packages/host/authentication-token/src/browser-auth.ts:308>) 将签名密钥放入其通用凭据记录。本项目已选 Pi 形式的模型 `auth.json`，因此另存 `browser-auth.json`，防止坏模型文件阻断授权；这是文件组织适配，代价是管理两个受保护文件。Vite 代理是已确认开发方式所需适配，必须验证 Host、Origin 和 Cookie 一致，不用来源改写规避校验。
 
 ### 【工程决策｜凭据、模型】Pi JSON，dsh 读写保护，本地模型发现
 
@@ -1083,7 +1083,7 @@ DeepSeek [接入说明](https://api-docs.deepseek.com/)与[思考模式说明](h
 
 **做法：** 输入继续用现有 Lexical；弹窗沿用项目 shadcn/ui。正文采用 dsh 的 mdast / micromark GFM 解析与尾部更新，流结束完整校准；thinking 使用同一安全正文展示能力并单独折叠。
 
-**源码对照：** dsh [MarkdownText](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-primitives/src/markdown/MarkdownText.tsx:1>)、[incremental](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-primitives/src/markdown/incremental.ts:1>) 与 [parseGfm](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-primitives/src/markdown/parse.ts:27>) 分别负责 React 展示、稳定前块及 GFM 解析；[ReasoningRow](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-chat/src/client/chat/ReasoningRow.tsx:35>) 提供独立思考展示。本项目采用已选的基础内容范围，继续使用原页面视觉和控件约定，不整包移入 dsh UI 插件。
+**源码对照：** dsh [MarkdownText](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-primitives/src/client/markdown/MarkdownText.tsx:189>)、[incremental](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-primitives/src/client/markdown/incremental.ts:176>) 与 [parseGfm](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-primitives/src/client/markdown/parse.ts:29>) 分别负责 React 展示、稳定前块及 GFM 解析；[ReasoningRow](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-chat/src/client/chat/ReasoningRow.tsx:35>) 提供独立思考展示。本项目采用已选的基础内容范围，继续使用原页面视觉和控件约定，不整包移入 dsh UI 插件。
 
 ## 5. 风险与边界
 
