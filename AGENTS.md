@@ -37,6 +37,12 @@ The project uses TypeScript, Node.js, and npm workspaces. The web client uses Re
 - Run tests for affected packages or the web client first. For changes spanning the web and backend, verify the full flow through its normal entry point.
 - Distinguish controlled tests from real model calls when reporting results. See the [development guide](docs/development.md) for commands.
 
+## Git Workflow
+
+- Do not edit, commit, or push changes directly on `main`. Keep local `main` clean and synced with `origin/main`.
+- For every change (code, docs, or config), create a dedicated branch from the latest `main`, complete verification, push the branch, and open a Pull Request to `main`.
+- Wait for GitHub Actions CI checks to pass before merging into `main`, then pull `main` and clean up merged local branches.
+
 ## Communication
 
 - Follow the project terminology in the [glossary](docs/GLOSSARY.md) when naming concepts, states, actions, and boundaries.
