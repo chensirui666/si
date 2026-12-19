@@ -581,7 +581,7 @@ Tavily Extract 使用基本提取，远端等待上限为 60 秒，通用工具�
 
 ### 4.21 模型适配 Model / DeepSeek 思考内容回填
 
-现有适配器在助手消息携带工具调用时保留 `reasoning_content`。DeepSeek 要求启用工具时，后续请求也保留此前普通助手回答的思考内容。适配器将既有的序列化逻辑扩展到所有纳入请求的助手消息，以支持在同一对话中继续发送。Agent 仍按一批工具加一次最终回答调度。 [现有适配器](../../../packages/model/src/deepseek.ts) · [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/#tool-calls)
+现有适配器在助手消息携带工具调用时保留 `reasoning_content`。DeepSeek 要求启用工具时，后续请求也保留此前普通助手回答的思考内容。适配器将既有的序列化逻辑扩展到所有纳入请求的助手消息，以支持在同一对话中继续发送。Agent 仍按一批工具加一次最终回答调度。 [现有适配器](https://github.com/chensirui666/si/blob/cd2a9d7669fad7fdf1018964de5fe2d2ad7cae5b/packages/model/src/deepseek.ts) · [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/#tool-calls)
 
 ## 5. 风险与边界
 
@@ -617,7 +617,7 @@ Tavily Extract 使用基本提取，远端等待上限为 60 秒，通用工具�
 
 ## 6. 验收标准
 
-复用 Feature3 已有的工具声明、参数接收及完整调用门禁测试，以及现有的授权、凭据保护、消息接收和订阅测试。组件测试覆盖网页状态，集成测试覆盖模块协作和实际执行，T1 通过浏览器端到端验证完整入口。 [Feature3 验收](../feature3/feature3-验收记录.md) · [工具声明测试](../../../packages/server/test/tools.test.ts) · [模型工具集成测试](../../../packages/server/test/model-tools.test.ts) · [凭据测试](../../../packages/credentials/test/credentials.test.ts) · [WebServer 测试](../../../packages/server/test/webserver.test.ts)
+复用 Feature3 已有的工具声明、参数接收及完整调用门禁测试，以及现有的授权、凭据保护、消息接收和订阅测试。组件测试覆盖网页状态，集成测试覆盖模块协作和实际执行，T1 通过浏览器端到端验证完整入口。 [Feature3 验收](../feature3/feature3-验收记录.md) · [工具声明测试](https://github.com/chensirui666/si/blob/cd2a9d7669fad7fdf1018964de5fe2d2ad7cae5b/packages/server/test/tools.test.ts) · [模型工具集成测试](https://github.com/chensirui666/si/blob/cd2a9d7669fad7fdf1018964de5fe2d2ad7cae5b/packages/server/test/model-tools.test.ts) · [凭据测试](../../../packages/credentials/test/credentials.test.ts) · [WebServer 测试](../../../packages/server/test/webserver.test.ts)
 
 审阅前已复跑现有基线，`npm run test:packages` 通过 163 项，`npm --prefix web run test:unit` 通过 81 项。实施结果见 Feature4 验收记录。
 

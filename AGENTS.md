@@ -14,9 +14,9 @@ The project uses TypeScript, Node.js, and npm workspaces. The web client uses Re
 - `packages/mcp/` handles MCP connections, authorization, and argument validation.
 - `packages/coding-agent/` manages sessions, workspace context, compaction, tools, plugin installation, and app connections.
 - `packages/credentials/` manages local credentials.
-- `packages/server/` serves HTTP and WebSocket requests and syncs session state.
+- `packages/server/` serves HTTP and WebSocket requests, syncs session state, and serves workspace file browsing and preview.
 - `packages/scheduler/` stores schedules and run records, computes the next run, and hands due jobs to the server.
-- `web/` handles user input, drafts, and chat display.
+- `web/` handles user input, drafts, chat display, and the project file panel.
 
 ## Implementation
 

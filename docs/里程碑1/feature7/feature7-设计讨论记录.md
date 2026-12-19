@@ -53,7 +53,7 @@
 ## 当前源码事实
 
 - `Agent` 在内存保存全部 `ConversationMessage`；`modelHistory()` 排除失败助手及其结果，但尚无摘要和保留边界，每轮循环仍使用全部有效历史。`runTask()` 每轮请求之前，以及工具全部完成之后返回循环的位置，可用于覆盖新输入和新增工具结果的自动检查。见 [agent.ts](../../../packages/agent/src/agent.ts:50)。
-- `Model` 负责单次调用、消息与工具声明转换、服务商用量和取消。`ModelInfo` 目前没有上下文容量或输出额度，`ModelUsage` 已有可选的 `input`、`output`、`total`。当前请求固定启用思考且未指定 `max_tokens`。见 [deepseek.ts](../../../packages/model/src/deepseek.ts:10)、[types.ts](../../../packages/model/src/types.ts:67)。
+- `Model` 负责单次调用、消息与工具声明转换、服务商用量和取消。`ModelInfo` 目前没有上下文容量或输出额度，`ModelUsage` 已有可选的 `input`、`output`、`total`。当前请求固定启用思考且未指定 `max_tokens`。见 [deepseek.ts](https://github.com/chensirui666/si/blob/815df0e646137697e1524ddefdbedf7201ffe8f7/packages/model/src/deepseek.ts#L10)、[types.ts](../../../packages/model/src/types.ts:67)。
 - `WebServer` 装配 Agent 并提供 HTTP/WS；`ChatPage` 管理草稿与提交，`chat/state.ts` 验证和应用快照/增量。现有运行状态只有 `model`、`tools`，中止通过对应 `userMessageId` 定位；压缩会影响这些契约，完整稿已提出具体增量，尚未实施。见 [protocol.ts](../../../packages/server/src/webserver/protocol.ts:1)、[ChatPage.tsx](../../../web/src/pages/ChatPage.tsx:168)、[state.ts](../../../web/src/chat/state.ts:22)。
 - Pi 以摘要和 `firstKeptEntryId` 重建后续输入，重复压缩合并旧摘要与新进入压缩范围的消息；在新的用户请求前和工具批次完成后检查容量，并支持一次超限后的压缩恢复。手动入口会先中止当前运行，这与本项目既有忙碌期间不可提交的交互需要区分。见 [compaction.md](../../../pi/packages/coding-agent/docs/compaction.md:25)、[agent-session.ts](../../../pi/packages/coding-agent/src/core/agent-session.ts:777)、[compact()](../../../pi/packages/coding-agent/src/core/agent-session.ts:2794)。
 - Pi 将对话序列化为独立摘要任务，不执行其中的工具；摘要输入省略思考，并将每条工具结果截至前 2,000 字符。该截取存在丢失靠后事实的风险，不能无说明地照搬。见 [serializeConversation()](../../../pi/packages/coding-agent/src/core/compaction/utils.ts:120)。
@@ -100,7 +100,7 @@
 
 ### 事实与适用边界
 
-- 当前 Model 对远端错误进行脱敏，仅按 HTTP 状态准备通用说明；Agent 遇到 error 直接结束。若增加恢复，需要由 Model 在脱敏前识别明确的上下文超限，再向 Agent 交付安全的分类；不能依赖网页展示文案，也不能将所有 400 错误判成超限。见 [safeError()](../../../packages/model/src/deepseek.ts:75)、[runTask()](../../../packages/agent/src/agent.ts:75)。
+- 当前 Model 对远端错误进行脱敏，仅按 HTTP 状态准备通用说明；Agent 遇到 error 直接结束。若增加恢复，需要由 Model 在脱敏前识别明确的上下文超限，再向 Agent 交付安全的分类；不能依赖网页展示文案，也不能将所有 400 错误判成超限。见 [safeError()](https://github.com/chensirui666/si/blob/815df0e646137697e1524ddefdbedf7201ffe8f7/packages/model/src/deepseek.ts#L75)、[runTask()](../../../packages/agent/src/agent.ts:75)。
 - Pi 会从错误或适用的用量信号识别超限，排除失败的模型尝试，然后压缩并重试；再次失败时结束。恢复标记在新用户消息或成功的助手回复时重置，因此限制的是连续失败的本轮请求，不是整段对话终身仅允许一次恢复。见 [超限识别](../../../pi/packages/ai/src/utils/overflow.ts:137)、[恢复分支](../../../pi/packages/coding-agent/src/core/agent-session.ts:3033)、[成功后重置](../../../pi/packages/coding-agent/src/core/agent-session.ts:1175)。
 - Pi 还可针对部分 length 回复尝试压缩恢复。本项目 Feature6 已确认的规则是带工具调用的 length 回填未执行原因后继续，纯文字 length 保留内容并结束；本项推荐保留这些规则，仅新增明确超限错误的恢复。
 - DeepSeek 当前官方错误表未单列上下文超限的稳定错误码；400 与 422 还可表示其他请求错误。已查阅官方资料和本地 Pi 模式，尚无本项目对真实 DeepSeek 超限响应的实跑证据，具体可识别格式需要在实施验收中核对。[官方错误表](https://api-docs.deepseek.com/quick_start/error_codes/)。
@@ -118,7 +118,7 @@
 
 ### 事实与适用边界
 
-- 当前 Model 将服务商 `prompt_tokens` 保存为 `ModelUsage.input`，仅记录实际返回的字段，尚未返回时保持未知。已有受控 SDK 测试覆盖用量映射、缺失用量和只返回部分字段；整稿阶段已复跑，结果见末尾验收现状。见 [用量处理](../../../packages/model/src/deepseek.ts:177)、[缺失与部分用量测试](../../../packages/model/test/model-stream.test.ts:180)。
+- 当前 Model 将服务商 `prompt_tokens` 保存为 `ModelUsage.input`，仅记录实际返回的字段，尚未返回时保持未知。已有受控 SDK 测试覆盖用量映射、缺失用量和只返回部分字段；整稿阶段已复跑，结果见末尾验收现状。见 [用量处理](https://github.com/chensirui666/si/blob/815df0e646137697e1524ddefdbedf7201ffe8f7/packages/model/src/deepseek.ts#L177)、[缺失与部分用量测试](../../../packages/model/test/model-stream.test.ts:180)。
 - DeepSeek 官方说明实际 token 以响应 usage 为准，`prompt_tokens` 包含缓存命中与未命中的全部输入，不能用缓存折扣或输出 token 代替。[token 说明](https://api-docs.deepseek.com/quick_start/token_usage/)、[API 用量字段](https://api-docs.deepseek.com/api/create-chat-completion/)。
 - Pi 记录压缩前估算以及重建后的估算；本项目已有规划额外要求真实后续请求和同输入对照验收。压缩前上一轮请求与压缩后下一轮请求之间可能增加用户输入、助手回复和工具结果，直接相减不能严格证明本次压缩节省了多少。
 - 已确认的两次真实验收仍必须分别以相同模型、系统提示、工具声明和验证输入，对照原上下文与压缩后上下文的服务商实际输入用量，同时通过实际任务续做核对信息保留。缺失真实用量不得视为这项验收通过，原始历史或标准答案不得混回压缩后的任务输入。
@@ -137,7 +137,7 @@
 ### 事实、差异与风险
 
 - Pi 的摘要序列化保留用户正文、助手正文和工具调用，省略历史思考，每条工具结果只取前 2,000 字符并添加截断提示。这样限制摘要请求大小，但只有靠后才出现的工具事实不会交给摘要模型。源码与测试明确表达这一限制，见 [serializeConversation()](../../../pi/packages/coding-agent/src/core/compaction/utils.ts:120)、[序列化测试](../../../pi/packages/coding-agent/test/compaction-serialization.test.ts:6)。本轮仅阅读这些测试，未运行。
-- 本项目 `read` 已限制输出为最多 50 KiB、2,000 行，并提示后续读取位置；`web_fetch` 有每页与整批预算，过长时保留头尾并提示正文缓存。因此本次“完整结果”指工具已经返回并存入历史的内容，不是原文件或网页的所有内容，也不意味着摘要自动补读缓存。见 [read](../../../packages/server/src/local-tools.ts:78)、[web_fetch](../../../packages/server/src/web-tools.ts:110)。
+- 本项目 `read` 已限制输出为最多 50 KiB、2,000 行，并提示后续读取位置；`web_fetch` 有每页与整批预算，过长时保留头尾并提示正文缓存。因此本次“完整结果”指工具已经返回并存入历史的内容，不是原文件或网页的所有内容，也不意味着摘要自动补读缓存。见 [read](https://github.com/chensirui666/si/blob/815df0e646137697e1524ddefdbedf7201ffe8f7/packages/server/src/local-tools.ts#L78)、[web_fetch](https://github.com/chensirui666/si/blob/815df0e646137697e1524ddefdbedf7201ffe8f7/packages/server/src/web-tools.ts#L110)。
 - 已有网页工具测试专门核对较长正文的尾部仍出现在返回值中；若压缩时再统一取前 2,000 字符，可能把工具已经保留下来的尾部信息移除。见 [网页工具头尾与缓存覆盖](../../../packages/server/test/web-providers.test.ts:80)。
 - 具体示例：工具返回长日志，靠后才写明“最终校验失败”；若该信息没有在其他正文中重复，取前 2,000 字符的摘要请求看不到它，后续可能只保留前面的成功过程。这是截取策略造成的确定性信息缺口，区别于模型读到完整输入后仍可能遗漏。
 
@@ -256,7 +256,7 @@ sequenceDiagram
 
 自动检查根据本次实际模型、完整输入与回复预留计算，不拿页面圆环的近似读数作为放行依据。模型返回明确超限进入流程③，普通模型错误、中止与输出截断继续沿 Feature5/Feature6 已确认的规则处理。
 
-采用依据：Pi 在[下一轮回复前](../../../pi/packages/coding-agent/src/core/agent-session.ts:777)检查有效上下文，并通过[下一轮准备入口](../../../pi/packages/coding-agent/src/core/agent-session.ts:900)接入工具循环；本项目现有 [runTask](../../../packages/agent/src/agent.ts:62)在每轮请求前准备输入，并在整批工具结果保存后返回循环。现有[连续工具决策测试](../../../packages/agent/test/agent.test.ts:565)可作为任务身份、模型与工具声明的回归依据；整稿阶段已复跑，未编写新测试。
+采用依据：Pi 在[下一轮回复前](../../../pi/packages/coding-agent/src/core/agent-session.ts:777)检查有效上下文，并通过[下一轮准备入口](../../../pi/packages/coding-agent/src/core/agent-session.ts:900)接入工具循环；本项目现有 [runTask](../../../packages/agent/src/agent.ts:62)在每轮请求前准备输入，并在整批工具结果保存后返回循环。现有[连续工具决策测试](https://github.com/chensirui666/si/blob/815df0e646137697e1524ddefdbedf7201ffe8f7/packages/agent/test/agent.test.ts#L565)可作为任务身份、模型与工具声明的回归依据；整稿阶段已复跑，未编写新测试。
 
 ### 压缩准备：如何判断无可压缩内容（按用户指定 Pi 采用）
 
@@ -407,7 +407,7 @@ sequenceDiagram
 
 同输入严格对照保留在既有受控真实验收中：同一会话的两次压缩各自使用相同模型、系统提示、工具声明和验证输入，分别保存原上下文与压缩后上下文的真实输入用量；对照回复不进入正式任务历史，也不执行对照中的工具。原始历史或标准答案不混入压缩后的任务问答与续做。缺少真实用量或没有下降时，不能视为这项验收通过。具体测试用例与证据字段在模块验收中核对，不新增日常对照功能。
 
-采用依据：[Model 用量映射](../../../packages/model/src/deepseek.ts:177)已将 `prompt_tokens` 保存为 `usage.input`，并只保留服务商报告的有效字段；[Agent 终值处理](../../../packages/agent/src/agent.ts:192)保留完整助手消息及其编号，可作为关联来源。[缺失与部分用量测试](../../../packages/model/test/model-stream.test.ts:180)已在整稿阶段复跑；新缺口包括摘要用量与任务用量分开、请求与摘要绑定、缺失字段不伪造、后续新摘要不串写旧记录，以及页面未知/估算/实测标注。
+采用依据：[Model 用量映射](https://github.com/chensirui666/si/blob/815df0e646137697e1524ddefdbedf7201ffe8f7/packages/model/src/deepseek.ts#L177)已将 `prompt_tokens` 保存为 `usage.input`，并只保留服务商报告的有效字段；[Agent 终值处理](../../../packages/agent/src/agent.ts:192)保留完整助手消息及其编号，可作为关联来源。[缺失与部分用量测试](../../../packages/model/test/model-stream.test.ts:180)已在整稿阶段复跑；新缺口包括摘要用量与任务用量分开、请求与摘要绑定、缺失字段不伪造、后续新摘要不串写旧记录，以及页面未知/估算/实测标注。
 
 按用户最新要求，本次新增或修改模块的职责、接口、数据和验收不再逐项提问，统一整理到完整技术设计稿，保留来源、重要差异和证据缺口，最终一次整体审阅。
 

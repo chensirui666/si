@@ -108,9 +108,9 @@ main.tsx
 
 **与参考源码的关系：**
 
-Pi 的[事件设计](</Users/stardust/agent learning/pi/packages/agent/README.md#event-flow>)将 Agent 运行与界面展示分开；本步在 `web/` 实现网页职责，不建立或调用 Agent 核心。按用户指定，浏览器交互主要参考 dsh：其[编辑器](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-conversation/src/client/input/editor/runtime.ts>)在 Lexical 纯文本能力上注册引用节点，[消息创建](</Users/stardust/agent learning/deepseek-harness/packages/llm/llm/src/message.ts>)生成稳定编号，[普通用户文字](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-primitives/src/user-text.tsx>)直接展示文本。
+Pi 的[事件设计](</Users/stardust/agent learning/pi/packages/agent/README.md#event-flow>)将 Agent 运行与界面展示分开；本步在 `web/` 实现网页职责，不建立或调用 Agent 核心。按用户指定，浏览器交互主要参考 dsh：其[编辑器](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-conversation/src/client/input/editor/runtime.ts>)在 Lexical 纯文本能力上注册引用节点，[消息创建](</Users/stardust/agent learning/deepseek-harness/packages/llm/llm/src/message.ts>)生成稳定编号，[普通用户文字](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-primitives/src/client/user-text.tsx>)直接展示文本。
 
-有四处明确差异：dsh 已有独立会话数据层，我们本步由 `ChatPage` 保存页面消息；dsh 的[网页入口](</Users/stardust/agent learning/deepseek-harness/apps/web/vite.config.ts>)依赖自身服务注入启动信息，我们暂用独立 Vite 页面；dsh 的[滚动处理](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-chat/src/client/chat/use-chat-scroll.ts>)会在用户提交后跟随到底部，我们按已确认的交互要求保持阅读位置；dsh 的[基础控件](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-primitives/src/Button.tsx>)主要自行实现，我们选择 shadcn/ui 作为通用控件来源。这些参考文件只读，不修改或直接引入其完整运行体系。
+有四处明确差异：dsh 已有独立会话数据层，我们本步由 `ChatPage` 保存页面消息；dsh 的[网页入口](</Users/stardust/agent learning/deepseek-harness/apps/web/vite.config.ts>)依赖自身服务注入启动信息，我们暂用独立 Vite 页面；dsh 的[滚动处理](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-chat/src/client/chat/use-chat-scroll.ts>)会在用户提交后跟随到底部，我们按已确认的交互要求保持阅读位置；dsh 的[基础控件](</Users/stardust/agent learning/deepseek-harness/packages/client/ui-primitives/src/client/Button.tsx>)主要自行实现，我们选择 shadcn/ui 作为通用控件来源。这些参考文件只读，不修改或直接引入其完整运行体系。
 
 ### 3.2 数据交互流程
 

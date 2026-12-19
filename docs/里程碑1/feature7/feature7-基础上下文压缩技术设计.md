@@ -549,7 +549,7 @@ sequenceDiagram
 - 新增运行种类后，以 `runId` 统一中止，普通任务仍复用原正式用户编号。`/compact` 在现有消息接收入口由 Agent 识别，复用接收、未确认和订阅证明机制；不添加提交去重或单独命令通道。
 - 命令菜单参考 dsh 的[候选与选择](../../../deepseek-harness/packages/client/ui-commands/src/client/service.ts:224)、[键盘处理](../../../deepseek-harness/packages/client/ui-input-trigger/src/client/controller.ts:262)及[鼠标保持编辑焦点](../../../deepseek-harness/packages/client/ui-input-trigger/src/client/MenuView.tsx:165)。dsh 根据命令种类可能在选中后立即执行；本项目按用户要求统一先填入再发送，只支持开头命令前缀，复用当前 Lexical 编辑器，不复制它的动态目录、插件服务和命令胶囊。
 - Pi 的 [Tab 补全](../../../pi/packages/tui/src/components/editor.ts:768)保留撤销并修改输入，符合本次选择后可编辑的要求；Pi 的斜杠候选按 Enter 可直接提交，本项目菜单中的 Enter 只补全，发送是后续单独动作。当前输入框已用高优先级处理 Enter 与 Tab，实施时协调菜单分支和输入法保护，不直接套用低优先级补全插件而让旧发送逻辑抢先执行。
-- 当前 [Agent 请求装配](../../../packages/agent/src/agent.ts:62)独立生成系统提示词、工具定义和消息历史，[Model 转换](../../../packages/model/src/deepseek.ts:28)再将系统提示词转为协议的 system 消息。压缩只替代业务消息历史，不修改这两处系统提示词归属；摘要请求的独立指令不能写回普通任务。
+- 当前 [Agent 请求装配](../../../packages/agent/src/agent.ts:62)独立生成系统提示词、工具定义和消息历史，[Model 转换](https://github.com/chensirui666/si/blob/815df0e646137697e1524ddefdbedf7201ffe8f7/packages/model/src/deepseek.ts#L28)再将系统提示词转为协议的 system 消息。压缩只替代业务消息历史，不修改这两处系统提示词归属；摘要请求的独立指令不能写回普通任务。
 
 以上具体默认值、接口组织和参考适配由 Agent 基于已确认行为提出，随整稿批准；没有将未展示过的字段或实现选项记为逐项批准。
 

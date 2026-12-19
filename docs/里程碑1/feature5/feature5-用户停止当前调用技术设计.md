@@ -332,7 +332,7 @@ Pi 的 [read](../../../pi/packages/coding-agent/src/core/tools/read.ts:110) 在�
 
 [Bash](../../../pi/packages/coding-agent/src/core/tools/bash.ts:126)、[find](../../../pi/packages/coding-agent/src/core/tools/find.ts:103)、[grep](../../../pi/packages/coding-agent/src/core/tools/grep.ts:188) 的主流程都是取消时主动停止所属进程，现有 ToolRuntime 已集中处理终止和退出收尾，继续复用：Bash 收集可取得的已有输出，find 保留部分路径与错误，grep 补读上下文时也使用读取取消信号，但不承诺返回内部尚未交付的命中片段；临时文件仍按现有服务生命周期管理。Pi 的 find 可在请求停止后先返回取消，本项目保留现有的进程退出等待及部分输出收集，以满足已确认的收尾约定；取消检查的具体时点按工具操作划分，不承诺所有底层 I/O 瞬间消失。
 
-两个网页工具按用户明确选择保留 [现有信号传递](../../../packages/server/src/web-tools.ts:64)及 [Tavily 请求](../../../packages/server/src/web-providers.ts:28)：web_search 取消本机 HTTP 请求及响应读取，设置与凭据读取仍有各自的异步收尾边界；web_fetch 取消网址校验的等待与 HTTP 请求，已开始的正文缓存写入没有绑定任务取消信号，需要等待该次写入收尾。
+两个网页工具按用户明确选择保留 [现有信号传递](https://github.com/chensirui666/si/blob/314a7e8c8c2a15fb2af8b41ecf0057663d2e88dc/packages/server/src/web-tools.ts#L64)及 [Tavily 请求](../../../packages/server/src/web-providers.ts:28)：web_search 取消本机 HTTP 请求及响应读取，设置与凭据读取仍有各自的异步收尾边界；web_fetch 取消网址校验的等待与 HTTP 请求，已开始的正文缓存写入没有绑定任务取消信号，需要等待该次写入收尾。
 
 ### 模型调用 Model：按 Pi 补齐缺失工具结果，只整理请求输入
 
